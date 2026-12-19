@@ -1,0 +1,710 @@
+import { create } from 'zustand';
+
+import {
+  autoAlignAudioToSlides,
+  naturalCompare,
+  repackLinkedAudio,
+  splitAudioClipAt,
+} from '../lib/alignment';
+import { computeTotalDurationMs, uid } from '../lib/time';
+import type {
+  AspectRatio,
+  Asset,
+  AudioClip,
+  CoverConfig,
+  DepsStatus,
+  MainClip,
+  Project,
+  Selection,
+} from '../types/project';
+
+/**
+ * LouisFlow 全局工程状态管理（Zustand + 撤销/重做历史栈）
+ *
+ * @author luyongqiang
+ * @date 2026-12-19
+ */
+
+const MAX_HISTORY = 40;
+
+function nowString(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** 创建默认空白工程 */
+export function createEmptyProject(): Project {
+  const now = nowString();
+  return {
+    version: '1.0.0',
+    meta: {
+      name: '未命名演示视频',
+      aspectRatio: '16:9',
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      createdAt: now,
+      updatedAt: now,
+    },
+    cover: {
+      assetId: null,
+      introDurationMs: 2000,
+      transition: { type: 'dissolve', durationMs: 500 },
+      embedAsThumbnail: true,
+    },
+    assets: [],
+    timeline: {
+      mainTrack: [],
+      voiceTrack: [],
+      bgmTrack: [],
+      overlayTrack: [],
+      subtitleTrack: [],
+    },
+  };
+}
+
+interface EditorState {
+  project: Project;
+  projectFilePath: string | null;
+  dirty: boolean;
+  historyPast: Project[];
+  historyFuture: Project[];
+
+  /** 当前时间轴指针位置（毫秒） */
+  playheadMs: number;
+  isPlaying: boolean;
+  /** 时间轴缩放（每秒像素数） */
+  pxPerSecond: number;
+  selection: Selection;
+
+  /** 依赖状态与全局提示 */
+  depsStatus: DepsStatus | null;
+  toast: { type: 'info' | 'success' | 'error'; text: string } | null;
+
+  // 基础工程操作
+  setDepsStatus: (status: DepsStatus | null) => void;
+  showToast: (type: 'info' | 'success' | 'error', text: string) => void;
+  clearToast: () => void;
+  newProject: () => void;
+  loadProject: (project: Project, path: string | null) => void;
+  setProjectFilePath: (path: string | null) => void;
+  markSaved: (path: string) => void;
+  updateMeta: (patch: Partial<Project['meta']>) => void;
+  setAspectRatioPreset: (ratio: AspectRatio) => void;
+
+  // 历史撤销/重做
+  undo: () => void;
+  redo: () => void;
+
+  // 播放与视图控制
+  setPlayheadMs: (ms: number) => void;
+  setIsPlaying: (playing: boolean) => void;
+  setPxPerSecond: (px: number) => void;
+  setSelection: (sel: Selection) => void;
+
+  // 素材导入与封面设置
+  addAssetsAndSlides: (slideAssets: Asset[], autoAppendToTimeline?: boolean) => void;
+  addAudioAssets: (audioAssets: Asset[], asBgm?: boolean) => void;
+  setCoverAsset: (asset: Asset) => void;
+  updateCover: (patch: Partial<CoverConfig>) => void;
+  removeCover: () => void;
+  removeAsset: (assetId: string) => void;
+
+  // 一键智能操作
+  autoMatchAllVoiceToSlides: () => void;
+
+  // 主轨道操作
+  appendAssetToMainTrack: (assetId: string) => void;
+  updateMainClip: (id: string, patch: Partial<MainClip>, recordHistory?: boolean) => void;
+  moveMainClip: (fromIndex: number, toIndex: number) => void;
+  deleteMainClip: (id: string) => void;
+  duplicateMainClip: (id: string) => void;
+
+  // 音频轨道操作
+  appendAudioToTrack: (assetId: string, track: 'voice' | 'bgm') => void;
+  updateAudioClip: (
+    track: 'voice' | 'bgm',
+    id: string,
+    patch: Partial<AudioClip>,
+    recordHistory?: boolean
+  ) => void;
+  splitSelectedAudioAtPlayhead: () => void;
+  deleteAudioClip: (track: 'voice' | 'bgm', id: string) => void;
+  syncSlideDurationToLinkedAudio: (slideId: string) => void;
+
+  // 便捷计算
+  getTotalDurationMs: () => number;
+}
+
+/** 压入撤销历史栈并更新工程 */
+function commitProject(
+  state: EditorState,
+  updater: (prev: Project) => Project
+): Partial<EditorState> {
+  const next = updater(state.project);
+  const past = [...state.historyPast.slice(-(MAX_HISTORY - 1)), state.project];
+  return {
+    project: {
+      ...next,
+      meta: { ...next.meta, updatedAt: nowString() },
+    },
+    historyPast: past,
+    historyFuture: [],
+    dirty: true,
+  };
+}
+
+export const useProjectStore = create<EditorState>((set, get) => ({
+  project: createEmptyProject(),
+  projectFilePath: null,
+  dirty: false,
+  historyPast: [],
+  historyFuture: [],
+  playheadMs: 0,
+  isPlaying: false,
+  pxPerSecond: 48,
+  selection: { kind: 'none' },
+  depsStatus: null,
+  toast: null,
+
+  setDepsStatus: (status) => set({ depsStatus: status }),
+  showToast: (type, text) => set({ toast: { type, text } }),
+  clearToast: () => set({ toast: null }),
+
+  newProject: () =>
+    set({
+      project: createEmptyProject(),
+      projectFilePath: null,
+      dirty: false,
+      historyPast: [],
+      historyFuture: [],
+      playheadMs: 0,
+      isPlaying: false,
+      selection: { kind: 'none' },
+    }),
+
+  loadProject: (project, path) =>
+    set({
+      project,
+      projectFilePath: path,
+      dirty: false,
+      historyPast: [],
+      historyFuture: [],
+      playheadMs: 0,
+      isPlaying: false,
+      selection: { kind: 'none' },
+    }),
+
+  setProjectFilePath: (path) => set({ projectFilePath: path }),
+  markSaved: (path) => set({ projectFilePath: path, dirty: false }),
+
+  updateMeta: (patch) =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        meta: { ...p.meta, ...patch },
+      }))
+    ),
+
+  setAspectRatioPreset: (ratio) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const size =
+          ratio === '9:16'
+            ? { width: 1080, height: 1920 }
+            : ratio === '16:9'
+              ? { width: 1920, height: 1080 }
+              : { width: p.meta.width, height: p.meta.height };
+        return {
+          ...p,
+          meta: { ...p.meta, aspectRatio: ratio, ...size },
+        };
+      })
+    ),
+
+  undo: () =>
+    set((s) => {
+      if (s.historyPast.length === 0) return s;
+      const previous = s.historyPast[s.historyPast.length - 1];
+      return {
+        project: previous,
+        historyPast: s.historyPast.slice(0, -1),
+        historyFuture: [s.project, ...s.historyFuture.slice(0, MAX_HISTORY - 1)],
+        dirty: true,
+      };
+    }),
+
+  redo: () =>
+    set((s) => {
+      if (s.historyFuture.length === 0) return s;
+      const next = s.historyFuture[0];
+      return {
+        project: next,
+        historyPast: [...s.historyPast.slice(-(MAX_HISTORY - 1)), s.project],
+        historyFuture: s.historyFuture.slice(1),
+        dirty: true,
+      };
+    }),
+
+  setPlayheadMs: (ms) => set({ playheadMs: Math.max(0, ms) }),
+  setIsPlaying: (playing) => set({ isPlaying: playing }),
+  setPxPerSecond: (px) => set({ pxPerSecond: Math.max(12, Math.min(200, px)) }),
+  setSelection: (sel) => set({ selection: sel }),
+
+  addAssetsAndSlides: (slideAssets, autoAppendToTimeline = true) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const nextAssets = [...p.assets, ...slideAssets];
+        let nextMain = p.timeline.mainTrack;
+        if (autoAppendToTimeline) {
+          const addedClips: MainClip[] = slideAssets.map((a) => ({
+            id: uid('clip'),
+            assetId: a.id,
+            label: a.slideIndex ? `第 ${a.slideIndex} 页` : a.name,
+            clipType: 'slide',
+            durationMs: 5000,
+            trimInMs: 0,
+            trimOutMs: 5000,
+            transitionOut: { type: 'dissolve', durationMs: 400 },
+            motion: 'none',
+            linkedAudioClipId: null,
+            notes: a.slideNotes ?? a.slideText ?? null,
+          }));
+          nextMain = [...p.timeline.mainTrack, ...addedClips];
+        }
+        return {
+          ...p,
+          assets: nextAssets,
+          timeline: { ...p.timeline, mainTrack: nextMain },
+        };
+      })
+    ),
+
+  addAudioAssets: (audioAssets, asBgm = false) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const sorted = [...audioAssets].sort((a, b) => naturalCompare(a.name, b.name));
+        const nextAssets = [...p.assets, ...sorted];
+
+        if (asBgm) {
+          const bgmEnd = p.timeline.bgmTrack.reduce(
+            (m, c) => Math.max(m, c.startMs + (c.trimOutMs - c.trimInMs)),
+            0
+          );
+          let cursor = bgmEnd;
+          const addedBgm: AudioClip[] = sorted.map((a) => {
+            const dur = Math.max(500, a.durationMs ?? 5000);
+            const clip: AudioClip = {
+              id: uid('bgm'),
+              assetId: a.id,
+              label: a.name,
+              startMs: cursor,
+              trimInMs: 0,
+              trimOutMs: dur,
+              volume: 0.25,
+              muted: false,
+              fadeInMs: 800,
+              fadeOutMs: 1200,
+              loopEnabled: false,
+              duckingEnabled: true,
+            };
+            cursor += dur;
+            return clip;
+          });
+          return {
+            ...p,
+            assets: nextAssets,
+            timeline: { ...p.timeline, bgmTrack: [...p.timeline.bgmTrack, ...addedBgm] },
+          };
+        }
+
+        // 若当前是首次导入配音且主轨道已有页面、配音轨道为空，自动执行 1 对 1 智能对齐
+        if (p.timeline.mainTrack.length > 0 && p.timeline.voiceTrack.length === 0) {
+          const aligned = autoAlignAudioToSlides(p.cover, p.timeline.mainTrack, sorted);
+          return {
+            ...p,
+            assets: nextAssets,
+            timeline: {
+              ...p.timeline,
+              mainTrack: aligned.mainTrack,
+              voiceTrack: aligned.voiceTrack,
+            },
+          };
+        }
+
+        // 否则追加到配音轨末尾
+        const introOffset = p.cover.assetId && p.cover.introDurationMs > 0 ? p.cover.introDurationMs : 0;
+        let cursor = Math.max(
+          introOffset,
+          p.timeline.voiceTrack.reduce(
+            (m, c) => Math.max(m, c.startMs + (c.trimOutMs - c.trimInMs)),
+            0
+          )
+        );
+        const addedVoice: AudioClip[] = sorted.map((a) => {
+          const dur = Math.max(500, a.durationMs ?? 5000);
+          const clip: AudioClip = {
+            id: uid('aud'),
+            assetId: a.id,
+            label: a.name,
+            startMs: cursor,
+            trimInMs: 0,
+            trimOutMs: dur,
+            volume: 1.0,
+            muted: false,
+            fadeInMs: 50,
+            fadeOutMs: 80,
+            loopEnabled: false,
+            duckingEnabled: false,
+          };
+          cursor += dur;
+          return clip;
+        });
+
+        return {
+          ...p,
+          assets: nextAssets,
+          timeline: { ...p.timeline, voiceTrack: [...p.timeline.voiceTrack, ...addedVoice] },
+        };
+      })
+    ),
+
+  setCoverAsset: (asset) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const exists = p.assets.some((a) => a.id === asset.id);
+        const nextCover: CoverConfig = {
+          ...p.cover,
+          assetId: asset.id,
+        };
+        return {
+          ...p,
+          assets: exists ? p.assets : [...p.assets, asset],
+          cover: nextCover,
+          timeline: {
+            ...p.timeline,
+            voiceTrack: repackLinkedAudio(nextCover, p.timeline.mainTrack, p.timeline.voiceTrack),
+          },
+        };
+      })
+    ),
+
+  updateCover: (patch) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const nextCover = { ...p.cover, ...patch };
+        return {
+          ...p,
+          cover: nextCover,
+          timeline: {
+            ...p.timeline,
+            voiceTrack: repackLinkedAudio(nextCover, p.timeline.mainTrack, p.timeline.voiceTrack),
+          },
+        };
+      })
+    ),
+
+  removeCover: () =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const nextCover = { ...p.cover, assetId: null };
+        return {
+          ...p,
+          cover: nextCover,
+          timeline: {
+            ...p.timeline,
+            voiceTrack: repackLinkedAudio(nextCover, p.timeline.mainTrack, p.timeline.voiceTrack),
+          },
+        };
+      })
+    ),
+
+  removeAsset: (assetId) =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        assets: p.assets.filter((a) => a.id !== assetId),
+        cover: p.cover.assetId === assetId ? { ...p.cover, assetId: null } : p.cover,
+        timeline: {
+          ...p.timeline,
+          mainTrack: p.timeline.mainTrack.filter((c) => c.assetId !== assetId),
+          voiceTrack: p.timeline.voiceTrack.filter((c) => c.assetId !== assetId),
+          bgmTrack: p.timeline.bgmTrack.filter((c) => c.assetId !== assetId),
+        },
+      }))
+    ),
+
+  autoMatchAllVoiceToSlides: () => {
+    const state = get();
+    const bgmAssetIds = new Set(state.project.timeline.bgmTrack.map((c) => c.assetId));
+    const candidateAudio = state.project.assets.filter(
+      (a) => a.kind === 'audio' && !bgmAssetIds.has(a.id)
+    );
+    if (state.project.timeline.mainTrack.length === 0) {
+      state.showToast('error', '请先导入 PPT 页面或图片到主轨道');
+      return;
+    }
+    if (candidateAudio.length === 0) {
+      state.showToast('error', '请先导入配音音频文件');
+      return;
+    }
+    set((s) =>
+      commitProject(s, (p) => {
+        const aligned = autoAlignAudioToSlides(p.cover, p.timeline.mainTrack, candidateAudio);
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            mainTrack: aligned.mainTrack,
+            voiceTrack: aligned.voiceTrack,
+          },
+        };
+      })
+    );
+    state.showToast('success', '已完成 PPT 页面与语音的自动 1 对 1 对齐');
+  },
+
+  appendAssetToMainTrack: (assetId) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const asset = p.assets.find((a) => a.id === assetId);
+        if (!asset || asset.kind !== 'image') return p;
+        const clip: MainClip = {
+          id: uid('clip'),
+          assetId: asset.id,
+          label: asset.slideIndex ? `第 ${asset.slideIndex} 页` : asset.name,
+          clipType: 'slide',
+          durationMs: 5000,
+          trimInMs: 0,
+          trimOutMs: 5000,
+          transitionOut: { type: 'dissolve', durationMs: 400 },
+          motion: 'none',
+          linkedAudioClipId: null,
+          notes: asset.slideNotes ?? asset.slideText ?? null,
+        };
+        return {
+          ...p,
+          timeline: { ...p.timeline, mainTrack: [...p.timeline.mainTrack, clip] },
+        };
+      })
+    ),
+
+  updateMainClip: (id, patch, recordHistory = true) =>
+    set((s) => {
+      const updater = (p: Project): Project => {
+        const mainTrack = p.timeline.mainTrack.map((c) =>
+          c.id === id ? { ...c, ...patch } : c
+        );
+        const voiceTrack =
+          patch.durationMs !== undefined
+            ? repackLinkedAudio(p.cover, mainTrack, p.timeline.voiceTrack)
+            : p.timeline.voiceTrack;
+        return { ...p, timeline: { ...p.timeline, mainTrack, voiceTrack } };
+      };
+      if (!recordHistory) {
+        return { project: updater(s.project), dirty: true };
+      }
+      return commitProject(s, updater);
+    }),
+
+  moveMainClip: (fromIndex, toIndex) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        if (
+          fromIndex === toIndex ||
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= p.timeline.mainTrack.length ||
+          toIndex >= p.timeline.mainTrack.length
+        ) {
+          return p;
+        }
+        const nextMain = [...p.timeline.mainTrack];
+        const [moved] = nextMain.splice(fromIndex, 1);
+        nextMain.splice(toIndex, 0, moved);
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            mainTrack: nextMain,
+            voiceTrack: repackLinkedAudio(p.cover, nextMain, p.timeline.voiceTrack),
+          },
+        };
+      })
+    ),
+
+  deleteMainClip: (id) =>
+    set((s) => {
+      const nextSelection: Selection =
+        s.selection.kind === 'main' && s.selection.id === id ? { kind: 'none' } : s.selection;
+      return {
+        ...commitProject(s, (p) => {
+          const nextMain = p.timeline.mainTrack.filter((c) => c.id !== id);
+          return {
+            ...p,
+            timeline: {
+              ...p.timeline,
+              mainTrack: nextMain,
+              voiceTrack: repackLinkedAudio(p.cover, nextMain, p.timeline.voiceTrack),
+            },
+          };
+        }),
+        selection: nextSelection,
+      };
+    }),
+
+  duplicateMainClip: (id) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const idx = p.timeline.mainTrack.findIndex((c) => c.id === id);
+        if (idx === -1) return p;
+        const src = p.timeline.mainTrack[idx];
+        const copy: MainClip = {
+          ...src,
+          id: uid('clip'),
+          label: `${src.label} 副本`,
+          linkedAudioClipId: null,
+        };
+        const nextMain = [...p.timeline.mainTrack];
+        nextMain.splice(idx + 1, 0, copy);
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            mainTrack: nextMain,
+            voiceTrack: repackLinkedAudio(p.cover, nextMain, p.timeline.voiceTrack),
+          },
+        };
+      })
+    ),
+
+  appendAudioToTrack: (assetId, track) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const asset = p.assets.find((a) => a.id === assetId);
+        if (!asset || asset.kind !== 'audio') return p;
+        const dur = Math.max(500, asset.durationMs ?? 5000);
+        const target = track === 'bgm' ? p.timeline.bgmTrack : p.timeline.voiceTrack;
+        const end = target.reduce(
+          (m, c) => Math.max(m, c.startMs + (c.trimOutMs - c.trimInMs)),
+          0
+        );
+        const clip: AudioClip = {
+          id: uid(track === 'bgm' ? 'bgm' : 'aud'),
+          assetId: asset.id,
+          label: asset.name,
+          startMs: track === 'bgm' ? end : Math.max(end, s.playheadMs),
+          trimInMs: 0,
+          trimOutMs: dur,
+          volume: track === 'bgm' ? 0.25 : 1.0,
+          muted: false,
+          fadeInMs: track === 'bgm' ? 800 : 50,
+          fadeOutMs: track === 'bgm' ? 1200 : 80,
+          loopEnabled: false,
+          duckingEnabled: track === 'bgm',
+        };
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            [track === 'bgm' ? 'bgmTrack' : 'voiceTrack']: [...target, clip],
+          },
+        };
+      })
+    ),
+
+  updateAudioClip: (track, id, patch, recordHistory = true) =>
+    set((s) => {
+      const key = track === 'bgm' ? 'bgmTrack' : 'voiceTrack';
+      const updater = (p: Project): Project => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          [key]: p.timeline[key].map((c) => (c.id === id ? { ...c, ...patch } : c)),
+        },
+      });
+      if (!recordHistory) {
+        return { project: updater(s.project), dirty: true };
+      }
+      return commitProject(s, updater);
+    }),
+
+  splitSelectedAudioAtPlayhead: () => {
+    const s = get();
+    if (s.selection.kind !== 'voice' && s.selection.kind !== 'bgm') {
+      s.showToast('info', '请先在时间轴上选中要切分的音频片段');
+      return;
+    }
+    const trackKey = s.selection.kind === 'bgm' ? 'bgmTrack' : 'voiceTrack';
+    const targetId = s.selection.id;
+    const before = s.project.timeline[trackKey];
+    const after = splitAudioClipAt(before, targetId, s.playheadMs);
+    if (after.length === before.length) {
+      s.showToast('info', '请将播放指针移动到音频片段中间位置（距首尾至少 0.2 秒）后再分割');
+      return;
+    }
+    set((st) =>
+      commitProject(st, (p) => ({
+        ...p,
+        timeline: { ...p.timeline, [trackKey]: after },
+      }))
+    );
+    s.showToast('success', '已分割音频片段');
+  },
+
+  deleteAudioClip: (track, id) =>
+    set((s) => {
+      const key = track === 'bgm' ? 'bgmTrack' : 'voiceTrack';
+      const nextSelection: Selection =
+        s.selection.kind === track && s.selection.id === id ? { kind: 'none' } : s.selection;
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            [key]: p.timeline[key].filter((c) => c.id !== id),
+            mainTrack:
+              track === 'voice'
+                ? p.timeline.mainTrack.map((m) =>
+                    m.linkedAudioClipId === id ? { ...m, linkedAudioClipId: null } : m
+                  )
+                : p.timeline.mainTrack,
+          },
+        })),
+        selection: nextSelection,
+      };
+    }),
+
+  syncSlideDurationToLinkedAudio: (slideId) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const slide = p.timeline.mainTrack.find((c) => c.id === slideId);
+        if (!slide || !slide.linkedAudioClipId) return p;
+        const audio = p.timeline.voiceTrack.find((a) => a.id === slide.linkedAudioClipId);
+        if (!audio) return p;
+        const dur = Math.max(500, audio.trimOutMs - audio.trimInMs);
+        const mainTrack = p.timeline.mainTrack.map((c) =>
+          c.id === slideId ? { ...c, durationMs: dur } : c
+        );
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            mainTrack,
+            voiceTrack: repackLinkedAudio(p.cover, mainTrack, p.timeline.voiceTrack),
+          },
+        };
+      })
+    ),
+
+  getTotalDurationMs: () => {
+    const p = get().project;
+    return computeTotalDurationMs(
+      p.cover,
+      p.timeline.mainTrack,
+      p.timeline.voiceTrack,
+      p.timeline.bgmTrack
+    );
+  },
+}));

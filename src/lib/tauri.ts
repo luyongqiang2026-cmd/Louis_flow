@@ -1,0 +1,136 @@
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { open, save } from '@tauri-apps/plugin-dialog';
+
+import type {
+  Asset,
+  DepsStatus,
+  ExportRequest,
+  PptImportResult,
+  ProgressEvent,
+  Project,
+} from '../types/project';
+
+/**
+ * Tauri 桌面端 IPC 通信封装层
+ * 统一处理文件路径转换、系统对话框调用与 Rust 后端命令调用。
+ *
+ * @author luyongqiang
+ * @date 2026-12-19
+ */
+
+/** 判断当前是否运行在 Tauri 桌面容器内 */
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+/**
+ * 将本地绝对文件路径转换为 WebView 可安全加载的资产 URL
+ *
+ * @param filePath 磁盘绝对路径
+ */
+export function toMediaUrl(filePath: string): string {
+  if (!filePath) return '';
+  if (!isTauriRuntime()) return filePath;
+  return convertFileSrc(filePath);
+}
+
+/** 选择 PPT / PPTX / PDF 文件 */
+export async function pickPresentationFile(): Promise<string | null> {
+  const result = await open({
+    title: '选择 PPT 或 PDF 演示文稿',
+    multiple: false,
+    filters: [
+      { name: '演示文稿 (PPTX/PPT/PDF)', extensions: ['pptx', 'ppt', 'ppsx', 'pdf'] },
+    ],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
+/** 选择一张或多张图片文件（封面或幻灯片图片） */
+export async function pickImageFiles(multiple = true): Promise<string[]> {
+  const result = await open({
+    title: multiple ? '选择图片素材' : '选择封面图片',
+    multiple,
+    filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }],
+  });
+  if (!result) return [];
+  return Array.isArray(result) ? result : [result];
+}
+
+/** 选择一个或多个音频文件（配音或 BGM） */
+export async function pickAudioFiles(multiple = true): Promise<string[]> {
+  const result = await open({
+    title: multiple ? '选择音频配音文件' : '选择音频文件',
+    multiple,
+    filters: [
+      { name: '音频文件', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] },
+    ],
+  });
+  if (!result) return [];
+  return Array.isArray(result) ? result : [result];
+}
+
+/** 选择 FFmpeg 可执行文件 */
+export async function pickExecutableFile(): Promise<string | null> {
+  const result = await open({
+    title: '选择 ffmpeg.exe 可执行文件',
+    multiple: false,
+    filters: [{ name: '可执行文件', extensions: ['exe'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
+/** 选择打开 .lflow 工程文件 */
+export async function pickProjectOpenPath(): Promise<string | null> {
+  const result = await open({
+    title: '打开 LouisFlow 工程',
+    multiple: false,
+    filters: [{ name: 'LouisFlow 工程 (*.lflow)', extensions: ['lflow', 'json'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
+/** 选择保存 .lflow 工程文件路径 */
+export async function pickProjectSavePath(defaultName: string): Promise<string | null> {
+  const result = await save({
+    title: '保存 LouisFlow 工程',
+    defaultPath: `${defaultName}.lflow`,
+    filters: [{ name: 'LouisFlow 工程 (*.lflow)', extensions: ['lflow'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
+/** 选择导出 MP4 视频路径 */
+export async function pickExportVideoPath(defaultName: string): Promise<string | null> {
+  const result = await save({
+    title: '导出 MP4 视频',
+    defaultPath: `${defaultName}.mp4`,
+    filters: [{ name: 'MP4 视频 (*.mp4)', extensions: ['mp4'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
+/** 后端 IPC 命令封装 */
+export const backend = {
+  checkDeps: () => invoke<DepsStatus>('cmd_check_deps'),
+  downloadFfmpeg: () => invoke<DepsStatus>('cmd_download_ffmpeg'),
+  setFfmpegPath: (path: string) => invoke<DepsStatus>('cmd_set_ffmpeg_path', { path }),
+  importPpt: (sourcePath: string, targetWidth: number, targetHeight: number) =>
+    invoke<PptImportResult>('cmd_import_ppt', { sourcePath, targetWidth, targetHeight }),
+  importImages: (paths: string[]) => invoke<Asset[]>('cmd_import_images', { paths }),
+  importAudio: (paths: string[]) => invoke<Asset[]>('cmd_import_audio', { paths }),
+  saveProject: (project: Project, path: string) =>
+    invoke<string>('cmd_save_project', { project, path }),
+  loadProject: (path: string) => invoke<Project>('cmd_load_project', { path }),
+  exportVideo: (request: ExportRequest) =>
+    invoke<string>('cmd_export_video', { request }),
+};
+
+/** 监听后端进度事件 */
+export async function onProgress(
+  eventName: 'deps-progress' | 'import-progress' | 'export-progress',
+  handler: (payload: ProgressEvent) => void
+): Promise<UnlistenFn> {
+  return listen<ProgressEvent>(eventName, (event) => handler(event.payload));
+}

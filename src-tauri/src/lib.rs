@@ -1,0 +1,106 @@
+mod audio_engine;
+mod deps_manager;
+mod error;
+mod models;
+mod ppt_engine;
+mod project_store;
+mod render_engine;
+
+use tauri::AppHandle;
+
+use error::AppResult;
+use models::{Asset, DepsStatus, ExportRequest, PptImportResult, Project};
+
+/**
+ * LouisFlow Tauri 后端命令入口
+ * 注册前端可调用的全部 IPC 命令并挂载对话框、文件系统插件。
+ *
+ * @author luyongqiang
+ * @date 2026-12-19
+ */
+
+/// 检测本机 FFmpeg / FFprobe / PowerPoint 与硬件编码器状态
+#[tauri::command]
+async fn cmd_check_deps() -> AppResult<DepsStatus> {
+    tokio::task::spawn_blocking(deps_manager::check_deps_status)
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("依赖检测线程异常：{e}")))?
+}
+
+/// 一键下载并解压便携版 FFmpeg
+#[tauri::command]
+async fn cmd_download_ffmpeg(app: AppHandle) -> AppResult<DepsStatus> {
+    deps_manager::download_ffmpeg(app).await
+}
+
+/// 手动指定 FFmpeg 可执行文件路径
+#[tauri::command]
+async fn cmd_set_ffmpeg_path(path: String) -> AppResult<DepsStatus> {
+    tokio::task::spawn_blocking(move || deps_manager::set_custom_ffmpeg_path(path))
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("保存路径异常：{e}")))?
+}
+
+/// 导入 PPT / PPTX / PDF 演示文稿，输出每页高清 PNG 与提取文本
+#[tauri::command]
+async fn cmd_import_ppt(
+    app: AppHandle,
+    source_path: String,
+    target_width: u32,
+    target_height: u32,
+) -> AppResult<PptImportResult> {
+    ppt_engine::import_presentation(app, source_path, target_width, target_height).await
+}
+
+/// 批量导入图片文件（封面图或幻灯片图片）
+#[tauri::command]
+async fn cmd_import_images(paths: Vec<String>) -> AppResult<Vec<Asset>> {
+    tokio::task::spawn_blocking(move || project_store::import_image_files(paths))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 批量导入音频文件并提取时长与波形峰值
+#[tauri::command]
+async fn cmd_import_audio(paths: Vec<String>) -> AppResult<Vec<Asset>> {
+    audio_engine::import_audio_files(paths).await
+}
+
+/// 保存工程到 .lflow JSON 文件
+#[tauri::command]
+async fn cmd_save_project(project: Project, path: String) -> AppResult<String> {
+    project_store::save_project(project, path)
+}
+
+/// 加载 .lflow 工程文件
+#[tauri::command]
+async fn cmd_load_project(path: String) -> AppResult<Project> {
+    project_store::load_project(path)
+}
+
+/// 执行时间轴到 MP4 视频的离线渲染导出
+#[tauri::command]
+async fn cmd_export_video(app: AppHandle, request: ExportRequest) -> AppResult<String> {
+    render_engine::export_project_video(app, request).await
+}
+
+/// 构建并运行 Tauri 桌面应用
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .invoke_handler(tauri::generate_handler![
+            cmd_check_deps,
+            cmd_download_ffmpeg,
+            cmd_set_ffmpeg_path,
+            cmd_import_ppt,
+            cmd_import_images,
+            cmd_import_audio,
+            cmd_save_project,
+            cmd_load_project,
+            cmd_export_video,
+        ])
+        .run(tauri::generate_context!())
+        .expect("启动 LouisFlow 桌面应用失败");
+}

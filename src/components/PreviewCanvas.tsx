@@ -1,0 +1,313 @@
+import { useEffect, useMemo, useRef } from 'react';
+import {
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+  Monitor,
+  Smartphone,
+} from 'lucide-react';
+
+import { toMediaUrl } from '../lib/tauri';
+import { buildMainSpans, formatTimecode } from '../lib/time';
+import { useProjectStore } from '../store/useProjectStore';
+
+/**
+ * 中央实时预览画布与播控条
+ * 基于 HTML5 Canvas 根据 playheadMs 实时绘制当前画面与转场预览（支持淡入/叠化/擦除/推移/缩放），
+ * 与 FFmpeg 离线导出使用同一套时间区间计算逻辑，做到所见即所得。
+ *
+ * @author luyongqiang
+ * @date 2026-12-19
+ */
+
+export function PreviewCanvas() {
+  const project = useProjectStore((s) => s.project);
+  const playheadMs = useProjectStore((s) => s.playheadMs);
+  const isPlaying = useProjectStore((s) => s.isPlaying);
+  const setPlayheadMs = useProjectStore((s) => s.setPlayheadMs);
+  const setIsPlaying = useProjectStore((s) => s.setIsPlaying);
+  const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
+  const getTotalDurationMs = useProjectStore((s) => s.getTotalDurationMs);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+
+  const spans = useMemo(
+    () => buildMainSpans(project.cover, project.timeline.mainTrack),
+    [project.cover, project.timeline.mainTrack]
+  );
+
+  const assetMap = useMemo(
+    () => new Map(project.assets.map((a) => [a.id, a])),
+    [project.assets]
+  );
+
+  const totalDurationMs = getTotalDurationMs();
+
+  // 按等比缩放在画布上居中绘制图片（letterbox）
+  const drawCoverFit = (
+    ctx: CanvasRenderingContext2D,
+    img: HTMLImageElement,
+    cw: number,
+    ch: number,
+    scale = 1,
+    offsetX = 0,
+    offsetY = 0
+  ) => {
+    const imgRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
+    const canvasRatio = cw / Math.max(1, ch);
+    let drawW = cw;
+    let drawH = ch;
+    if (imgRatio > canvasRatio) {
+      drawH = cw / imgRatio;
+    } else {
+      drawW = ch * imgRatio;
+    }
+    drawW *= scale;
+    drawH *= scale;
+    const x = (cw - drawW) / 2 + offsetX;
+    const y = (ch - drawH) / 2 + offsetY;
+    ctx.drawImage(img, x, y, drawW, drawH);
+  };
+
+  // 获取或懒加载 HTMLImageElement
+  const getImage = (assetId: string, onLoad: () => void): HTMLImageElement | null => {
+    const asset = assetMap.get(assetId);
+    if (!asset) return null;
+    const cached = imgCacheRef.current.get(asset.path);
+    if (cached) {
+      return cached.complete && cached.naturalWidth > 0 ? cached : null;
+    }
+    const img = new Image();
+    img.onload = onLoad;
+    img.src = toMediaUrl(asset.path);
+    imgCacheRef.current.set(asset.path, img);
+    return null;
+  };
+
+  useEffect(() => {
+    const render = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const cw = canvas.width;
+      const ch = canvas.height;
+      ctx.fillStyle = '#0b0d11';
+      ctx.fillRect(0, 0, cw, ch);
+
+      if (spans.length === 0) {
+        ctx.fillStyle = '#52525b';
+        ctx.font = '500 26px "Microsoft YaHei UI", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('请从左侧导入 PPT 页面、图片或封面', cw / 2, ch / 2 - 10);
+        ctx.font = '400 16px "Microsoft YaHei UI", sans-serif';
+        ctx.fillStyle = '#3f3f46';
+        ctx.fillText('导入后将自动排布到时间轴并支持实时预览', cw / 2, ch / 2 + 24);
+        return;
+      }
+
+      // 定位当前指针所在的主轨片段
+      let idx = spans.findIndex((s) => playheadMs >= s.startMs && playheadMs < s.endMs);
+      if (idx === -1) idx = spans.length - 1;
+      const current = spans[idx];
+      const currentImg = getImage(current.assetId, render);
+
+      // 计算转场进度（如果处于本片段末尾且有下一个片段）
+      const nextSpan = spans[idx + 1];
+      const transCfg =
+        current.kind === 'cover'
+          ? project.cover.transition
+          : current.clip?.transitionOut;
+      let inTransition = false;
+      let transProgress = 0;
+
+      if (nextSpan && transCfg && transCfg.type !== 'none' && transCfg.durationMs > 0) {
+        const clampedDur = Math.min(
+          transCfg.durationMs,
+          current.durationMs / 2,
+          nextSpan.durationMs / 2
+        );
+        const transStart = current.endMs - clampedDur;
+        if (playheadMs >= transStart && clampedDur >= 80) {
+          inTransition = true;
+          transProgress = Math.max(0, Math.min(1, (playheadMs - transStart) / clampedDur));
+        }
+      }
+
+      if (currentImg) {
+        if (inTransition && transCfg?.type === 'fade') {
+          ctx.save();
+          ctx.globalAlpha = 1 - transProgress;
+          drawCoverFit(ctx, currentImg, cw, ch);
+          ctx.restore();
+        } else {
+          drawCoverFit(ctx, currentImg, cw, ch);
+        }
+      }
+
+      // 绘制转场进入的下一帧预览
+      if (inTransition && nextSpan && transCfg) {
+        const nextImg = getImage(nextSpan.assetId, render);
+        if (nextImg) {
+          ctx.save();
+          switch (transCfg.type) {
+            case 'dissolve':
+              ctx.globalAlpha = transProgress;
+              drawCoverFit(ctx, nextImg, cw, ch);
+              break;
+            case 'fade':
+              if (transProgress > 0.5) {
+                ctx.globalAlpha = (transProgress - 0.5) * 2;
+                drawCoverFit(ctx, nextImg, cw, ch);
+              }
+              break;
+            case 'wipeLeft':
+              ctx.beginPath();
+              ctx.rect(cw * (1 - transProgress), 0, cw * transProgress, ch);
+              ctx.clip();
+              drawCoverFit(ctx, nextImg, cw, ch);
+              break;
+            case 'wipeRight':
+              ctx.beginPath();
+              ctx.rect(0, 0, cw * transProgress, ch);
+              ctx.clip();
+              drawCoverFit(ctx, nextImg, cw, ch);
+              break;
+            case 'slideLeft':
+              drawCoverFit(ctx, nextImg, cw, ch, 1, cw * (1 - transProgress), 0);
+              break;
+            case 'zoomIn':
+              ctx.globalAlpha = transProgress;
+              drawCoverFit(ctx, nextImg, cw, ch, 0.85 + 0.15 * transProgress);
+              break;
+            default:
+              break;
+          }
+          ctx.restore();
+        }
+      }
+
+      // 右上角微标指示当前画面标签
+      ctx.save();
+      const badge = current.label;
+      ctx.font = '500 15px "Microsoft YaHei UI", sans-serif';
+      const tw = ctx.measureText(badge).width + 20;
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.beginPath();
+      ctx.roundRect(cw - tw - 16, 16, tw, 28, 6);
+      ctx.fill();
+      ctx.fillStyle = '#e4e4e7';
+      ctx.textAlign = 'right';
+      ctx.fillText(badge, cw - 26, 35);
+      ctx.restore();
+    };
+
+    render();
+  }, [spans, playheadMs, project.cover.transition, project.meta.width, project.meta.height, assetMap]);
+
+  // 预览内部使用适中分辨率，保持清晰又极速
+  const previewW = project.meta.aspectRatio === '9:16' ? 540 : 960;
+  const previewH = project.meta.aspectRatio === '9:16' ? 960 : 540;
+
+  const togglePlay = () => {
+    if (totalDurationMs <= 0) return;
+    if (!isPlaying && playheadMs >= totalDurationMs - 50) {
+      setPlayheadMs(0);
+    }
+    setIsPlaying(!isPlaying);
+  };
+
+  return (
+    <section className="flex-1 min-w-0 bg-[#0e1014] flex flex-col">
+      {/* 画布舞台区 */}
+      <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden">
+        <div
+          className="relative max-w-full max-h-full rounded-lg overflow-hidden shadow-2xl shadow-black/70 ring-1 ring-white/10 flex items-center justify-center bg-[#0b0d11]"
+          style={{
+            aspectRatio: `${project.meta.width} / ${project.meta.height}`,
+            height: project.meta.aspectRatio === '9:16' ? '100%' : undefined,
+            width: project.meta.aspectRatio === '9:16' ? undefined : '100%',
+            maxHeight: '100%',
+          }}
+        >
+          <canvas
+            ref={canvasRef}
+            width={previewW}
+            height={previewH}
+            className="w-full h-full block"
+          />
+        </div>
+      </div>
+
+      {/* 底部播控条 */}
+      <div className="h-11 shrink-0 bg-[#12151b] border-t border-[#252a35] px-4 flex items-center justify-between gap-3">
+        {/* 左侧时间码 */}
+        <div className="flex items-center gap-1.5 text-xs tabular-nums min-w-[130px]">
+          <span className="text-zinc-100 font-medium">{formatTimecode(playheadMs)}</span>
+          <span className="text-zinc-600">/</span>
+          <span className="text-zinc-400">{formatTimecode(totalDurationMs)}</span>
+        </div>
+
+        {/* 中间播放控制 */}
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setPlayheadMs(0)}
+            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
+            title="回到开头 (Home)"
+          >
+            <SkipBack className="w-4 h-4" />
+          </button>
+          <button
+            onClick={togglePlay}
+            className="w-8 h-8 rounded-full bg-white text-[#0e1014] hover:bg-violet-100 flex items-center justify-center shadow transition active:scale-95"
+            title="播放 / 暂停 (空格键)"
+          >
+            {isPlaying ? (
+              <Pause className="w-4 h-4 fill-current" />
+            ) : (
+              <Play className="w-4 h-4 fill-current ml-0.5" />
+            )}
+          </button>
+          <button
+            onClick={() => setPlayheadMs(totalDurationMs)}
+            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
+            title="跳到结尾"
+          >
+            <SkipForward className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* 右侧画幅快速切换 */}
+        <div className="flex items-center gap-1.5 min-w-[130px] justify-end">
+          <button
+            onClick={() => setAspectRatioPreset('16:9')}
+            className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 transition ${
+              project.meta.aspectRatio === '16:9'
+                ? 'bg-violet-500/20 text-violet-200 border border-violet-500/40'
+                : 'text-zinc-400 hover:text-zinc-200 border border-transparent hover:bg-white/5'
+            }`}
+            title="16:9 横屏 (1920×1080)"
+          >
+            <Monitor className="w-3 h-3" />
+            <span>16:9</span>
+          </button>
+          <button
+            onClick={() => setAspectRatioPreset('9:16')}
+            className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 transition ${
+              project.meta.aspectRatio === '9:16'
+                ? 'bg-violet-500/20 text-violet-200 border border-violet-500/40'
+                : 'text-zinc-400 hover:text-zinc-200 border border-transparent hover:bg-white/5'
+            }`}
+            title="9:16 竖屏 (1080×1920)"
+          >
+            <Smartphone className="w-3 h-3" />
+            <span>9:16</span>
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,181 @@
+import { useEffect, useState } from 'react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+
+import { ExportModal } from './components/ExportModal';
+import { InspectorPanel } from './components/InspectorPanel';
+import { MediaBin } from './components/MediaBin';
+import { PreviewCanvas } from './components/PreviewCanvas';
+import { SettingsModal } from './components/SettingsModal';
+import { Timeline } from './components/Timeline';
+import { TopToolbar } from './components/TopToolbar';
+import { usePlaybackEngine } from './hooks/usePlaybackEngine';
+import {
+  backend,
+  isTauriRuntime,
+  pickProjectOpenPath,
+  pickProjectSavePath,
+} from './lib/tauri';
+import { useProjectStore } from './store/useProjectStore';
+
+/**
+ * LouisFlow 桌面视频剪辑器主界面
+ * 组装四区专业深色剪辑器布局（顶部工具栏 / 左上素材库 / 中央预览 / 右侧属性 / 底部多轨时间轴），
+ * 绑定常用剪辑快捷键（空格播放/暂停、Ctrl+S 保存、Ctrl+Z/Y 撤销重做、Delete 删除）。
+ *
+ * @author luyongqiang
+ * @date 2026-12-19
+ */
+export default function App() {
+  usePlaybackEngine();
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const toast = useProjectStore((s) => s.toast);
+  const clearToast = useProjectStore((s) => s.clearToast);
+  const showToast = useProjectStore((s) => s.showToast);
+  const setDepsStatus = useProjectStore((s) => s.setDepsStatus);
+  const loadProject = useProjectStore((s) => s.loadProject);
+  const markSaved = useProjectStore((s) => s.markSaved);
+
+  // 启动时自动检测一次 FFmpeg / PowerPoint 依赖状态
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    backend
+      .checkDeps()
+      .then(setDepsStatus)
+      .catch(() => {
+        // 忽略启动检测偶发失败，用户可在设置面板重新检测
+      });
+  }, [setDepsStatus]);
+
+  // 自动关闭轻提示
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(clearToast, 3800);
+    return () => window.clearTimeout(timer);
+  }, [toast, clearToast]);
+
+  const handleOpenProject = async () => {
+    try {
+      const path = await pickProjectOpenPath();
+      if (!path) return;
+      const proj = await backend.loadProject(path);
+      loadProject(proj, path);
+      showToast('success', `已打开工程「${proj.meta.name}」`);
+    } catch (err) {
+      showToast('error', `打开工程失败：${String(err)}`);
+    }
+  };
+
+  const handleSaveProject = async () => {
+    try {
+      const state = useProjectStore.getState();
+      const targetPath =
+        state.projectFilePath ??
+        (await pickProjectSavePath(state.project.meta.name || 'LouisFlow'));
+      if (!targetPath) return;
+      const saved = await backend.saveProject(state.project, targetPath);
+      markSaved(saved);
+      showToast('success', '工程已保存');
+    } catch (err) {
+      showToast('error', `保存工程失败：${String(err)}`);
+    }
+  };
+
+  // 全局剪辑快捷键
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      const s = useProjectStore.getState();
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (s.getTotalDurationMs() > 0) {
+          if (!s.isPlaying && s.playheadMs >= s.getTotalDurationMs() - 50) {
+            s.setPlayheadMs(0);
+          }
+          s.setIsPlaying(!s.isPlaying);
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveProject();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        s.undo();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))
+      ) {
+        e.preventDefault();
+        s.redo();
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (s.selection.kind === 'main') {
+          s.deleteMainClip(s.selection.id);
+        } else if (s.selection.kind === 'voice' || s.selection.kind === 'bgm') {
+          s.deleteAudioClip(s.selection.kind, s.selection.id);
+        }
+      } else if (e.key === 'Home') {
+        s.setPlayheadMs(0);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[#0e1014] text-zinc-100 overflow-hidden">
+      <TopToolbar
+        onOpenProject={handleOpenProject}
+        onSaveProject={handleSaveProject}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenExport={() => setExportOpen(true)}
+      />
+
+      <main className="flex-1 min-h-0 flex overflow-hidden">
+        <MediaBin />
+        <PreviewCanvas />
+        <InspectorPanel />
+      </main>
+
+      <Timeline />
+
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <ExportModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      {/* 全局悬浮消息提示 */}
+      {toast && (
+        <div
+          className={`fixed top-14 left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-lg border shadow-xl flex items-center gap-2 text-xs backdrop-blur-md ${
+            toast.type === 'success'
+              ? 'bg-emerald-950/90 border-emerald-500/40 text-emerald-100'
+              : toast.type === 'error'
+                ? 'bg-rose-950/90 border-rose-500/40 text-rose-100'
+                : 'bg-[#1c202a]/95 border-[#343c4e] text-zinc-100'
+          }`}
+        >
+          {toast.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : toast.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          ) : (
+            <Info className="w-4 h-4 text-violet-400 shrink-0" />
+          )}
+          <span className="max-w-[520px]">{toast.text}</span>
+          <button
+            onClick={clearToast}
+            className="ml-1 opacity-60 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

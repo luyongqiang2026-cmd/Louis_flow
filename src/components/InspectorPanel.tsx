@@ -1,0 +1,517 @@
+import { Copy, Link2, Trash2, Volume2, VolumeX } from 'lucide-react';
+
+import { audioClipDuration, formatTimecode } from '../lib/time';
+import { useProjectStore } from '../store/useProjectStore';
+import {
+  MOTION_LABELS,
+  TRANSITION_LABELS,
+  type MotionPreset,
+  type TransitionType,
+} from '../types/project';
+
+/**
+ * 右侧上下文属性检查器面板
+ * 根据当前选中的对象（主轨片段 / 音频片段 / 封面片头 / 全局工程规格）动态展示对应的精细编辑参数。
+ *
+ * @author luyongqiang
+ * @date 2026-12-19
+ */
+export function InspectorPanel() {
+  const project = useProjectStore((s) => s.project);
+  const selection = useProjectStore((s) => s.selection);
+  const updateMeta = useProjectStore((s) => s.updateMeta);
+  const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
+  const updateCover = useProjectStore((s) => s.updateCover);
+  const removeCover = useProjectStore((s) => s.removeCover);
+  const updateMainClip = useProjectStore((s) => s.updateMainClip);
+  const deleteMainClip = useProjectStore((s) => s.deleteMainClip);
+  const duplicateMainClip = useProjectStore((s) => s.duplicateMainClip);
+  const syncSlideDurationToLinkedAudio = useProjectStore(
+    (s) => s.syncSlideDurationToLinkedAudio
+  );
+  const updateAudioClip = useProjectStore((s) => s.updateAudioClip);
+  const deleteAudioClip = useProjectStore((s) => s.deleteAudioClip);
+
+  const selectedMain =
+    selection.kind === 'main'
+      ? project.timeline.mainTrack.find((c) => c.id === selection.id)
+      : undefined;
+
+  const selectedAudioTrack =
+    selection.kind === 'voice' || selection.kind === 'bgm' ? selection.kind : null;
+  const selectedAudio =
+    selectedAudioTrack && (selection.kind === 'voice' || selection.kind === 'bgm')
+      ? project.timeline[selectedAudioTrack === 'bgm' ? 'bgmTrack' : 'voiceTrack'].find(
+          (c) => c.id === selection.id
+        )
+      : undefined;
+
+  const selectedAudioAsset = selectedAudio
+    ? project.assets.find((a) => a.id === selectedAudio.assetId)
+    : undefined;
+
+  return (
+    <aside className="w-[290px] shrink-0 bg-[#14171d] border-l border-[#252a35] flex flex-col min-h-0">
+      <div className="h-9 shrink-0 px-3 border-b border-[#252a35] flex items-center justify-between bg-[#111318]">
+        <span className="text-[11px] font-semibold tracking-wide text-zinc-300 uppercase">
+          {selection.kind === 'main'
+            ? '画面属性'
+            : selection.kind === 'voice'
+              ? '配音属性'
+              : selection.kind === 'bgm'
+                ? 'BGM 属性'
+                : selection.kind === 'cover'
+                  ? '封面片头属性'
+                  : '工程属性'}
+        </span>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
+        {/* 选中主轨道 PPT / 图片片段 */}
+        {selectedMain && (
+          <>
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-400">片段名称</label>
+              <input
+                value={selectedMain.label}
+                onChange={(e) => updateMainClip(selectedMain.id, { label: e.target.value }, false)}
+                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] text-zinc-400">停留时长（秒）</label>
+                <span className="text-[11px] text-violet-300 tabular-nums">
+                  {(selectedMain.durationMs / 1000).toFixed(1)}s
+                </span>
+              </div>
+              <input
+                type="number"
+                min={0.5}
+                max={3600}
+                step={0.1}
+                value={(selectedMain.durationMs / 1000).toFixed(1)}
+                onChange={(e) => {
+                  const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                  updateMainClip(selectedMain.id, { durationMs: Math.round(val * 1000) });
+                }}
+                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none tabular-nums"
+              />
+              {selectedMain.linkedAudioClipId && (
+                <button
+                  onClick={() => syncSlideDurationToLinkedAudio(selectedMain.id)}
+                  className="w-full py-1.5 rounded-md bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-teal-200 text-[11px] flex items-center justify-center gap-1.5 transition"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>贴合关联语音时长</span>
+                </button>
+              )}
+            </div>
+
+            <div className="h-px bg-[#252a35]" />
+
+            <div className="space-y-2">
+              <label className="text-[11px] text-zinc-400 block">切至下一页转场</label>
+              <select
+                value={selectedMain.transitionOut.type}
+                onChange={(e) =>
+                  updateMainClip(selectedMain.id, {
+                    transitionOut: {
+                      ...selectedMain.transitionOut,
+                      type: e.target.value as TransitionType,
+                    },
+                  })
+                }
+                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+              >
+                {(Object.keys(TRANSITION_LABELS) as TransitionType[]).map((k) => (
+                  <option key={k} value={k}>
+                    {TRANSITION_LABELS[k]}
+                  </option>
+                ))}
+              </select>
+              {selectedMain.transitionOut.type !== 'none' && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] text-zinc-400">
+                    <span>转场时长</span>
+                    <span className="tabular-nums text-zinc-200">
+                      {(selectedMain.transitionOut.durationMs / 1000).toFixed(2)}s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={100}
+                    max={1500}
+                    step={50}
+                    value={selectedMain.transitionOut.durationMs}
+                    onChange={(e) =>
+                      updateMainClip(
+                        selectedMain.id,
+                        {
+                          transitionOut: {
+                            ...selectedMain.transitionOut,
+                            durationMs: Number(e.target.value),
+                          },
+                        },
+                        false
+                      )
+                    }
+                    className="w-full"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-400 block">
+                运镜预设（M4 导出渲染生效）
+              </label>
+              <select
+                value={selectedMain.motion}
+                onChange={(e) =>
+                  updateMainClip(selectedMain.id, {
+                    motion: e.target.value as MotionPreset,
+                  })
+                }
+                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+              >
+                {(Object.keys(MOTION_LABELS) as MotionPreset[]).map((k) => (
+                  <option key={k} value={k}>
+                    {MOTION_LABELS[k]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {selectedMain.notes && (
+              <div className="space-y-1.5">
+                <label className="text-[11px] text-zinc-400 block">PPT 提取文本 / 备注</label>
+                <div className="bg-[#0e1014] border border-[#252a35] rounded-md p-2 text-[11px] text-zinc-400 max-h-28 overflow-y-auto leading-relaxed whitespace-pre-wrap">
+                  {selectedMain.notes}
+                </div>
+              </div>
+            )}
+
+            <div className="pt-2 grid grid-cols-2 gap-1.5">
+              <button
+                onClick={() => duplicateMainClip(selectedMain.id)}
+                className="py-1.5 rounded-md bg-[#1f2430] hover:bg-[#293040] text-zinc-200 text-[11px] flex items-center justify-center gap-1 transition"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>复制页</span>
+              </button>
+              <button
+                onClick={() => deleteMainClip(selectedMain.id)}
+                className="py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>删除页</span>
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* 选中配音或 BGM 音频片段 */}
+        {selectedAudio && selectedAudioTrack && (
+          <>
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">音频名称</div>
+              <div className="text-xs font-medium text-zinc-100 break-all">
+                {selectedAudio.label}
+              </div>
+              <div className="text-[11px] text-zinc-500 tabular-nums">
+                有效时长：{formatTimecode(audioClipDuration(selectedAudio))}
+              </div>
+            </div>
+
+            <div className="h-px bg-[#252a35]" />
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] text-zinc-400">音量增益</label>
+                <button
+                  onClick={() =>
+                    updateAudioClip(selectedAudioTrack, selectedAudio.id, {
+                      muted: !selectedAudio.muted,
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded text-[10px] flex items-center gap-1 ${
+                    selectedAudio.muted
+                      ? 'bg-rose-500/20 text-rose-300'
+                      : 'bg-white/5 text-zinc-300 hover:bg-white/10'
+                  }`}
+                >
+                  {selectedAudio.muted ? (
+                    <>
+                      <VolumeX className="w-3 h-3" /> 已静音
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3 h-3" />{' '}
+                      {Math.round(selectedAudio.volume * 100)}%
+                    </>
+                  )}
+                </button>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={2}
+                step={0.05}
+                value={selectedAudio.volume}
+                onChange={(e) =>
+                  updateAudioClip(
+                    selectedAudioTrack,
+                    selectedAudio.id,
+                    { volume: Number(e.target.value), muted: false },
+                    false
+                  )
+                }
+                className="w-full"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">入点裁切 (s)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.1}
+                  value={(selectedAudio.trimInMs / 1000).toFixed(1)}
+                  onChange={(e) => {
+                    const maxMs = selectedAudio.trimOutMs - 200;
+                    const next = Math.max(0, Math.min(maxMs, Math.round((Number(e.target.value) || 0) * 1000)));
+                    updateAudioClip(selectedAudioTrack, selectedAudio.id, { trimInMs: next });
+                  }}
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">出点裁切 (s)</label>
+                <input
+                  type="number"
+                  min={0.2}
+                  step={0.1}
+                  value={(selectedAudio.trimOutMs / 1000).toFixed(1)}
+                  onChange={(e) => {
+                    const total = selectedAudioAsset?.durationMs ?? selectedAudio.trimOutMs;
+                    const minMs = selectedAudio.trimInMs + 200;
+                    const next = Math.max(minMs, Math.min(total, Math.round((Number(e.target.value) || 0) * 1000)));
+                    updateAudioClip(selectedAudioTrack, selectedAudio.id, { trimOutMs: next });
+                  }}
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">淡入 (ms)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5000}
+                  step={50}
+                  value={selectedAudio.fadeInMs}
+                  onChange={(e) =>
+                    updateAudioClip(selectedAudioTrack, selectedAudio.id, {
+                      fadeInMs: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">淡出 (ms)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5000}
+                  step={50}
+                  value={selectedAudio.fadeOutMs}
+                  onChange={(e) =>
+                    updateAudioClip(selectedAudioTrack, selectedAudio.id, {
+                      fadeOutMs: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] text-zinc-400">时间轴起始位置 (s)</label>
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                value={(selectedAudio.startMs / 1000).toFixed(1)}
+                onChange={(e) =>
+                  updateAudioClip(selectedAudioTrack, selectedAudio.id, {
+                    startMs: Math.max(0, Math.round((Number(e.target.value) || 0) * 1000)),
+                  })
+                }
+                className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+              />
+            </div>
+
+            <button
+              onClick={() => deleteAudioClip(selectedAudioTrack, selectedAudio.id)}
+              className="w-full py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1 transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>移除音频片段</span>
+            </button>
+          </>
+        )}
+
+        {/* 选中封面或未选中片段 -> 展示封面与工程规格 */}
+        {!selectedMain && !selectedAudio && (
+          <>
+            <div className="space-y-2.5">
+              <div className="text-[11px] font-semibold text-zinc-300">封面片头设置</div>
+              {project.cover.assetId ? (
+                <>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-zinc-400">
+                      <span>片头停留时长</span>
+                      <span className="tabular-nums text-violet-300">
+                        {project.cover.introDurationMs === 0
+                          ? '0s（仅缩略图）'
+                          : `${(project.cover.introDurationMs / 1000).toFixed(1)}s`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={5000}
+                      step={250}
+                      value={project.cover.introDurationMs}
+                      onChange={(e) =>
+                        updateCover({ introDurationMs: Number(e.target.value) })
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">封面进入正片转场</label>
+                    <select
+                      value={project.cover.transition.type}
+                      onChange={(e) =>
+                        updateCover({
+                          transition: {
+                            ...project.cover.transition,
+                            type: e.target.value as TransitionType,
+                          },
+                        })
+                      }
+                      className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 text-xs outline-none"
+                    >
+                      {(Object.keys(TRANSITION_LABELS) as TransitionType[]).map((k) => (
+                        <option key={k} value={k}>
+                          {TRANSITION_LABELS[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={project.cover.embedAsThumbnail}
+                      onChange={(e) =>
+                        updateCover({ embedAsThumbnail: e.target.checked })
+                      }
+                      className="rounded accent-violet-500"
+                    />
+                    <span>同时嵌入 MP4 封面元数据</span>
+                  </label>
+                  <button
+                    onClick={removeCover}
+                    className="w-full py-1.5 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-[11px] transition"
+                  >
+                    清除封面图片
+                  </button>
+                </>
+              ) : (
+                <p className="text-[11px] text-zinc-500 leading-relaxed">
+                  尚未设置封面图片，可在左侧「封面图」标签页导入。
+                </p>
+              )}
+            </div>
+
+            <div className="h-px bg-[#252a35]" />
+
+            <div className="space-y-2.5">
+              <div className="text-[11px] font-semibold text-zinc-300">视频画幅规格</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['16:9', '9:16', 'custom'] as const).map((r) => (
+                  <button
+                    key={r}
+                    onClick={() => setAspectRatioPreset(r)}
+                    className={`py-1.5 rounded-md text-[11px] border transition ${
+                      project.meta.aspectRatio === r
+                        ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
+                        : 'bg-[#0e1014] border-[#2a303d] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {r === 'custom' ? '自定义' : r}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">宽度 (px)</label>
+                  <input
+                    type="number"
+                    min={320}
+                    max={3840}
+                    step={2}
+                    value={project.meta.width}
+                    onChange={(e) =>
+                      updateMeta({
+                        aspectRatio: 'custom',
+                        width: Math.max(320, Number(e.target.value) || 1920),
+                      })
+                    }
+                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">高度 (px)</label>
+                  <input
+                    type="number"
+                    min={240}
+                    max={3840}
+                    step={2}
+                    value={project.meta.height}
+                    onChange={(e) =>
+                      updateMeta({
+                        aspectRatio: 'custom',
+                        height: Math.max(240, Number(e.target.value) || 1080),
+                      })
+                    }
+                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">输出帧率</label>
+                <select
+                  value={project.meta.fps}
+                  onChange={(e) => updateMeta({ fps: Number(e.target.value) })}
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 text-xs outline-none"
+                >
+                  <option value={24}>24 fps（电影感）</option>
+                  <option value={30}>30 fps（推荐标准）</option>
+                  <option value={60}>60 fps（超流畅）</option>
+                </select>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}
