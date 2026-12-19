@@ -3,10 +3,43 @@ node_modules/
 dist/
 dist-ssr/
 *.local
+*.tsbuildinfo
 
 # Rust 与 Tauri 构建产物
 src-tauri/target/
 src-tauri/gen/schemas/
+
+# 敏感配置、密钥与环境变量（严禁提交）
+.env
+.env.*
+!.env.example
+deps_config.json
+*secret*
+*credential*
+*service-account*.json
+*.key
+*.pem
+*.pfx
+*.p12
+*.jks
+*.keystore
+
+# 本地大模型、外部二进制引擎与工程素材缓存
+*.bin
+*.gguf
+*.ggml
+*.onnx
+*.lflow
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.mp3
+*.wav
+*.m4a
+ffmpeg.exe
+ffprobe.exe
+whisper-cli.exe
 
 # 编辑器与系统临时文件
 .vscode/*
