@@ -131,11 +131,26 @@ export interface Project {
 }
 
 export interface CloudApiConfig {
-  provider: 'gemini' | 'openai';
+  provider: 'google-cloud-vertex' | 'gemini' | 'openai';
   apiKey: string;
   baseUrl: string;
   model: string;
+  gcpProjectId: string;
+  gcpLocation: string;
   enabled: boolean;
+}
+
+export interface CueEvent {
+  timeMs: number;
+  slideIndex: number;
+  action: 'next' | 'prev' | 'start';
+}
+
+export interface CueSessionState {
+  active: boolean;
+  currentSlide: number;
+  totalSlides: number;
+  events: CueEvent[];
 }
 
 export interface WhisperModelStatus {

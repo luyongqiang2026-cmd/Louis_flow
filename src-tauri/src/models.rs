@@ -228,27 +228,61 @@ pub struct DepsConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudApiConfig {
-    /// 提供商："gemini" | "openai"
+    /// 提供商："google-cloud-vertex" | "gemini" | "openai"
     pub provider: String,
     pub api_key: String,
     /// 自定义接口地址（留空使用官方默认地址，兼容 DeepSeek/SiliconFlow 等 OpenAI 格式）
     pub base_url: String,
     /// 模型名称
     pub model: String,
+    /// Google Cloud 项目 ID（Vertex AI 标准端点使用；Express Mode API Key 可留空）
+    #[serde(default)]
+    pub gcp_project_id: String,
+    /// Google Cloud 区域（如 global / us-central1 / asia-east1）
+    #[serde(default = "default_gcp_location")]
+    pub gcp_location: String,
     /// 是否启用云端语义对齐增强
     pub enabled: bool,
+}
+
+fn default_gcp_location() -> String {
+    "global".to_string()
 }
 
 impl Default for CloudApiConfig {
     fn default() -> Self {
         Self {
-            provider: "gemini".to_string(),
+            provider: "google-cloud-vertex".to_string(),
             api_key: String::new(),
             base_url: String::new(),
             model: "gemini-2.5-flash".to_string(),
+            gcp_project_id: String::new(),
+            gcp_location: "global".to_string(),
             enabled: false,
         }
     }
+}
+
+/// 听音卡点打点记录条目
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CueEvent {
+    /// 触发时的相对时间（毫秒）
+    pub time_ms: u64,
+    /// PowerPoint 当前页码（1-indexed）
+    pub slide_index: u32,
+    /// 动作类型："next" | "prev" | "start"
+    pub action: String,
+}
+
+/// 听音卡点会话状态返回
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CueSessionState {
+    pub active: bool,
+    pub current_slide: u32,
+    pub total_slides: u32,
+    pub events: Vec<CueEvent>,
 }
 
 /// 内置 Whisper 模型文件状态

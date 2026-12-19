@@ -1,5 +1,6 @@
 mod asr_engine;
 mod audio_engine;
+mod cue_engine;
 mod deps_manager;
 mod error;
 mod models;
@@ -7,11 +8,12 @@ mod ppt_engine;
 mod project_store;
 mod render_engine;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 
+use cue_engine::CueManager;
 use error::AppResult;
 use models::{
-    Asset, CloudApiConfig, DepsStatus, ExportRequest, PptImportResult, Project,
+    Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest, PptImportResult, Project,
     TranscribeRequest, TranscribeResult,
 };
 
@@ -84,6 +86,48 @@ async fn cmd_save_cloud_api_config(cloud_api: CloudApiConfig) -> AppResult<DepsS
         .map_err(|e| error::AppError::Dependency(format!("保存云端配置异常：{e}")))?
 }
 
+/// 测试可选云端 API Key（含 Google Cloud Vertex AI / Gemini）连通性
+#[tauri::command]
+async fn cmd_test_cloud_api(cloud_api: CloudApiConfig) -> AppResult<String> {
+    asr_engine::test_cloud_api_connection(cloud_api).await
+}
+
+/// 导入包含原生动画的 PPT，逐页导出独立 MP4 片段
+#[tauri::command]
+async fn cmd_import_animated_ppt(
+    app: AppHandle,
+    source_path: String,
+    target_height: u32,
+    fps: u32,
+) -> AppResult<PptImportResult> {
+    ppt_engine::import_animated_presentation(app, source_path, target_height, fps).await
+}
+
+/// 启动听音按空格卡点录制会话（打开受管 PowerPoint 放映窗口）
+#[tauri::command]
+async fn cmd_start_cue_session(
+    state: State<'_, CueManager>,
+    ppt_path: String,
+) -> AppResult<CueSessionState> {
+    cue_engine::start_cue_session(&state, ppt_path)
+}
+
+/// 向 PowerPoint 放映窗口发送下一步动画/翻页或上一步指令
+#[tauri::command]
+async fn cmd_cue_action(
+    state: State<'_, CueManager>,
+    action: String,
+    client_time_ms: u64,
+) -> AppResult<CueSessionState> {
+    cue_engine::send_cue_action(&state, &action, client_time_ms)
+}
+
+/// 结束听音卡点会话并关闭放映窗口
+#[tauri::command]
+async fn cmd_finish_cue_session(state: State<'_, CueManager>) -> AppResult<CueSessionState> {
+    cue_engine::finish_cue_session(&state)
+}
+
 /// 使用 whisper.cpp 识别字幕并估算 PPT 翻页对齐点
 #[tauri::command]
 async fn cmd_transcribe_and_align(
@@ -140,6 +184,7 @@ async fn cmd_export_video(app: AppHandle, request: ExportRequest) -> AppResult<S
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(CueManager::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
@@ -151,8 +196,13 @@ pub fn run() {
             cmd_download_whisper_model,
             cmd_set_active_whisper_model,
             cmd_save_cloud_api_config,
+            cmd_test_cloud_api,
             cmd_transcribe_and_align,
             cmd_import_ppt,
+            cmd_import_animated_ppt,
+            cmd_start_cue_session,
+            cmd_cue_action,
+            cmd_finish_cue_session,
             cmd_import_images,
             cmd_import_audio,
             cmd_save_project,

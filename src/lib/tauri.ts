@@ -5,6 +5,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import type {
   Asset,
   CloudApiConfig,
+  CueSessionState,
   DepsStatus,
   ExportRequest,
   PptImportResult,
@@ -140,10 +141,19 @@ export const backend = {
     }),
   saveCloudApiConfig: (cloudApi: CloudApiConfig) =>
     invoke<DepsStatus>('cmd_save_cloud_api_config', { cloudApi }),
+  testCloudApi: (cloudApi: CloudApiConfig) =>
+    invoke<string>('cmd_test_cloud_api', { cloudApi }),
   transcribeAndAlign: (request: TranscribeRequest) =>
     invoke<TranscribeResult>('cmd_transcribe_and_align', { request }),
   importPpt: (sourcePath: string, targetWidth: number, targetHeight: number) =>
     invoke<PptImportResult>('cmd_import_ppt', { sourcePath, targetWidth, targetHeight }),
+  importAnimatedPpt: (sourcePath: string, targetHeight: number, fps: number) =>
+    invoke<PptImportResult>('cmd_import_animated_ppt', { sourcePath, targetHeight, fps }),
+  startCueSession: (pptPath: string) =>
+    invoke<CueSessionState>('cmd_start_cue_session', { pptPath }),
+  cueAction: (action: 'next' | 'prev', clientTimeMs: number) =>
+    invoke<CueSessionState>('cmd_cue_action', { action, clientTimeMs }),
+  finishCueSession: () => invoke<CueSessionState>('cmd_finish_cue_session'),
   importImages: (paths: string[]) => invoke<Asset[]>('cmd_import_images', { paths }),
   importAudio: (paths: string[]) => invoke<Asset[]>('cmd_import_audio', { paths }),
   saveProject: (project: Project, path: string) =>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 import { AiAlignModal } from './components/AiAlignModal';
+import { CueStudioModal } from './components/CueStudioModal';
 import { ExportModal } from './components/ExportModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MediaBin } from './components/MediaBin';
@@ -33,6 +34,7 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<'ffmpeg' | 'whisper' | 'cloud'>('ffmpeg');
   const [exportOpen, setExportOpen] = useState(false);
   const [aiAlignOpen, setAiAlignOpen] = useState(false);
+  const [cueStudioOpen, setCueStudioOpen] = useState(false);
 
   const toast = useProjectStore((s) => s.toast);
   const clearToast = useProjectStore((s) => s.clearToast);
@@ -143,7 +145,7 @@ export default function App() {
       />
 
       <main className="flex-1 min-h-0 flex overflow-hidden">
-        <MediaBin />
+        <MediaBin onOpenCueStudio={() => setCueStudioOpen(true)} />
         <PreviewCanvas />
         <InspectorPanel />
       </main>
@@ -162,6 +164,10 @@ export default function App() {
           setSettingsTab('whisper');
           setSettingsOpen(true);
         }}
+      />
+      <CueStudioModal
+        open={cueStudioOpen}
+        onClose={() => setCueStudioOpen(false)}
       />
       <ExportModal
         open={exportOpen}

@@ -355,7 +355,140 @@ pub fn align_slides_local_dp(
     results
 }
 
-/// 通过可选云端 API（Gemini / OpenAI 兼容格式）请求语义翻页起始字幕下标
+/// 构造 Google Cloud Vertex AI 或 Gemini AI Studio 的 generateContent 请求地址
+fn build_google_generate_url(cfg: &CloudApiConfig) -> String {
+    let model = if cfg.model.trim().is_empty() {
+        "gemini-2.5-flash"
+    } else {
+        cfg.model.trim()
+    };
+
+    if cfg.provider == "google-cloud-vertex" {
+        let project = cfg.gcp_project_id.trim();
+        let location = if cfg.gcp_location.trim().is_empty() {
+            "global"
+        } else {
+            cfg.gcp_location.trim()
+        };
+        let host = if !cfg.base_url.trim().is_empty() {
+            cfg.base_url.trim().trim_end_matches('/').to_string()
+        } else if location == "global" || project.is_empty() {
+            "https://aiplatform.googleapis.com".to_string()
+        } else {
+            format!("https://{location}-aiplatform.googleapis.com")
+        };
+
+        if project.is_empty() {
+            // Google Cloud Vertex AI Express Mode（仅需 API Key）
+            format!("{host}/v1/publishers/google/models/{model}:generateContent")
+        } else {
+            format!(
+                "{host}/v1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent"
+            )
+        }
+    } else {
+        // 标准 Google AI Studio Gemini API
+        let base = if cfg.base_url.trim().is_empty() {
+            "https://generativelanguage.googleapis.com"
+        } else {
+            cfg.base_url.trim().trim_end_matches('/')
+        };
+        format!("{base}/v1beta/models/{model}:generateContent")
+    }
+}
+
+/// 统一调用云端大模型文本生成接口（支持 Google Cloud Vertex AI / Gemini / OpenAI 兼容）
+pub async fn call_cloud_text(cfg: &CloudApiConfig, prompt: &str, max_secs: u64) -> AppResult<String> {
+    let api_key = cfg.api_key.trim();
+    if api_key.is_empty() {
+        return Err(AppError::Dependency("尚未填写云端 API Key".to_string()));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(max_secs))
+        .build()?;
+
+    if cfg.provider == "gemini" || cfg.provider == "google-cloud-vertex" {
+        let url = build_google_generate_url(cfg);
+        let body = json!({
+            "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
+            "generationConfig": { "temperature": 0.1 }
+        });
+        let resp = client
+            .post(&url)
+            .header("x-goog-api-key", api_key)
+            .json(&body)
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let text_body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            // 如果 Google Cloud 标准端点提示需要 OAuth，给出清晰的中文排查建议
+            let hint = if cfg.provider == "google-cloud-vertex"
+                && (text_body.contains("OAuth") || status.as_u16() == 401)
+            {
+                "（提示：如果是 Google AI Studio 申请的 API Key，请将协议切换为「Google Gemini API (AI Studio)」；如果是 Google Cloud Vertex AI，请确认该 Key 为 Vertex Authorization/Express API Key 且已启用 Vertex AI API）"
+            } else {
+                ""
+            };
+            return Err(AppError::InvalidInput(format!(
+                "Google API 请求失败 (HTTP {status})：{text_body}{hint}"
+            )));
+        }
+
+        let parsed: Value = serde_json::from_str(&text_body)?;
+        return Ok(parsed["candidates"][0]["content"]["parts"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string());
+    }
+
+    // OpenAI 兼容协议（含 DeepSeek / SiliconFlow 等）
+    let base = if cfg.base_url.trim().is_empty() {
+        "https://api.openai.com/v1"
+    } else {
+        cfg.base_url.trim().trim_end_matches('/')
+    };
+    let model = if cfg.model.trim().is_empty() {
+        "gpt-4o-mini"
+    } else {
+        cfg.model.trim()
+    };
+    let url = format!("{base}/chat/completions");
+    let body = json!({
+        "model": model,
+        "temperature": 0.1,
+        "messages": [{ "role": "user", "content": prompt }]
+    });
+    let resp = client
+        .post(url)
+        .bearer_auth(api_key)
+        .json(&body)
+        .send()
+        .await?;
+    let status = resp.status();
+    let text_body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(AppError::InvalidInput(format!(
+            "云端 API 请求失败 (HTTP {status})：{text_body}"
+        )));
+    }
+    let parsed: Value = serde_json::from_str(&text_body)?;
+    Ok(parsed["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string())
+}
+
+/// 测试用户配置的云端 API Key 是否可正常连通
+pub async fn test_cloud_api_connection(cfg: CloudApiConfig) -> AppResult<String> {
+    let reply = call_cloud_text(&cfg, "只回复 OK 两个字母。", 25).await?;
+    let clean = reply.trim().replace('\n', " ");
+    Ok(format!("连接成功！模型响应：{clean}"))
+}
+
+/// 通过可选云端 API（Google Cloud Vertex AI / Gemini / OpenAI 兼容格式）请求语义翻页起始字幕下标
 async fn align_slides_cloud(
     cfg: &CloudApiConfig,
     subtitles: &[SubtitleItem],
@@ -394,62 +527,7 @@ async fn align_slides_cloud(
         prompt.push_str(&format!("[{j}] ({rel_s:.1}s) {short}\n"));
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()?;
-
-    let reply_text = if cfg.provider == "gemini" {
-        let base = if cfg.base_url.trim().is_empty() {
-            "https://generativelanguage.googleapis.com"
-        } else {
-            cfg.base_url.trim().trim_end_matches('/')
-        };
-        let model = if cfg.model.trim().is_empty() {
-            "gemini-2.5-flash"
-        } else {
-            cfg.model.trim()
-        };
-        let url = format!("{base}/v1beta/models/{model}:generateContent?key={}", cfg.api_key.trim());
-        let body = json!({
-            "contents": [{ "parts": [{ "text": prompt }] }],
-            "generationConfig": { "temperature": 0.1 }
-        });
-        let resp: Value = client.post(url).json(&body).send().await?.error_for_status()?.json().await?;
-        resp["candidates"][0]["content"]["parts"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
-    } else {
-        let base = if cfg.base_url.trim().is_empty() {
-            "https://api.openai.com/v1"
-        } else {
-            cfg.base_url.trim().trim_end_matches('/')
-        };
-        let model = if cfg.model.trim().is_empty() {
-            "gpt-4o-mini"
-        } else {
-            cfg.model.trim()
-        };
-        let url = format!("{base}/chat/completions");
-        let body = json!({
-            "model": model,
-            "temperature": 0.1,
-            "messages": [{ "role": "user", "content": prompt }]
-        });
-        let resp: Value = client
-            .post(url)
-            .bearer_auth(cfg.api_key.trim())
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        resp["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
-    };
+    let reply_text = call_cloud_text(cfg, &prompt, 60).await?;
 
     // 从回复中提取 JSON 数组（兼容 Markdown 代码块包裹）
     let start_idx = reply_text.find('[').ok_or_else(|| {
@@ -736,5 +814,44 @@ mod tests {
         let aligned = align_slides_local_dp(&subs, &slides, 0, 9000);
         assert_eq!(aligned.len(), 3);
         assert_eq!(aligned.iter().map(|a| a.duration_ms).sum::<u64>(), 9000);
+    }
+
+    #[test]
+    fn test_google_cloud_url_builder() {
+        // Vertex AI Express Mode（留空项目 ID）
+        let express = CloudApiConfig {
+            provider: "google-cloud-vertex".to_string(),
+            api_key: "test".to_string(),
+            base_url: String::new(),
+            model: "gemini-2.5-flash".to_string(),
+            gcp_project_id: String::new(),
+            gcp_location: "global".to_string(),
+            enabled: true,
+        };
+        assert_eq!(
+            build_google_generate_url(&express),
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent"
+        );
+
+        // Vertex AI 指定项目与区域
+        let regional = CloudApiConfig {
+            gcp_project_id: "my-gcp-proj".to_string(),
+            gcp_location: "us-central1".to_string(),
+            ..express.clone()
+        };
+        assert_eq!(
+            build_google_generate_url(&regional),
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/my-gcp-proj/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent"
+        );
+
+        // Google AI Studio Gemini API
+        let studio = CloudApiConfig {
+            provider: "gemini".to_string(),
+            ..express
+        };
+        assert_eq!(
+            build_google_generate_url(&studio),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        );
     }
 }

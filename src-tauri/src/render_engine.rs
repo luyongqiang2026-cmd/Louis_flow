@@ -8,7 +8,8 @@ use tauri::{AppHandle, Emitter};
 use crate::deps_manager::{hidden_command, resolve_ffmpeg};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Asset, AudioClip, ExportRequest, ProgressEvent, Project, SubtitleItem, TransitionType,
+    Asset, AssetKind, AudioClip, ExportRequest, ProgressEvent, Project, SubtitleItem,
+    TransitionType,
 };
 
 /**
@@ -20,9 +21,11 @@ use crate::models::{
  * @date 2026-12-19
  */
 
-/// 单个待渲染的视频段（已合并封面片头与主轨道）
+/// 单个待渲染的视频段（已合并封面片头、静态 PPT 与原生动画视频片段）
 struct RenderVideoSegment {
     path: String,
+    /// 是否为视频/原生动画片段（true 时启用 tpad 末帧定格补齐语音时长）
+    is_video: bool,
     /// 逻辑持续时长（毫秒）
     duration_ms: u64,
     /// 退出转场类型
@@ -55,6 +58,7 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
                 if Path::new(&asset.path).is_file() {
                     segments.push(RenderVideoSegment {
                         path: asset.path.clone(),
+                        is_video: asset.kind == AssetKind::Video,
                         duration_ms: project.cover.intro_duration_ms.max(200),
                         transition_type: project.cover.transition.kind.clone(),
                         transition_ms: project.cover.transition.duration_ms,
@@ -77,6 +81,7 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
         }
         segments.push(RenderVideoSegment {
             path: asset.path.clone(),
+            is_video: asset.kind == AssetKind::Video,
             duration_ms: clip.duration_ms.max(200),
             transition_type: clip.transition_out.kind.clone(),
             transition_ms: clip.transition_out.duration_ms,
@@ -347,17 +352,23 @@ fn run_ffmpeg_export(
 
     let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into()];
 
-    // 1. 注册视频图片输入源（多加 1 个退出转场时长，保证 xfade 后总时长与音频精确对齐）
+    // 1. 注册视频/图片输入源（多加 1 个退出转场时长，保证 xfade 后总时长与音频精确对齐）
     for seg in &video_segs {
         let input_dur_secs = (seg.duration_ms + seg.transition_ms) as f64 / 1000.0;
-        args.push("-loop".into());
-        args.push("1".into());
-        args.push("-framerate".into());
-        args.push(fps.to_string());
-        args.push("-t".into());
-        args.push(format!("{input_dur_secs:.3}"));
-        args.push("-i".into());
-        args.push(seg.path.clone());
+        if seg.is_video {
+            // 原生动画/外部视频片段：直接读取视频流，后续在滤镜图中用 tpad 末帧定格补齐或 trim 裁切
+            args.push("-i".into());
+            args.push(seg.path.clone());
+        } else {
+            args.push("-loop".into());
+            args.push("1".into());
+            args.push("-framerate".into());
+            args.push(fps.to_string());
+            args.push("-t".into());
+            args.push(format!("{input_dur_secs:.3}"));
+            args.push("-i".into());
+            args.push(seg.path.clone());
+        }
     }
 
     // 2. 注册音频输入源
@@ -394,13 +405,24 @@ fn run_ffmpeg_export(
     // 5. 构建 filter_complex 计算图
     let mut filters: Vec<String> = Vec::new();
 
-    // 5a. 统一每个视频片段的分辨率、像素格式与帧率
-    for i in 0..video_segs.len() {
-        filters.push(format!(
-            "[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,\
-             pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,\
-             setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[v{i}]"
-        ));
+    // 5a. 统一每个视频片段的分辨率、像素格式与帧率；视频片段支持播完后自动末帧定格对齐语音时长
+    for (i, seg) in video_segs.iter().enumerate() {
+        let target_dur_s = (seg.duration_ms + seg.transition_ms) as f64 / 1000.0;
+        if seg.is_video {
+            filters.push(format!(
+                "[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,\
+                 pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,\
+                 setsar=1,fps={fps},format=yuv420p,\
+                 tpad=stop_mode=clone:stop_duration={target_dur_s:.3},\
+                 trim=duration={target_dur_s:.3},setpts=PTS-STARTPTS[v{i}]"
+            ));
+        } else {
+            filters.push(format!(
+                "[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,\
+                 pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,\
+                 setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[v{i}]"
+            ));
+        }
     }
 
     // 5b. 串联页间转场或直接拼接

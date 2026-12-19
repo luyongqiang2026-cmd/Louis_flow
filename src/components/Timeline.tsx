@@ -437,14 +437,22 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                             : 'border-[#323a4c] hover:border-violet-400/70'
                     } bg-[#1c202a]`}
                   >
-                    {asset && (
-                      <img
-                        src={toMediaUrl(asset.path)}
-                        alt={span.label}
-                        className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none"
-                        draggable={false}
-                      />
-                    )}
+                    {asset &&
+                      (asset.kind === 'video' ? (
+                        <video
+                          src={toMediaUrl(asset.path)}
+                          muted
+                          preload="metadata"
+                          className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none"
+                        />
+                      ) : (
+                        <img
+                          src={toMediaUrl(asset.path)}
+                          alt={span.label}
+                          className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none"
+                          draggable={false}
+                        />
+                      ))}
                     <div className="relative z-10 h-full px-1.5 py-1 flex flex-col justify-between bg-gradient-to-t from-black/70 via-black/20 to-black/40">
                       <span className="text-[10px] font-medium text-white truncate drop-shadow">
                         {span.kind === 'cover' ? '封面' : span.label}

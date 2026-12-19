@@ -449,3 +449,329 @@ pub async fn import_presentation(
         used_engine,
     })
 }
+
+/// 探测视频文件精确时长（毫秒）：优先用 FFprobe，无 FFprobe 时回退解析 FFmpeg stderr
+pub fn probe_video_duration_ms(video_path: &Path) -> u64 {
+    if let Some(ffprobe) = crate::deps_manager::resolve_ffprobe() {
+        if let Ok(output) = hidden_command(ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                &video_path.to_string_lossy(),
+            ])
+            .output()
+        {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Ok(secs) = text.trim().parse::<f64>() {
+                    if secs > 0.0 {
+                        return (secs * 1000.0).round() as u64;
+                    }
+                }
+            }
+        }
+    }
+
+    // 兜底：解析 FFmpeg 输出中的 "Duration: HH:MM:SS.xx"
+    if let Ok(ffmpeg) = crate::deps_manager::resolve_ffmpeg() {
+        if let Ok(output) = hidden_command(ffmpeg)
+            .args(["-hide_banner", "-i", &video_path.to_string_lossy()])
+            .output()
+        {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if let Some(pos) = stderr.find("Duration:") {
+                let rest = &stderr[pos + 9..];
+                if let Some(comma) = rest.find(',') {
+                    let parts: Vec<&str> = rest[..comma].trim().split(':').collect();
+                    if parts.len() == 3 {
+                        let h = parts[0].parse::<f64>().unwrap_or(0.0);
+                        let m = parts[1].parse::<f64>().unwrap_or(0.0);
+                        let s = parts[2].parse::<f64>().unwrap_or(0.0);
+                        let total = (h * 3600.0 + m * 60.0 + s) * 1000.0;
+                        if total > 0.0 {
+                            return total.round() as u64;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    5000
+}
+
+/// 通过 Windows PowerPoint COM 将每页原生动画独立导出为 MP4 视频片段
+#[cfg(target_os = "windows")]
+fn export_animated_slides_via_com(
+    ppt_path: &Path,
+    out_dir: &Path,
+    vert_res: u32,
+    fps: u32,
+) -> AppResult<(u32, u32, u32)> {
+    let script = r#"
+param(
+    [Parameter(Mandatory=$true)][string]$PptPath,
+    [Parameter(Mandatory=$true)][string]$OutDir,
+    [int]$VertRes = 1080,
+    [int]$Fps = 30
+)
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+$pp = $null
+$master = $null
+try {
+    $pp = New-Object -ComObject PowerPoint.Application
+    $master = $pp.Presentations.Open($PptPath, $true, $false, $false)
+    $count = $master.Slides.Count
+    $slideW = [int][Math]::Round($master.PageSetup.SlideWidth)
+    $slideH = [int][Math]::Round($master.PageSetup.SlideHeight)
+
+    if ($slideW -gt 0 -and $slideH -gt 0) {
+        $ratio = $slideW / $slideH
+        $expH = $VertRes
+        $expW = [int][Math]::Round($VertRes * $ratio)
+    } else {
+        $expH = $VertRes
+        $expW = [int][Math]::Round($VertRes * 16.0 / 9.0)
+    }
+
+    Write-Output "TOTAL:$count,$expW,$expH"
+    [Console]::Out.Flush()
+
+    for ($i = 1; $i -le $count; $i++) {
+        $tempPpt = Join-Path $OutDir ("_single_{0:D4}.pptx" -f $i)
+        $outMp4 = Join-Path $OutDir ("anim_{0:D4}.mp4" -f $i)
+        Copy-Item -Path $PptPath -Destination $tempPpt -Force
+
+        $single = $pp.Presentations.Open($tempPpt, $false, $false, $false)
+        try {
+            # 从后往前删除非当前页，保留当前页的全部原生动画、切换与母版样式
+            for ($j = $single.Slides.Count; $j -ge 1; $j--) {
+                if ($j -ne $i) {
+                    $single.Slides.Item($j).Delete()
+                }
+            }
+            $single.Save()
+
+            # 调用 CreateVideo 导出带原生动画的视频（ppMediaTaskStatusDone = 3, Failed = 4）
+            $single.CreateVideo($outMp4, $false, 1, $VertRes, $Fps, 85)
+            $elapsed = 0
+            while ($single.CreateVideoStatus -eq 1 -or $single.CreateVideoStatus -eq 2) {
+                Start-Sleep -Milliseconds 300
+                $elapsed += 300
+                if ($elapsed -gt 180000) {
+                    throw "导出第 $i 页动画超时（超过 3 分钟）"
+                }
+            }
+            if ($single.CreateVideoStatus -eq 4) {
+                throw "PowerPoint CreateVideo 导出第 $i 页失败"
+            }
+            Write-Output "DONE:$i"
+            [Console]::Out.Flush()
+        } finally {
+            try { $single.Close() } catch {}
+            [System.Runtime.Interopservices.Marshal]::ReleaseComObject($single) | Out-Null
+            Remove-Item -Path $tempPpt -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Write-Output "RESULT:$count,$expW,$expH"
+} finally {
+    if ($master -ne $null) {
+        try { $master.Close() } catch {}
+        [System.Runtime.Interopservices.Marshal]::ReleaseComObject($master) | Out-Null
+    }
+    if ($pp -ne $null) {
+        try { $pp.Quit() } catch {}
+        [System.Runtime.Interopservices.Marshal]::ReleaseComObject($pp) | Out-Null
+    }
+    [GC]::Collect()
+    [GC]::WaitForPendingFinalizers()
+}
+"#;
+
+    let script_path = out_dir.join("_export_animated.ps1");
+    let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
+    script_bytes.extend_from_slice(script.as_bytes());
+    fs::write(&script_path, script_bytes)?;
+
+    let output = hidden_command("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &script_path.to_string_lossy(),
+            "-PptPath",
+            &ppt_path.to_string_lossy(),
+            "-OutDir",
+            &out_dir.to_string_lossy(),
+            "-VertRes",
+            &vert_res.clamp(480, 1080).to_string(),
+            "-Fps",
+            &fps.clamp(24, 60).to_string(),
+        ])
+        .output()?;
+
+    let _ = fs::remove_file(&script_path);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    if !output.status.success() {
+        return Err(AppError::Ppt(format!(
+            "PowerPoint 原生动画导出失败：{}",
+            if stderr.trim().is_empty() {
+                stdout.trim()
+            } else {
+                stderr.trim()
+            }
+        )));
+    }
+
+    for line in stdout.lines() {
+        if let Some(rest) = line.trim().strip_prefix("RESULT:") {
+            let parts: Vec<&str> = rest.split(',').collect();
+            if parts.len() == 3 {
+                return Ok((
+                    parts[0].parse().unwrap_or(0),
+                    parts[1].parse().unwrap_or(1920),
+                    parts[2].parse().unwrap_or(1080),
+                ));
+            }
+        }
+    }
+
+    Err(AppError::Ppt(format!("未能解析动画导出结果：{stdout}")))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn export_animated_slides_via_com(
+    _ppt_path: &Path,
+    _out_dir: &Path,
+    _vert_res: u32,
+    _fps: u32,
+) -> AppResult<(u32, u32, u32)> {
+    Err(AppError::Ppt(
+        "原生动画 PPT 自动导出目前仅支持 Windows + Microsoft PowerPoint 环境。".to_string(),
+    ))
+}
+
+/// 收集目录内所有 MP4 文件并按文件名升序排列
+fn collect_sorted_mp4s(dir: &Path) -> AppResult<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// 导入包含原生动画的 PPT，将每一页导出为独立 MP4 视频片段并提取正文备注
+pub async fn import_animated_presentation(
+    app: AppHandle,
+    source_path: String,
+    target_height: u32,
+    fps: u32,
+) -> AppResult<PptImportResult> {
+    let src = PathBuf::from(&source_path);
+    if !src.is_file() {
+        return Err(AppError::InvalidInput(format!("文件不存在：{source_path}")));
+    }
+
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "pptx" && ext != "ppt" && ext != "ppsx" {
+        return Err(AppError::InvalidInput(
+            "原生动画导出仅支持 .pptx / .ppt / .ppsx 文件".to_string(),
+        ));
+    }
+
+    let deck_name = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("未命名动画演示文稿")
+        .to_string();
+
+    let emit = |pct: f32, msg: &str, done: bool| {
+        let _ = app.emit(
+            "import-progress",
+            ProgressEvent {
+                task: "ppt-animated-import".to_string(),
+                percent: pct,
+                message: msg.to_string(),
+                done,
+            },
+        );
+    };
+
+    let out_dir = create_slide_output_dir(&src)?;
+    let deck_id = Uuid::new_v4().to_string();
+    let vert = target_height.clamp(480, 1080);
+
+    emit(10.0, "正在启动 PowerPoint 逐页渲染原生动画（页数较多时请稍候）...", false);
+
+    let (mp4_files, width, height, texts) =
+        tokio::task::spawn_blocking(move || -> AppResult<_> {
+            let texts = if ext == "pptx" || ext == "ppsx" {
+                parse_pptx_texts(&src)
+            } else {
+                HashMap::new()
+            };
+            let (_cnt, w, h) = export_animated_slides_via_com(&src, &out_dir, vert, fps)?;
+            let files = collect_sorted_mp4s(&out_dir)?;
+            if files.is_empty() {
+                return Err(AppError::Ppt("未导出任何动画 MP4 片段".to_string()));
+            }
+            Ok((files, w, h, texts))
+        })
+        .await
+        .map_err(|e| AppError::Ppt(format!("动画 PPT 导出线程异常：{e}")))??;
+
+    emit(88.0, "正在探测每页动画视频时长并生成素材索引...", false);
+
+    let mut slide_assets = Vec::with_capacity(mp4_files.len());
+    for (idx, mp4_path) in mp4_files.into_iter().enumerate() {
+        let slide_num = (idx + 1) as u32;
+        let duration_ms = probe_video_duration_ms(&mp4_path);
+        let info = texts.get(&slide_num);
+        slide_assets.push(Asset {
+            id: Uuid::new_v4().to_string(),
+            name: format!("{} - 第 {} 页（动画）", deck_name, slide_num),
+            kind: AssetKind::Video,
+            path: mp4_path.to_string_lossy().to_string(),
+            duration_ms: Some(duration_ms),
+            width: Some(width),
+            height: Some(height),
+            waveform: None,
+            slide_index: Some(slide_num),
+            slide_text: info.map(|i| i.text.clone()).filter(|s| !s.is_empty()),
+            slide_notes: info.map(|i| i.notes.clone()).filter(|s| !s.is_empty()),
+            source_deck_id: Some(deck_id.clone()),
+        });
+    }
+
+    emit(100.0, &format!("已导出 {} 页原生动画视频片段！", slide_assets.len()), true);
+
+    Ok(PptImportResult {
+        deck_name,
+        source_path,
+        slide_assets,
+        used_engine: "powerpoint-com-video".to_string(),
+    })
+}

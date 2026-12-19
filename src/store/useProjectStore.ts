@@ -276,19 +276,31 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         const nextAssets = [...p.assets, ...slideAssets];
         let nextMain = p.timeline.mainTrack;
         if (autoAppendToTimeline) {
-          const addedClips: MainClip[] = slideAssets.map((a) => ({
-            id: uid('clip'),
-            assetId: a.id,
-            label: a.slideIndex ? `第 ${a.slideIndex} 页` : a.name,
-            clipType: 'slide',
-            durationMs: 5000,
-            trimInMs: 0,
-            trimOutMs: 5000,
-            transitionOut: { type: 'dissolve', durationMs: 400 },
-            motion: 'none',
-            linkedAudioClipId: null,
-            notes: a.slideNotes ?? a.slideText ?? null,
-          }));
+          const addedClips: MainClip[] = slideAssets.map((a) => {
+            const isVideo = a.kind === 'video';
+            const dur = isVideo ? Math.max(1000, a.durationMs ?? 5000) : 5000;
+            return {
+              id: uid('clip'),
+              assetId: a.id,
+              label: a.slideIndex
+                ? isVideo
+                  ? `第 ${a.slideIndex} 页 (动画)`
+                  : `第 ${a.slideIndex} 页`
+                : a.name,
+              clipType: isVideo ? 'animatedSlide' : 'slide',
+              durationMs: dur,
+              trimInMs: 0,
+              trimOutMs: dur,
+              transitionOut: {
+                // 原生动画片段默认不加额外转场，保持原切换节奏
+                type: isVideo ? 'none' : 'dissolve',
+                durationMs: isVideo ? 0 : 400,
+              },
+              motion: 'none',
+              linkedAudioClipId: null,
+              notes: a.slideNotes ?? a.slideText ?? null,
+            };
+          });
           nextMain = [...p.timeline.mainTrack, ...addedClips];
         }
         return {
@@ -487,16 +499,22 @@ export const useProjectStore = create<EditorState>((set, get) => ({
     set((s) =>
       commitProject(s, (p) => {
         const asset = p.assets.find((a) => a.id === assetId);
-        if (!asset || asset.kind !== 'image') return p;
+        if (!asset || (asset.kind !== 'image' && asset.kind !== 'video')) return p;
+        const isVideo = asset.kind === 'video';
+        const dur = isVideo ? Math.max(1000, asset.durationMs ?? 5000) : 5000;
         const clip: MainClip = {
           id: uid('clip'),
           assetId: asset.id,
-          label: asset.slideIndex ? `第 ${asset.slideIndex} 页` : asset.name,
-          clipType: 'slide',
-          durationMs: 5000,
+          label: asset.slideIndex
+            ? isVideo
+              ? `第 ${asset.slideIndex} 页 (动画)`
+              : `第 ${asset.slideIndex} 页`
+            : asset.name,
+          clipType: isVideo ? 'animatedSlide' : 'slide',
+          durationMs: dur,
           trimInMs: 0,
-          trimOutMs: 5000,
-          transitionOut: { type: 'dissolve', durationMs: 400 },
+          trimOutMs: dur,
+          transitionOut: { type: isVideo ? 'none' : 'dissolve', durationMs: isVideo ? 0 : 400 },
           motion: 'none',
           linkedAudioClipId: null,
           notes: asset.slideNotes ?? asset.slideText ?? null,

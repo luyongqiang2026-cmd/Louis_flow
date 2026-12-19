@@ -32,6 +32,7 @@ export function PreviewCanvas() {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const videoCacheRef = useRef<Map<string, HTMLVideoElement>>(new Map());
 
   const spans = useMemo(
     () => buildMainSpans(project.cover, project.timeline.mainTrack),
@@ -71,10 +72,47 @@ export function PreviewCanvas() {
     ctx.drawImage(img, x, y, drawW, drawH);
   };
 
+  // 获取或懒加载 HTMLVideoElement（用于原生动画 PPT 视频片段实时预览与末帧定格）
+  const getVideo = (assetId: string, onReady: () => void): HTMLVideoElement | null => {
+    const asset = assetMap.get(assetId);
+    if (!asset || asset.kind !== 'video') return null;
+    const cached = videoCacheRef.current.get(asset.path);
+    if (cached) return cached;
+    const vid = document.createElement('video');
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    vid.src = toMediaUrl(asset.path);
+    vid.onloadeddata = onReady;
+    vid.onseeked = onReady;
+    videoCacheRef.current.set(asset.path, vid);
+    return vid;
+  };
+
+  // 按等比居中绘制 HTMLVideoElement
+  const drawVideoFit = (
+    ctx: CanvasRenderingContext2D,
+    vid: HTMLVideoElement,
+    cw: number,
+    ch: number
+  ) => {
+    if (vid.videoWidth <= 0 || vid.videoHeight <= 0) return;
+    const imgRatio = vid.videoWidth / Math.max(1, vid.videoHeight);
+    const canvasRatio = cw / Math.max(1, ch);
+    let drawW = cw;
+    let drawH = ch;
+    if (imgRatio > canvasRatio) {
+      drawH = cw / imgRatio;
+    } else {
+      drawW = ch * imgRatio;
+    }
+    ctx.drawImage(vid, (cw - drawW) / 2, (ch - drawH) / 2, drawW, drawH);
+  };
+
   // 获取或懒加载 HTMLImageElement
   const getImage = (assetId: string, onLoad: () => void): HTMLImageElement | null => {
     const asset = assetMap.get(assetId);
-    if (!asset) return null;
+    if (!asset || asset.kind === 'video') return null;
     const cached = imgCacheRef.current.get(asset.path);
     if (cached) {
       return cached.complete && cached.naturalWidth > 0 ? cached : null;
@@ -113,7 +151,25 @@ export function PreviewCanvas() {
       let idx = spans.findIndex((s) => playheadMs >= s.startMs && playheadMs < s.endMs);
       if (idx === -1) idx = spans.length - 1;
       const current = spans[idx];
-      const currentImg = getImage(current.assetId, render);
+      const currentAsset = assetMap.get(current.assetId);
+      const currentImg =
+        currentAsset?.kind !== 'video' ? getImage(current.assetId, render) : null;
+      const currentVid =
+        currentAsset?.kind === 'video' ? getVideo(current.assetId, render) : null;
+
+      // 原生动画/视频片段：自动按相对时间定位，超过视频原时长时自动停在末帧定格
+      if (currentVid && currentVid.readyState >= 2) {
+        const relSec = Math.max(0, (playheadMs - current.startMs) / 1000);
+        const maxSec = Math.max(0.05, (currentVid.duration || relSec) - 0.04);
+        const targetSec = Math.min(relSec, maxSec);
+        if (Math.abs(currentVid.currentTime - targetSec) > 0.12) {
+          try {
+            currentVid.currentTime = targetSec;
+          } catch {
+            // 忽略视频尚在缓冲时的定位异常
+          }
+        }
+      }
 
       // 计算转场进度（如果处于本片段末尾且有下一个片段）
       const nextSpan = spans[idx + 1];
@@ -137,7 +193,16 @@ export function PreviewCanvas() {
         }
       }
 
-      if (currentImg) {
+      if (currentVid && currentVid.readyState >= 2) {
+        if (inTransition && transCfg?.type === 'fade') {
+          ctx.save();
+          ctx.globalAlpha = 1 - transProgress;
+          drawVideoFit(ctx, currentVid, cw, ch);
+          ctx.restore();
+        } else {
+          drawVideoFit(ctx, currentVid, cw, ch);
+        }
+      } else if (currentImg) {
         if (inTransition && transCfg?.type === 'fade') {
           ctx.save();
           ctx.globalAlpha = 1 - transProgress;

@@ -59,12 +59,16 @@ export function SettingsModal({
   const [whisperCliPath, setWhisperCliPath] = useState('');
   const [customModelPath, setCustomModelPath] = useState('');
   const [cloud, setCloud] = useState<CloudApiConfig>({
-    provider: 'gemini',
+    provider: 'google-cloud-vertex',
     apiKey: '',
     baseUrl: '',
     model: 'gemini-2.5-flash',
+    gcpProjectId: '',
+    gcpLocation: 'global',
     enabled: false,
   });
+  const [testingCloud, setTestingCloud] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -504,16 +508,19 @@ export function SettingsModal({
                   <select
                     value={cloud.provider}
                     onChange={(e) => {
-                      const p = e.target.value as 'gemini' | 'openai';
+                      const p = e.target.value as CloudApiConfig['provider'];
+                      setTestResult(null);
                       setCloud({
                         ...cloud,
                         provider: p,
-                        model: p === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini',
+                        model:
+                          p === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash',
                       });
                     }}
                     className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
                   >
-                    <option value="gemini">Google Gemini</option>
+                    <option value="google-cloud-vertex">Google Cloud Vertex AI (API Key)</option>
+                    <option value="gemini">Google AI Studio Gemini API</option>
                     <option value="openai">OpenAI 兼容接口（含 DeepSeek 等）</option>
                   </select>
                 </div>
@@ -522,11 +529,36 @@ export function SettingsModal({
                   <input
                     value={cloud.model}
                     onChange={(e) => setCloud({ ...cloud, model: e.target.value })}
-                    placeholder={cloud.provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini'}
+                    placeholder={cloud.provider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash'}
                     className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
                   />
                 </div>
               </div>
+
+              {cloud.provider === 'google-cloud-vertex' && (
+                <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-[#11131a] border border-indigo-500/25">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">
+                      GCP Project ID（Express Key 可留空）
+                    </label>
+                    <input
+                      value={cloud.gcpProjectId}
+                      onChange={(e) => setCloud({ ...cloud, gcpProjectId: e.target.value })}
+                      placeholder="留空自动走 Express 模式"
+                      className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">GCP 区域 (Location)</label>
+                    <input
+                      value={cloud.gcpLocation}
+                      onChange={(e) => setCloud({ ...cloud, gcpLocation: e.target.value })}
+                      placeholder="global 或 us-central1"
+                      className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="text-[11px] text-zinc-400">API Key（仅保存在本机配置目录）</label>
@@ -534,7 +566,7 @@ export function SettingsModal({
                   type="password"
                   value={cloud.apiKey}
                   onChange={(e) => setCloud({ ...cloud, apiKey: e.target.value })}
-                  placeholder="sk-... 或 AIza..."
+                  placeholder="AIza... / AQ... / sk-..."
                   className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
                 />
               </div>
@@ -547,21 +579,56 @@ export function SettingsModal({
                   value={cloud.baseUrl}
                   onChange={(e) => setCloud({ ...cloud, baseUrl: e.target.value })}
                   placeholder={
-                    cloud.provider === 'gemini'
-                      ? 'https://generativelanguage.googleapis.com'
-                      : 'https://api.openai.com/v1'
+                    cloud.provider === 'google-cloud-vertex'
+                      ? 'https://aiplatform.googleapis.com'
+                      : cloud.provider === 'gemini'
+                        ? 'https://generativelanguage.googleapis.com'
+                        : 'https://api.openai.com/v1'
                   }
                   className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
                 />
               </div>
 
-              <button
-                onClick={handleSaveCloud}
-                className="w-full py-2 rounded-lg bg-violet-500 hover:bg-violet-400 text-white font-medium flex items-center justify-center gap-1.5 transition"
-              >
-                <Save className="w-4 h-4" />
-                <span>保存云端配置</span>
-              </button>
+              {testResult && (
+                <div
+                  className={`p-2.5 rounded-lg text-[11px] border leading-relaxed break-all ${
+                    testResult.ok
+                      ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                      : 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                  }`}
+                >
+                  {testResult.text}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={async () => {
+                    setTestingCloud(true);
+                    setTestResult(null);
+                    try {
+                      const msg = await backend.testCloudApi(cloud);
+                      setTestResult({ ok: true, text: msg });
+                    } catch (err) {
+                      setTestResult({ ok: false, text: String(err) });
+                    } finally {
+                      setTestingCloud(false);
+                    }
+                  }}
+                  disabled={testingCloud || !cloud.apiKey.trim()}
+                  className="py-2 rounded-lg bg-[#1f2430] hover:bg-[#2a3140] disabled:opacity-50 text-zinc-100 font-medium flex items-center justify-center gap-1.5 transition"
+                >
+                  {testingCloud && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>测试 Key 连通性</span>
+                </button>
+                <button
+                  onClick={handleSaveCloud}
+                  className="py-2 rounded-lg bg-violet-500 hover:bg-violet-400 text-white font-medium flex items-center justify-center gap-1.5 transition"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>保存云端配置</span>
+                </button>
+              </div>
             </div>
           )}
 

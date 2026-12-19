@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import {
   FileAudio,
+  Film,
   Image as ImageIcon,
   Layers,
   Loader2,
   Music,
   Plus,
   Presentation,
+  Radio,
   Trash2,
   Wand2,
 } from 'lucide-react';
@@ -32,7 +34,11 @@ import { useProjectStore } from '../store/useProjectStore';
 
 type MediaTab = 'slides' | 'audio' | 'cover';
 
-export function MediaBin() {
+interface MediaBinProps {
+  onOpenCueStudio: () => void;
+}
+
+export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
   const [activeTab, setActiveTab] = useState<MediaTab>('slides');
   const [busyText, setBusyText] = useState<string | null>(null);
 
@@ -49,7 +55,7 @@ export function MediaBin() {
   const showToast = useProjectStore((s) => s.showToast);
 
   const slideAssets = project.assets.filter(
-    (a) => a.kind === 'image' && a.id !== project.cover.assetId
+    (a) => (a.kind === 'image' || a.kind === 'video') && a.id !== project.cover.assetId
   );
   const audioAssets = project.assets.filter((a) => a.kind === 'audio');
   const coverAsset = project.assets.find((a) => a.id === project.cover.assetId);
@@ -69,6 +75,26 @@ export function MediaBin() {
       );
     } catch (err) {
       showToast('error', `导入 PPT 失败：${String(err)}`);
+    } finally {
+      setBusyText(null);
+    }
+  };
+
+  // 导入包含原生动画的 PPT（逐页导出独立 MP4 片段，播完自动末帧定格对齐语音）
+  const handleImportAnimatedPpt = async () => {
+    try {
+      const path = await pickPresentationFile();
+      if (!path) return;
+      setBusyText('正在逐页导出原生动画 MP4（请稍候）...');
+      const res = await backend.importAnimatedPpt(path, project.meta.height, project.meta.fps);
+      addAssetsAndSlides(res.slideAssets, true);
+      setActiveTab('slides');
+      showToast(
+        'success',
+        `已导入「${res.deckName}」原生动画版，共 ${res.slideAssets.length} 页视频片段`
+      );
+    } catch (err) {
+      showToast('error', `导入动画 PPT 失败：${String(err)}`);
     } finally {
       setBusyText(null);
     }
@@ -169,23 +195,45 @@ export function MediaBin() {
       {/* 导入操作区 */}
       <div className="p-2.5 border-b border-[#252a35] space-y-2">
         {activeTab === 'slides' && (
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              onClick={handleImportPpt}
-              disabled={!!busyText}
-              className="py-2 px-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-violet-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            >
-              <Presentation className="w-3.5 h-3.5" />
-              <span>导入 PPT</span>
-            </button>
-            <button
-              onClick={handleImportImages}
-              disabled={!!busyText}
-              className="py-2 px-2 rounded-lg bg-[#1c202a] hover:bg-[#242a37] border border-[#2d3342] text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            >
-              <ImageIcon className="w-3.5 h-3.5" />
-              <span>导入图片</span>
-            </button>
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={handleImportPpt}
+                disabled={!!busyText}
+                className="py-2 px-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-violet-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              >
+                <Presentation className="w-3.5 h-3.5" />
+                <span>导入 PPT</span>
+              </button>
+              <button
+                onClick={handleImportImages}
+                disabled={!!busyText}
+                className="py-2 px-2 rounded-lg bg-[#1c202a] hover:bg-[#242a37] border border-[#2d3342] text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>导入图片</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={handleImportAnimatedPpt}
+                disabled={!!busyText}
+                title="调用 PowerPoint COM 逐页保留原生动画导出 MP4 片段，导出时自动定格末帧对齐语音"
+                className="py-1.5 px-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+              >
+                <Film className="w-3 h-3" />
+                <span>导入动画 PPT</span>
+              </button>
+              <button
+                onClick={onOpenCueStudio}
+                disabled={!!busyText}
+                title="边听语音边按空格实时驱动 PPT 翻页/动画并记录卡点时长"
+                className="py-1.5 px-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+              >
+                <Radio className="w-3 h-3" />
+                <span>听音卡点台</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -259,15 +307,29 @@ export function MediaBin() {
                   className="group bg-[#1b1f28] border border-[#282e3c] hover:border-violet-500/60 rounded-lg overflow-hidden transition"
                 >
                   <div className="relative aspect-video bg-[#0b0d11] overflow-hidden">
-                    <img
-                      src={toMediaUrl(asset.path)}
-                      alt={asset.name}
-                      className="w-full h-full object-contain"
-                      draggable={false}
-                    />
+                    {asset.kind === 'video' ? (
+                      <video
+                        src={toMediaUrl(asset.path)}
+                        muted
+                        preload="metadata"
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <img
+                        src={toMediaUrl(asset.path)}
+                        alt={asset.name}
+                        className="w-full h-full object-contain"
+                        draggable={false}
+                      />
+                    )}
                     {asset.slideIndex && (
                       <span className="absolute left-1 top-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-black/70 text-zinc-100">
                         P{asset.slideIndex}
+                      </span>
+                    )}
+                    {asset.kind === 'video' && (
+                      <span className="absolute right-1 top-1 text-[9px] font-medium px-1.5 py-0.5 rounded bg-indigo-600/85 text-white tabular-nums">
+                        动画 {((asset.durationMs ?? 0) / 1000).toFixed(1)}s
                       </span>
                     )}
                     <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1.5 transition">
@@ -278,13 +340,15 @@ export function MediaBin() {
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        onClick={() => setCoverAsset(asset)}
-                        title="设为封面"
-                        className="p-1.5 rounded-full bg-zinc-700 text-white hover:bg-zinc-600"
-                      >
-                        <ImageIcon className="w-3.5 h-3.5" />
-                      </button>
+                      {asset.kind === 'image' && (
+                        <button
+                          onClick={() => setCoverAsset(asset)}
+                          title="设为封面"
+                          className="p-1.5 rounded-full bg-zinc-700 text-white hover:bg-zinc-600"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         onClick={() => removeAsset(asset.id)}
                         title="从素材库移除"
