@@ -154,8 +154,9 @@ export const backend = {
   setFfmpegPath: (path: string) => invoke<DepsStatus>('cmd_set_ffmpeg_path', { path }),
   downloadWhisperCli: () => invoke<DepsStatus>('cmd_download_whisper_cli'),
   setWhisperCliPath: (path: string) => invoke<DepsStatus>('cmd_set_whisper_cli_path', { path }),
-  downloadWhisperModel: (modelId: string) =>
-    invoke<DepsStatus>('cmd_download_whisper_model', { modelId }),
+  downloadWhisperModel: (modelId: string, mirror: 'auto' | 'hf-mirror' | 'huggingface' = 'auto') =>
+    invoke<DepsStatus>('cmd_download_whisper_model', { modelId, mirror }),
+  openModelsDir: () => invoke<string>('cmd_open_models_dir'),
   setActiveWhisperModel: (modelId: string, customPath?: string | null) =>
     invoke<DepsStatus>('cmd_set_active_whisper_model', {
       modelId,

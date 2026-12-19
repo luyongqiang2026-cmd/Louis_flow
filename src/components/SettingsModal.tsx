@@ -59,6 +59,7 @@ export function SettingsModal({
   const [ffmpegPath, setFfmpegPath] = useState('');
   const [whisperCliPath, setWhisperCliPath] = useState('');
   const [customModelPath, setCustomModelPath] = useState('');
+  const [modelMirror, setModelMirror] = useState<'auto' | 'hf-mirror' | 'huggingface'>('auto');
   const [cloud, setCloud] = useState<CloudApiConfig>({
     provider: 'google-cloud-vertex',
     authMode: 'gcloud-adc',
@@ -145,9 +146,9 @@ export function SettingsModal({
 
   const handleDownloadModel = async (modelId: string) => {
     setBusyTask(`model-${modelId}`);
-    setProgress({ task: `whisper-model-${modelId}`, percent: 1, message: '准备下载模型...', done: false });
+    setProgress({ task: `whisper-model-${modelId}`, percent: 1, message: '准备连接下载源...', done: false });
     try {
-      const status = await backend.downloadWhisperModel(modelId);
+      const status = await backend.downloadWhisperModel(modelId, modelMirror);
       setDepsStatus(status);
       showToast('success', '语音模型下载完成并已设为默认！');
     } catch (err) {
@@ -402,8 +403,35 @@ export function SettingsModal({
 
               {/* 双档中英混合模型 */}
               <div className="space-y-2">
-                <div className="text-[11px] font-medium text-zinc-300">
-                  中英双语量化模型预设（无需独立显卡，32GB 内存轻松流畅运行）
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-medium text-zinc-300">
+                    中英双语量化模型预设（32GB 内存流畅运行）
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={modelMirror}
+                      disabled={!!busyTask}
+                      onChange={(e) => setModelMirror(e.target.value as 'auto' | 'hf-mirror' | 'huggingface')}
+                      className="bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-[10px] text-zinc-200 outline-none"
+                    >
+                      <option value="auto">自动（国内镜像优先+自动回退）</option>
+                      <option value="hf-mirror">hf-mirror.com 国内镜像</option>
+                      <option value="huggingface">HuggingFace 官方源</option>
+                    </select>
+                    <button
+                      onClick={async () => {
+                        try {
+                          await backend.openModelsDir();
+                        } catch (err) {
+                          showToast('error', String(err));
+                        }
+                      }}
+                      className="px-2 py-1 rounded bg-[#1f2430] hover:bg-[#293040] text-[10px] text-zinc-200"
+                      title="打开本地模型存放目录，可直接拖入手动下载的 .bin 模型"
+                    >
+                      打开目录
+                    </button>
+                  </div>
                 </div>
                 {(depsStatus?.whisperModels ?? []).map((m) => {
                   const isActive = depsStatus?.activeWhisperModel === m.id;

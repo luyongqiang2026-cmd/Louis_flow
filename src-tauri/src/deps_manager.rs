@@ -757,7 +757,12 @@ pub async fn download_whisper_cli(app: AppHandle) -> AppResult<DepsStatus> {
 }
 
 /// 一键下载指定的内置 Whisper 模型（small-q5_1 / large-v3-turbo-q5_0）
-pub async fn download_whisper_model(app: AppHandle, model_id: String) -> AppResult<DepsStatus> {
+/// 默认自动尝试 HuggingFace 官方源，失败时平滑回退到 hf-mirror.com 国内高速镜像
+pub async fn download_whisper_model(
+    app: AppHandle,
+    model_id: String,
+    mirror: Option<String>,
+) -> AppResult<DepsStatus> {
     let preset = WHISPER_MODEL_PRESETS
         .iter()
         .find(|m| m.id == model_id)
@@ -775,18 +780,67 @@ pub async fn download_whisper_model(app: AppHandle, model_id: String) -> AppResu
         );
     };
 
-    emit(1.0, &format!("正在连接模型仓库下载 {}...", preset.name), false);
+    let hf_mirror_url = preset
+        .url
+        .replace("https://huggingface.co/", "https://hf-mirror.com/");
+    let candidate_urls: Vec<(&str, String)> = match mirror.as_deref().unwrap_or("auto") {
+        "hf-mirror" => vec![
+            ("hf-mirror 国内镜像", hf_mirror_url),
+            ("HuggingFace 官方源", preset.url.to_string()),
+        ],
+        "huggingface" => vec![
+            ("HuggingFace 官方源", preset.url.to_string()),
+            ("hf-mirror 国内镜像", hf_mirror_url),
+        ],
+        _ => vec![
+            // 自动模式优先走 hf-mirror 国内高速镜像，失败再回退官方源
+            ("hf-mirror 国内镜像", hf_mirror_url),
+            ("HuggingFace 官方源", preset.url.to_string()),
+        ],
+    };
+
     let dest = managed_models_dir()?.join(preset.file_name);
-    stream_download_to_file(
-        &app,
-        &format!("whisper-model-{}", preset.id),
-        preset.url,
-        &dest,
-        preset.name,
-        2.0,
-        96.0,
-    )
-    .await?;
+    let mut last_err: Option<AppError> = None;
+
+    for (source_name, url) in candidate_urls {
+        emit(
+            1.0,
+            &format!("正在通过 {source_name} 下载 {}...", preset.name),
+            false,
+        );
+        match stream_download_to_file(
+            &app,
+            &format!("whisper-model-{}", preset.id),
+            &url,
+            &dest,
+            &format!("{} ({source_name})", preset.name),
+            2.0,
+            96.0,
+        )
+        .await
+        {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(err) => {
+                emit(
+                    2.0,
+                    &format!("{source_name} 下载失败，准备尝试备用源..."),
+                    false,
+                );
+                last_err = Some(err);
+            }
+        }
+    }
+
+    if let Some(err) = last_err {
+        return Err(AppError::Dependency(format!(
+            "全部下载源均失败（{err}）。您也可以用浏览器手动下载 {} 并放入模型目录（{}），或点击「浏览」指定文件。",
+            preset.file_name,
+            managed_models_dir()?.to_string_lossy()
+        )));
+    }
 
     let mut cfg = load_deps_config();
     cfg.active_whisper_model = Some(preset.id.to_string());
@@ -794,4 +848,18 @@ pub async fn download_whisper_model(app: AppHandle, model_id: String) -> AppResu
 
     emit(100.0, &format!("{} 下载完成并已设为当前默认模型！", preset.name), true);
     check_deps_status()
+}
+
+/// 在系统文件管理器中打开托管模型目录，方便用户手动拖入已下载的 .bin 模型
+pub fn open_models_dir() -> AppResult<String> {
+    let dir = managed_models_dir()?;
+    #[cfg(target_os = "windows")]
+    {
+        hidden_command("explorer").arg(&dir).spawn()?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = Command::new("xdg-open").arg(&dir).spawn();
+    }
+    Ok(dir.to_string_lossy().to_string())
 }

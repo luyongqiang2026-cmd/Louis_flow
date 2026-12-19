@@ -62,10 +62,20 @@ async fn cmd_set_whisper_cli_path(path: String) -> AppResult<DepsStatus> {
         .map_err(|e| error::AppError::Dependency(format!("保存路径异常：{e}")))?
 }
 
-/// 一键下载指定的内置 Whisper 模型
+/// 一键下载指定的内置 Whisper 模型（支持自动切换 hf-mirror 国内镜像）
 #[tauri::command]
-async fn cmd_download_whisper_model(app: AppHandle, model_id: String) -> AppResult<DepsStatus> {
-    deps_manager::download_whisper_model(app, model_id).await
+async fn cmd_download_whisper_model(
+    app: AppHandle,
+    model_id: String,
+    mirror: Option<String>,
+) -> AppResult<DepsStatus> {
+    deps_manager::download_whisper_model(app, model_id, mirror).await
+}
+
+/// 打开本机 Whisper 模型存放目录
+#[tauri::command]
+async fn cmd_open_models_dir() -> AppResult<String> {
+    deps_manager::open_models_dir()
 }
 
 /// 切换默认激活的 Whisper 模型或指定自定义模型文件
@@ -211,6 +221,7 @@ pub fn run() {
             cmd_download_whisper_cli,
             cmd_set_whisper_cli_path,
             cmd_download_whisper_model,
+            cmd_open_models_dir,
             cmd_set_active_whisper_model,
             cmd_save_cloud_api_config,
             cmd_check_gcloud,
