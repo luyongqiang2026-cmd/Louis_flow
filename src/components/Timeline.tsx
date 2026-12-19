@@ -534,7 +534,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                     {asset &&
                       (asset.kind === 'video' ? (
                         <video
-                          src={toMediaUrl(asset.path)}
+                          src={`${toMediaUrl(asset.path)}#t=0.5`}
                           muted
                           preload="metadata"
                           className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none"

@@ -337,7 +337,7 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
                   <div className="relative aspect-video bg-[#0b0d11] overflow-hidden">
                     {asset.kind === 'video' ? (
                       <video
-                        src={toMediaUrl(asset.path)}
+                        src={`${toMediaUrl(asset.path)}#t=0.5`}
                         muted
                         preload="metadata"
                         className="w-full h-full object-contain"
