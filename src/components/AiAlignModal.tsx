@@ -63,7 +63,12 @@ export function AiAlignModal({
     setAlignMode(ready ? 'cloud' : 'local');
 
     let unlisten: (() => void) | undefined;
-    onProgress('asr-progress', (evt) => setProgress(evt)).then((fn) => {
+    onProgress('asr-progress', (evt) => {
+      // percent 为 0 时表示stdout 实时识别文本更新，保留当前进度条百分比不回跳
+      setProgress((prev) =>
+        evt.percent <= 0 && prev ? { ...prev, message: evt.message } : evt
+      );
+    }).then((fn) => {
       unlisten = fn;
     });
     return () => {

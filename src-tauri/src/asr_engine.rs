@@ -93,6 +93,18 @@ fn build_whisper_prompt(slide_texts: &[String]) -> Option<String> {
     }
 }
 
+/// 从 whisper-cli `-pp` 输出行中提取识别进度百分比（0..=100）
+fn parse_whisper_progress_percent(line: &str) -> Option<f32> {
+    let idx = line.find("progress =")?;
+    let rest = line[idx + 10..].trim();
+    let num_str: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let val = num_str.parse::<f32>().ok()?;
+    Some(val.clamp(0.0, 100.0))
+}
+
 /// 解析 whisper.cpp `-oj` 输出的 JSON 时间戳（兼容 offset 与 timestamps 字段）
 fn parse_whisper_json(
     json_path: &Path,
@@ -695,11 +707,12 @@ pub async fn transcribe_and_align(
         .and_then(|n| n.to_str())
         .unwrap_or("whisper-model")
         .to_string();
-    emit(25.0, &format!("正在使用 {model_name} 进行离线识别（请耐心等待）..."), false);
+    emit(20.0, &format!("正在加载 {model_name}（首次加载模型约需 5~15 秒）..."), false);
 
     let prompt = build_whisper_prompt(&req.slide_texts);
+    // 在 4 核 8 线程等低压 CPU 上使用 4~6 个线程（避免超线程争抢造成反减速）
     let threads = std::thread::available_parallelism()
-        .map(|n| n.get().clamp(2, 6))
+        .map(|n| (n.get() / 2).max(2).min(6))
         .unwrap_or(4);
     let lang = if req.language.trim().is_empty() {
         "auto".to_string()
@@ -716,8 +729,13 @@ pub async fn transcribe_and_align(
     let font_size = req.subtitle_font_size;
     let color = req.subtitle_color.clone();
     let bg_opacity = req.subtitle_bg_opacity;
+    let app_for_asr = app.clone();
+    let model_name_for_asr = model_name.clone();
 
     let subtitles = tokio::task::spawn_blocking(move || -> AppResult<Vec<SubtitleItem>> {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
         let mut cmd = hidden_command(&cli_clone);
         cmd.args([
             "-m",
@@ -731,7 +749,7 @@ pub async fn transcribe_and_align(
             "-oj",
             "-of",
             &out_prefix_clone.to_string_lossy(),
-            "-np",
+            "-pp",
         ]);
         if let Some(p) = &prompt {
             cmd.args(["--prompt", p]);
@@ -740,14 +758,112 @@ pub async fn transcribe_and_align(
         if let Some(parent) = cli_clone.parent() {
             cmd.current_dir(parent);
         }
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-        let output = cmd.output()?;
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            let out = String::from_utf8_lossy(&output.stdout);
+        let mut child = cmd.spawn()?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        // 实时解析 stderr 进度行（同时兼容 \r 与 \n 分隔），动态推送 22% -> 86% 进度事件
+        let app_err = app_for_asr.clone();
+        let mname_err = model_name_for_asr.clone();
+        let err_handle = std::thread::spawn(move || -> String {
+            use std::io::Read;
+            let mut tail = String::new();
+            if let Some(mut err_pipe) = stderr {
+                let mut chunk = [0u8; 512];
+                let mut line_buf: Vec<u8> = Vec::with_capacity(256);
+                let mut last_pct: f32 = -1.0;
+
+                let mut process_line = |raw: &[u8]| {
+                    let line = String::from_utf8_lossy(raw);
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        return;
+                    }
+                    if let Some(pct) = parse_whisper_progress_percent(trimmed) {
+                        if (pct - last_pct).abs() >= 1.0 {
+                            last_pct = pct;
+                            let mapped = 22.0 + (pct / 100.0) * 64.0;
+                            let _ = app_err.emit(
+                                "asr-progress",
+                                ProgressEvent {
+                                    task: "asr".to_string(),
+                                    percent: mapped,
+                                    message: format!("正在离线识别（{mname_err}）：{pct:.0}%"),
+                                    done: false,
+                                },
+                            );
+                        }
+                    }
+                    if tail.len() < 4096 {
+                        tail.push_str(trimmed);
+                        tail.push('\n');
+                    } else {
+                        let cut = tail.len().saturating_sub(2048);
+                        tail = tail[cut..].to_string();
+                        tail.push_str(trimmed);
+                        tail.push('\n');
+                    }
+                };
+
+                while let Ok(n) = err_pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    for &b in &chunk[..n] {
+                        if b == b'\n' || b == b'\r' {
+                            if !line_buf.is_empty() {
+                                process_line(&line_buf);
+                                line_buf.clear();
+                            }
+                        } else {
+                            line_buf.push(b);
+                        }
+                    }
+                }
+                if !line_buf.is_empty() {
+                    process_line(&line_buf);
+                }
+            }
+            tail
+        });
+
+        // 实时读取 stdout 最新识别出的字幕片段，让用户直观看到识别正在推进
+        let app_out = app_for_asr.clone();
+        let out_handle = std::thread::spawn(move || {
+            if let Some(out_pipe) = stdout {
+                let reader = BufReader::new(out_pipe);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if let Some(pos) = trimmed.find(']') {
+                        let preview = trimmed[pos + 1..].trim();
+                        if !preview.is_empty() {
+                            let short: String = preview.chars().take(36).collect();
+                            let _ = app_out.emit(
+                                "asr-progress",
+                                ProgressEvent {
+                                    task: "asr".to_string(),
+                                    percent: 0.0, // 前端可忽略 0 或仅更新最新识别文本
+                                    message: format!("已识别：{short}"),
+                                    done: false,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
+        let status = child.wait()?;
+        let stderr_tail = err_handle.join().unwrap_or_default();
+        let _ = out_handle.join();
+
+        if !status.success() {
             return Err(AppError::Audio(format!(
-                "whisper.cpp 识别失败：{}",
-                if err.trim().is_empty() { out.trim() } else { err.trim() }
+                "whisper.cpp 识别失败（退出码 {:?}）：{}",
+                status.code(),
+                stderr_tail.trim()
             )));
         }
 
@@ -931,5 +1047,18 @@ mod tests {
             }]
         });
         assert_eq!(extract_google_reply_text(&sample), "[0, 4, 9]");
+    }
+
+    #[test]
+    fn test_parse_whisper_progress_percent() {
+        assert_eq!(
+            parse_whisper_progress_percent("whisper_print_progress_callback: progress =  45%"),
+            Some(45.0)
+        );
+        assert_eq!(
+            parse_whisper_progress_percent("whisper_print_progress_callback: progress = 100%"),
+            Some(100.0)
+        );
+        assert_eq!(parse_whisper_progress_percent("unrelated log"), None);
     }
 }
