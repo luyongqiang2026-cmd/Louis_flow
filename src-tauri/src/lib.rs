@@ -3,6 +3,7 @@ mod audio_engine;
 mod cue_engine;
 mod deps_manager;
 mod error;
+mod gcp_auth;
 mod models;
 mod ppt_engine;
 mod project_store;
@@ -13,8 +14,8 @@ use tauri::{AppHandle, State};
 use cue_engine::CueManager;
 use error::AppResult;
 use models::{
-    Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest, PptImportResult, Project,
-    TranscribeRequest, TranscribeResult,
+    Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest, GcloudStatus,
+    PptImportResult, Project, TranscribeRequest, TranscribeResult,
 };
 
 /**
@@ -86,7 +87,15 @@ async fn cmd_save_cloud_api_config(cloud_api: CloudApiConfig) -> AppResult<DepsS
         .map_err(|e| error::AppError::Dependency(format!("保存云端配置异常：{e}")))?
 }
 
-/// 测试可选云端 API Key（含 Google Cloud Vertex AI / Gemini）连通性
+/// 检测本机 gcloud CLI 与 OAuth ADC 凭证状态（绝不返回明文 Token）
+#[tauri::command]
+async fn cmd_check_gcloud() -> AppResult<GcloudStatus> {
+    tokio::task::spawn_blocking(gcp_auth::check_gcloud_status)
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("检测 gcloud 异常：{e}")))
+}
+
+/// 测试可选云端 API Key / OAuth（含 Google Cloud Vertex AI / Gemini）连通性
 #[tauri::command]
 async fn cmd_test_cloud_api(cloud_api: CloudApiConfig) -> AppResult<String> {
     asr_engine::test_cloud_api_connection(cloud_api).await
@@ -204,6 +213,7 @@ pub fn run() {
             cmd_download_whisper_model,
             cmd_set_active_whisper_model,
             cmd_save_cloud_api_config,
+            cmd_check_gcloud,
             cmd_test_cloud_api,
             cmd_transcribe_and_align,
             cmd_import_ppt,

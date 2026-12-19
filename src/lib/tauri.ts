@@ -8,6 +8,7 @@ import type {
   CueSessionState,
   DepsStatus,
   ExportRequest,
+  GcloudStatus,
   PptImportResult,
   ProgressEvent,
   Project,
@@ -136,6 +137,16 @@ export async function pickExportVideoPath(defaultName: string): Promise<string |
   return typeof result === 'string' ? result : null;
 }
 
+/** 选择本机 Google Cloud Service Account JSON 密钥文件 */
+export async function pickServiceAccountJsonFile(): Promise<string | null> {
+  const result = await open({
+    title: '选择 Google Cloud Service Account JSON 密钥文件',
+    multiple: false,
+    filters: [{ name: 'JSON 密钥文件 (*.json)', extensions: ['json'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
 /** 后端 IPC 命令封装 */
 export const backend = {
   checkDeps: () => invoke<DepsStatus>('cmd_check_deps'),
@@ -152,6 +163,7 @@ export const backend = {
     }),
   saveCloudApiConfig: (cloudApi: CloudApiConfig) =>
     invoke<DepsStatus>('cmd_save_cloud_api_config', { cloudApi }),
+  checkGcloud: () => invoke<GcloudStatus>('cmd_check_gcloud'),
   testCloudApi: (cloudApi: CloudApiConfig) =>
     invoke<string>('cmd_test_cloud_api', { cloudApi }),
   transcribeAndAlign: (request: TranscribeRequest) =>

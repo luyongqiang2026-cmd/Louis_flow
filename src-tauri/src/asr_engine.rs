@@ -356,7 +356,16 @@ pub fn align_slides_local_dp(
 }
 
 /// 构造 Google Cloud Vertex AI 或 Gemini AI Studio 的 generateContent 请求地址
+#[cfg(test)]
 fn build_google_generate_url(cfg: &CloudApiConfig) -> String {
+    build_google_generate_url_with_project(cfg, None)
+}
+
+/// 构造 Google Cloud 请求地址（支持用 OAuth 推导出的默认 project_id 兜底）
+fn build_google_generate_url_with_project(
+    cfg: &CloudApiConfig,
+    fallback_project: Option<&str>,
+) -> String {
     let model = if cfg.model.trim().is_empty() {
         "gemini-2.5-flash"
     } else {
@@ -364,7 +373,11 @@ fn build_google_generate_url(cfg: &CloudApiConfig) -> String {
     };
 
     if cfg.provider == "google-cloud-vertex" {
-        let project = cfg.gcp_project_id.trim();
+        let project = if !cfg.gcp_project_id.trim().is_empty() {
+            cfg.gcp_project_id.trim()
+        } else {
+            fallback_project.unwrap_or("").trim()
+        };
         let location = if cfg.gcp_location.trim().is_empty() {
             "global"
         } else {
@@ -397,43 +410,59 @@ fn build_google_generate_url(cfg: &CloudApiConfig) -> String {
     }
 }
 
-/// 统一调用云端大模型文本生成接口（支持 Google Cloud Vertex AI / Gemini / OpenAI 兼容）
+/// 统一调用云端大模型文本生成接口（支持 API Key / gcloud ADC / Service Account JSON / Bearer Token）
 pub async fn call_cloud_text(cfg: &CloudApiConfig, prompt: &str, max_secs: u64) -> AppResult<String> {
-    let api_key = cfg.api_key.trim();
-    if api_key.is_empty() {
-        return Err(AppError::Dependency("尚未填写云端 API Key".to_string()));
-    }
-
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(max_secs))
         .build()?;
 
+    let use_oauth = cfg.auth_mode != "api-key" && !cfg.auth_mode.trim().is_empty();
+
     if cfg.provider == "gemini" || cfg.provider == "google-cloud-vertex" {
-        let url = build_google_generate_url(cfg);
         let body = json!({
             "contents": [{ "role": "user", "parts": [{ "text": prompt }] }],
             "generationConfig": { "temperature": 0.1 }
         });
-        let resp = client
-            .post(&url)
-            .header("x-goog-api-key", api_key)
-            .json(&body)
-            .send()
-            .await?;
+
+        let (url, req_builder) = if use_oauth {
+            let (token, detected_project) = crate::gcp_auth::resolve_oauth_bearer_token(cfg).await?;
+            let url = build_google_generate_url_with_project(cfg, detected_project.as_deref());
+            if cfg.provider == "google-cloud-vertex"
+                && cfg.gcp_project_id.trim().is_empty()
+                && detected_project.is_none()
+            {
+                return Err(AppError::InvalidInput(
+                    "使用 OAuth 调用 Google Cloud Vertex AI 时必须填写 GCP Project ID（或确保 gcloud 默认项目 / Service Account JSON 中包含 project_id）。".to_string(),
+                ));
+            }
+            let builder = client.post(&url).bearer_auth(token);
+            (url, builder)
+        } else {
+            let api_key = cfg.api_key.trim();
+            if api_key.is_empty() {
+                return Err(AppError::Dependency("尚未填写云端 API Key".to_string()));
+            }
+            let fallback_proj = crate::gcp_auth::read_service_account_project_id(&cfg.service_account_path);
+            let url = build_google_generate_url_with_project(cfg, fallback_proj.as_deref());
+            let builder = client.post(&url).header("x-goog-api-key", api_key);
+            (url, builder)
+        };
+
+        let resp = req_builder.json(&body).send().await?;
 
         let status = resp.status();
         let text_body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            // 如果 Google Cloud 标准端点提示需要 OAuth，给出清晰的中文排查建议
             let hint = if cfg.provider == "google-cloud-vertex"
+                && !use_oauth
                 && (text_body.contains("OAuth") || status.as_u16() == 401)
             {
-                "（提示：如果是 Google AI Studio 申请的 API Key，请将协议切换为「Google Gemini API (AI Studio)」；如果是 Google Cloud Vertex AI，请确认该 Key 为 Vertex Authorization/Express API Key 且已启用 Vertex AI API）"
+                "（提示：标准 Vertex AI / Agent Platform API 需要 OAuth 2.0，请将上方「鉴权方式」切换为 gcloud ADC 或 Service Account JSON）"
             } else {
                 ""
             };
             return Err(AppError::InvalidInput(format!(
-                "Google API 请求失败 (HTTP {status})：{text_body}{hint}"
+                "Google API 请求失败 (HTTP {status}, {url})：{text_body}{hint}"
             )));
         }
 
@@ -444,7 +473,17 @@ pub async fn call_cloud_text(cfg: &CloudApiConfig, prompt: &str, max_secs: u64) 
             .to_string());
     }
 
-    // OpenAI 兼容协议（含 DeepSeek / SiliconFlow 等）
+    // OpenAI 兼容协议（含 DeepSeek / SiliconFlow / Vertex OpenAI 网关等）
+    let secret = if use_oauth {
+        crate::gcp_auth::resolve_oauth_bearer_token(cfg).await?.0
+    } else {
+        let key = cfg.api_key.trim();
+        if key.is_empty() {
+            return Err(AppError::Dependency("尚未填写云端 API Key".to_string()));
+        }
+        key.to_string()
+    };
+
     let base = if cfg.base_url.trim().is_empty() {
         "https://api.openai.com/v1"
     } else {
@@ -463,7 +502,7 @@ pub async fn call_cloud_text(cfg: &CloudApiConfig, prompt: &str, max_secs: u64) 
     });
     let resp = client
         .post(url)
-        .bearer_auth(api_key)
+        .bearer_auth(secret)
         .json(&body)
         .send()
         .await?;
@@ -496,8 +535,8 @@ async fn align_slides_cloud(
     start_offset_ms: u64,
     total_audio_ms: u64,
 ) -> AppResult<Vec<SlideAlignmentResult>> {
-    if cfg.api_key.trim().is_empty() {
-        return Err(AppError::Dependency("尚未填写云端 API Key".to_string()));
+    if !crate::gcp_auth::has_cloud_credentials(cfg) {
+        return Err(AppError::Dependency("尚未配置云端鉴权凭据".to_string()));
     }
     let n_slides = slide_texts.len();
     let n_segs = subtitles.len();
@@ -821,7 +860,10 @@ mod tests {
         // Vertex AI Express Mode（留空项目 ID）
         let express = CloudApiConfig {
             provider: "google-cloud-vertex".to_string(),
+            auth_mode: "api-key".to_string(),
             api_key: "test".to_string(),
+            service_account_path: String::new(),
+            bearer_token: String::new(),
             base_url: String::new(),
             model: "gemini-2.5-flash".to_string(),
             gcp_project_id: String::new(),

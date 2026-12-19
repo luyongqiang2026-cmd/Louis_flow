@@ -51,12 +51,16 @@ export function AiAlignModal({
     if (project.timeline.voiceTrack.length > 0) {
       setSelectedVoiceClipId(project.timeline.voiceTrack[0].id);
     }
-    // 若用户已经开启云端 API 且填了 Key，默认仍允许自由切换
-    if (depsStatus?.cloudApi?.enabled && depsStatus?.cloudApi?.apiKey) {
-      setAlignMode('cloud');
-    } else {
-      setAlignMode('local');
-    }
+    // 若用户已经开启云端 API 且凭据完整，默认切到云端对齐
+    const c = depsStatus?.cloudApi;
+    const ready = Boolean(
+      c?.enabled &&
+        (c.authMode === 'gcloud-adc' ||
+          (c.authMode === 'service-account' && c.serviceAccountPath?.trim()) ||
+          (c.authMode === 'bearer-token' && c.bearerToken?.trim()) ||
+          (c.authMode === 'api-key' && c.apiKey?.trim()))
+    );
+    setAlignMode(ready ? 'cloud' : 'local');
 
     let unlisten: (() => void) | undefined;
     onProgress('asr-progress', (evt) => setProgress(evt)).then((fn) => {
@@ -78,8 +82,13 @@ export function AiAlignModal({
 
   const voiceClips = project.timeline.voiceTrack;
   const assetMap = new Map(project.assets.map((a) => [a.id, a]));
+  const cloudCfg = depsStatus?.cloudApi;
   const cloudReady = Boolean(
-    depsStatus?.cloudApi?.enabled && depsStatus?.cloudApi?.apiKey?.trim()
+    cloudCfg?.enabled &&
+      (cloudCfg.authMode === 'gcloud-adc' ||
+        (cloudCfg.authMode === 'service-account' && cloudCfg.serviceAccountPath?.trim()) ||
+        (cloudCfg.authMode === 'bearer-token' && cloudCfg.bearerToken?.trim()) ||
+        (cloudCfg.authMode === 'api-key' && cloudCfg.apiKey?.trim()))
   );
 
   const handleStart = async () => {

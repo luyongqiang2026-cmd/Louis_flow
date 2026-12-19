@@ -230,10 +230,22 @@ pub struct DepsConfig {
 pub struct CloudApiConfig {
     /// 提供商："google-cloud-vertex" | "gemini" | "openai"
     pub provider: String,
+    /// 鉴权方式："api-key" | "gcloud-adc" | "service-account" | "bearer-token"
+    #[serde(default = "default_auth_mode")]
+    pub auth_mode: String,
+    #[serde(default)]
     pub api_key: String,
+    /// Service Account JSON 密钥文件绝对路径（仅保存在本机配置中，绝不上传或写入代码）
+    #[serde(default)]
+    pub service_account_path: String,
+    /// 手动粘贴的临时 OAuth 2.0 Bearer Token（如 ya29...）
+    #[serde(default)]
+    pub bearer_token: String,
     /// 自定义接口地址（留空使用官方默认地址，兼容 DeepSeek/SiliconFlow 等 OpenAI 格式）
+    #[serde(default)]
     pub base_url: String,
     /// 模型名称
+    #[serde(default)]
     pub model: String,
     /// Google Cloud 项目 ID（Vertex AI 标准端点使用；Express Mode API Key 可留空）
     #[serde(default)]
@@ -242,7 +254,12 @@ pub struct CloudApiConfig {
     #[serde(default = "default_gcp_location")]
     pub gcp_location: String,
     /// 是否启用云端语义对齐增强
+    #[serde(default)]
     pub enabled: bool,
+}
+
+fn default_auth_mode() -> String {
+    "api-key".to_string()
 }
 
 fn default_gcp_location() -> String {
@@ -253,7 +270,10 @@ impl Default for CloudApiConfig {
     fn default() -> Self {
         Self {
             provider: "google-cloud-vertex".to_string(),
+            auth_mode: "api-key".to_string(),
             api_key: String::new(),
+            service_account_path: String::new(),
+            bearer_token: String::new(),
             base_url: String::new(),
             model: "gemini-2.5-flash".to_string(),
             gcp_project_id: String::new(),
@@ -261,6 +281,16 @@ impl Default for CloudApiConfig {
             enabled: false,
         }
     }
+}
+
+/// 本机 gcloud ADC 检测结果（仅返回状态与默认项目，绝不返回明文 Token）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GcloudStatus {
+    pub cli_available: bool,
+    pub adc_token_ready: bool,
+    pub default_project: Option<String>,
+    pub message: String,
 }
 
 /// 听音卡点打点记录条目

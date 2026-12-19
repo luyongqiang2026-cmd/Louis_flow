@@ -29,3 +29,5 @@ dirs = "6"
 chrono = "0.4"
 symphonia = { version = "0.5", features = ["mp3", "wav", "aac", "isomp4", "flac", "ogg", "pcm"] }
 tempfile = "3"
+ring = "0.17"
+base64 = "0.22"

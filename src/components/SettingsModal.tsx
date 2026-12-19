@@ -17,10 +17,11 @@ import {
   backend,
   onProgress,
   pickExecutableFile,
+  pickServiceAccountJsonFile,
   pickWhisperModelFile,
 } from '../lib/tauri';
 import { useProjectStore } from '../store/useProjectStore';
-import type { CloudApiConfig, ProgressEvent } from '../types/project';
+import type { CloudApiConfig, GcloudStatus, ProgressEvent } from '../types/project';
 
 /**
  * 外部引擎、离线语音模型与可选云端 API 设置弹窗
@@ -60,7 +61,10 @@ export function SettingsModal({
   const [customModelPath, setCustomModelPath] = useState('');
   const [cloud, setCloud] = useState<CloudApiConfig>({
     provider: 'google-cloud-vertex',
+    authMode: 'gcloud-adc',
     apiKey: '',
+    serviceAccountPath: '',
+    bearerToken: '',
     baseUrl: '',
     model: 'gemini-2.5-flash',
     gcpProjectId: '',
@@ -68,6 +72,8 @@ export function SettingsModal({
     enabled: false,
   });
   const [testingCloud, setTestingCloud] = useState(false);
+  const [checkingGcloud, setCheckingGcloud] = useState(false);
+  const [gcloudStatus, setGcloudStatus] = useState<GcloudStatus | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -535,16 +541,46 @@ export function SettingsModal({
                 </div>
               </div>
 
+              {/* 鉴权方式切换（API Key / gcloud ADC / Service Account JSON / Bearer Token） */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] text-zinc-400 block">
+                  鉴权方式（Vertex AI / Agent Platform API 推荐使用 OAuth）
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {[
+                    { key: 'gcloud-adc' as const, label: 'gcloud OAuth' },
+                    { key: 'service-account' as const, label: 'Service Account' },
+                    { key: 'bearer-token' as const, label: 'Bearer Token' },
+                    { key: 'api-key' as const, label: 'API Key' },
+                  ].map((mode) => (
+                    <button
+                      key={mode.key}
+                      onClick={() => {
+                        setTestResult(null);
+                        setCloud({ ...cloud, authMode: mode.key });
+                      }}
+                      className={`py-1.5 px-2 rounded-md border text-[11px] transition ${
+                        cloud.authMode === mode.key
+                          ? 'bg-violet-500/20 border-violet-500/50 text-violet-100 font-medium'
+                          : 'bg-[#0e1014] border-[#2a303d] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {cloud.provider === 'google-cloud-vertex' && (
                 <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-[#11131a] border border-indigo-500/25">
                   <div className="space-y-1">
                     <label className="text-[11px] text-zinc-400">
-                      GCP Project ID（Express Key 可留空）
+                      GCP Project ID{cloud.authMode === 'api-key' ? '（Express Key 可留空）' : '（OAuth 可自动读默认项目）'}
                     </label>
                     <input
                       value={cloud.gcpProjectId}
                       onChange={(e) => setCloud({ ...cloud, gcpProjectId: e.target.value })}
-                      placeholder="留空自动走 Express 模式"
+                      placeholder="例如 my-gcp-project"
                       className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
                     />
                   </div>
@@ -560,29 +596,118 @@ export function SettingsModal({
                 </div>
               )}
 
-              <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">API Key（仅保存在本机配置目录）</label>
-                <input
-                  type="password"
-                  value={cloud.apiKey}
-                  onChange={(e) => setCloud({ ...cloud, apiKey: e.target.value })}
-                  placeholder="AIza... / AQ... / sk-..."
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
-                />
-              </div>
+              {/* 按鉴权方式展示对应的凭据输入框 */}
+              {cloud.authMode === 'gcloud-adc' && (
+                <div className="p-3 rounded-lg bg-[#11131a] border border-teal-500/25 space-y-2">
+                  <div className="text-[11px] text-zinc-300 leading-relaxed">
+                    复用本机 <code className="px-1 py-0.5 rounded bg-black/40 text-teal-300">gcloud auth application-default login</code> 登录凭证（与 Pi / Google SDK 一致，无需下载私钥文件）。
+                  </div>
+                  <button
+                    onClick={async () => {
+                      setCheckingGcloud(true);
+                      try {
+                        const st = await backend.checkGcloud();
+                        setGcloudStatus(st);
+                        if (st.defaultProject && !cloud.gcpProjectId.trim()) {
+                          setCloud((prev) => ({ ...prev, gcpProjectId: st.defaultProject! }));
+                        }
+                      } catch (err) {
+                        setGcloudStatus({
+                          cliAvailable: false,
+                          adcTokenReady: false,
+                          message: String(err),
+                        });
+                      } finally {
+                        setCheckingGcloud(false);
+                      }
+                    }}
+                    disabled={checkingGcloud}
+                    className="px-3 py-1.5 rounded-md bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-teal-200 text-[11px] flex items-center gap-1.5"
+                  >
+                    {checkingGcloud && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>检测本机 gcloud OAuth 状态</span>
+                  </button>
+                  {gcloudStatus && (
+                    <div
+                      className={`text-[11px] leading-relaxed ${
+                        gcloudStatus.adcTokenReady ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {gcloudStatus.message}
+                      {gcloudStatus.defaultProject ? `（默认项目：${gcloudStatus.defaultProject}）` : ''}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {cloud.authMode === 'service-account' && (
+                <div className="space-y-1.5">
+                  <label className="text-[11px] text-zinc-400 block">
+                    Service Account JSON 密钥文件路径（仅保存在本机，纯 Rust 本地 RS256 签名换取 Token）
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={cloud.serviceAccountPath}
+                      onChange={(e) => setCloud({ ...cloud, serviceAccountPath: e.target.value })}
+                      placeholder="例如 C:\keys\vertex-sa.json"
+                      className="flex-1 bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                    />
+                    <button
+                      onClick={async () => {
+                        const picked = await pickServiceAccountJsonFile();
+                        if (picked) {
+                          setCloud({ ...cloud, serviceAccountPath: picked });
+                        }
+                      }}
+                      className="px-2.5 rounded-md bg-[#1f2430] hover:bg-[#293040] text-zinc-200 flex items-center gap-1"
+                    >
+                      <FolderSearch className="w-3.5 h-3.5" />
+                      <span>浏览</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {cloud.authMode === 'bearer-token' && (
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">
+                    临时 OAuth 2.0 Bearer Token（如 gcloud auth print-access-token 输出）
+                  </label>
+                  <input
+                    type="password"
+                    value={cloud.bearerToken}
+                    onChange={(e) => setCloud({ ...cloud, bearerToken: e.target.value })}
+                    placeholder="ya29.a0..."
+                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                  />
+                </div>
+              )}
+
+              {cloud.authMode === 'api-key' && (
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">API Key（仅保存在本机配置目录）</label>
+                  <input
+                    type="password"
+                    value={cloud.apiKey}
+                    onChange={(e) => setCloud({ ...cloud, apiKey: e.target.value })}
+                    placeholder="AIza... / AQ... / sk-..."
+                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                  />
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="text-[11px] text-zinc-400">
-                  自定义 Base URL（留空使用官方默认地址）
+                  自定义 Base URL（留空使用官方默认域名；不要粘贴完整 generateContent 路径）
                 </label>
                 <input
                   value={cloud.baseUrl}
                   onChange={(e) => setCloud({ ...cloud, baseUrl: e.target.value })}
                   placeholder={
                     cloud.provider === 'google-cloud-vertex'
-                      ? 'https://aiplatform.googleapis.com'
+                      ? '留空默认 https://aiplatform.googleapis.com'
                       : cloud.provider === 'gemini'
-                        ? 'https://generativelanguage.googleapis.com'
+                        ? '留空默认 https://generativelanguage.googleapis.com'
                         : 'https://api.openai.com/v1'
                   }
                   className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
@@ -615,11 +740,16 @@ export function SettingsModal({
                       setTestingCloud(false);
                     }
                   }}
-                  disabled={testingCloud || !cloud.apiKey.trim()}
+                  disabled={
+                    testingCloud ||
+                    (cloud.authMode === 'api-key' && !cloud.apiKey.trim()) ||
+                    (cloud.authMode === 'service-account' && !cloud.serviceAccountPath.trim()) ||
+                    (cloud.authMode === 'bearer-token' && !cloud.bearerToken.trim())
+                  }
                   className="py-2 rounded-lg bg-[#1f2430] hover:bg-[#2a3140] disabled:opacity-50 text-zinc-100 font-medium flex items-center justify-center gap-1.5 transition"
                 >
                   {testingCloud && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>测试 Key 连通性</span>
+                  <span>测试连通性</span>
                 </button>
                 <button
                   onClick={handleSaveCloud}

@@ -130,14 +130,26 @@ export interface Project {
   timeline: Timeline;
 }
 
+export type CloudAuthMode = 'api-key' | 'gcloud-adc' | 'service-account' | 'bearer-token';
+
 export interface CloudApiConfig {
   provider: 'google-cloud-vertex' | 'gemini' | 'openai';
+  authMode: CloudAuthMode;
   apiKey: string;
+  serviceAccountPath: string;
+  bearerToken: string;
   baseUrl: string;
   model: string;
   gcpProjectId: string;
   gcpLocation: string;
   enabled: boolean;
+}
+
+export interface GcloudStatus {
+  cliAvailable: boolean;
+  adcTokenReady: boolean;
+  defaultProject?: string | null;
+  message: string;
 }
 
 export interface CueEvent {
