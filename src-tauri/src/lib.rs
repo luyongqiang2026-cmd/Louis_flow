@@ -1,3 +1,4 @@
+mod asr_engine;
 mod audio_engine;
 mod deps_manager;
 mod error;
@@ -9,7 +10,10 @@ mod render_engine;
 use tauri::AppHandle;
 
 use error::AppResult;
-use models::{Asset, DepsStatus, ExportRequest, PptImportResult, Project};
+use models::{
+    Asset, CloudApiConfig, DepsStatus, ExportRequest, PptImportResult, Project,
+    TranscribeRequest, TranscribeResult,
+};
 
 /**
  * LouisFlow Tauri 后端命令入口
@@ -39,6 +43,54 @@ async fn cmd_set_ffmpeg_path(path: String) -> AppResult<DepsStatus> {
     tokio::task::spawn_blocking(move || deps_manager::set_custom_ffmpeg_path(path))
         .await
         .map_err(|e| error::AppError::Dependency(format!("保存路径异常：{e}")))?
+}
+
+/// 一键下载 whisper.cpp Windows 运行时
+#[tauri::command]
+async fn cmd_download_whisper_cli(app: AppHandle) -> AppResult<DepsStatus> {
+    deps_manager::download_whisper_cli(app).await
+}
+
+/// 手动指定 whisper-cli.exe 路径
+#[tauri::command]
+async fn cmd_set_whisper_cli_path(path: String) -> AppResult<DepsStatus> {
+    tokio::task::spawn_blocking(move || deps_manager::set_custom_whisper_cli_path(path))
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("保存路径异常：{e}")))?
+}
+
+/// 一键下载指定的内置 Whisper 模型
+#[tauri::command]
+async fn cmd_download_whisper_model(app: AppHandle, model_id: String) -> AppResult<DepsStatus> {
+    deps_manager::download_whisper_model(app, model_id).await
+}
+
+/// 切换默认激活的 Whisper 模型或指定自定义模型文件
+#[tauri::command]
+async fn cmd_set_active_whisper_model(
+    model_id: String,
+    custom_path: Option<String>,
+) -> AppResult<DepsStatus> {
+    tokio::task::spawn_blocking(move || deps_manager::set_active_whisper_model(model_id, custom_path))
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("更新模型配置异常：{e}")))?
+}
+
+/// 保存可选云端 API 配置
+#[tauri::command]
+async fn cmd_save_cloud_api_config(cloud_api: CloudApiConfig) -> AppResult<DepsStatus> {
+    tokio::task::spawn_blocking(move || deps_manager::save_cloud_api_config(cloud_api))
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("保存云端配置异常：{e}")))?
+}
+
+/// 使用 whisper.cpp 识别字幕并估算 PPT 翻页对齐点
+#[tauri::command]
+async fn cmd_transcribe_and_align(
+    app: AppHandle,
+    request: TranscribeRequest,
+) -> AppResult<TranscribeResult> {
+    asr_engine::transcribe_and_align(app, request).await
 }
 
 /// 导入 PPT / PPTX / PDF 演示文稿，输出每页高清 PNG 与提取文本
@@ -94,6 +146,12 @@ pub fn run() {
             cmd_check_deps,
             cmd_download_ffmpeg,
             cmd_set_ffmpeg_path,
+            cmd_download_whisper_cli,
+            cmd_set_whisper_cli_path,
+            cmd_download_whisper_model,
+            cmd_set_active_whisper_model,
+            cmd_save_cloud_api_config,
+            cmd_transcribe_and_align,
             cmd_import_ppt,
             cmd_import_images,
             cmd_import_audio,

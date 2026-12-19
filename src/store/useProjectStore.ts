@@ -16,6 +16,8 @@ import type {
   MainClip,
   Project,
   Selection,
+  SlideAlignmentResult,
+  SubtitleItem,
 } from '../types/project';
 
 /**
@@ -132,6 +134,22 @@ interface EditorState {
   splitSelectedAudioAtPlayhead: () => void;
   deleteAudioClip: (track: 'voice' | 'bgm', id: string) => void;
   syncSlideDurationToLinkedAudio: (slideId: string) => void;
+
+  // 字幕轨道与翻页对齐应用
+  applyTranscribeResult: (
+    subtitles: SubtitleItem[],
+    alignments: SlideAlignmentResult[],
+    replaceExistingSubtitles?: boolean
+  ) => void;
+  addSubtitleAtPlayhead: () => void;
+  updateSubtitle: (id: string, patch: Partial<SubtitleItem>, recordHistory?: boolean) => void;
+  applySubtitleStyleToAll: (style: {
+    fontSize: number;
+    color: string;
+    backgroundOpacity: number;
+  }) => void;
+  deleteSubtitle: (id: string) => void;
+  clearSubtitles: () => void;
 
   // 便捷计算
   getTotalDurationMs: () => number;
@@ -697,6 +715,127 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         };
       })
     ),
+
+  applyTranscribeResult: (subtitles, alignments, replaceExistingSubtitles = true) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        // 1. 写入或合并字幕轨（按起始时间排序）
+        const mergedSubs = replaceExistingSubtitles
+          ? [...subtitles]
+          : [...p.timeline.subtitleTrack, ...subtitles];
+        mergedSubs.sort((a, b) => a.startMs - b.startMs);
+
+        // 2. 若包含翻页对齐结果，按每页建议时长更新主轨道停留时长
+        let nextMain = p.timeline.mainTrack;
+        if (alignments.length > 0 && p.timeline.mainTrack.length > 0) {
+          const alignMap = new Map(alignments.map((a) => [a.slideIndex, a]));
+          nextMain = p.timeline.mainTrack.map((clip, idx) => {
+            const aligned = alignMap.get(idx);
+            if (!aligned) return clip;
+            return {
+              ...clip,
+              durationMs: Math.max(500, aligned.durationMs),
+            };
+          });
+        }
+
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            mainTrack: nextMain,
+            subtitleTrack: mergedSubs,
+          },
+        };
+      })
+    ),
+
+  addSubtitleAtPlayhead: () =>
+    set((s) => {
+      const start = Math.round(s.playheadMs);
+      const id = uid('sub');
+      const item: SubtitleItem = {
+        id,
+        startMs: start,
+        endMs: start + 2500,
+        text: '双击编辑字幕内容',
+        fontSize: 44,
+        color: '#ffffff',
+        backgroundOpacity: 0.55,
+      };
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            subtitleTrack: [...p.timeline.subtitleTrack, item].sort(
+              (a, b) => a.startMs - b.startMs
+            ),
+          },
+        })),
+        selection: { kind: 'subtitle', id },
+      };
+    }),
+
+  updateSubtitle: (id, patch, recordHistory = true) =>
+    set((s) => {
+      const updater = (p: Project): Project => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          subtitleTrack: p.timeline.subtitleTrack.map((item) =>
+            item.id === id ? { ...item, ...patch } : item
+          ),
+        },
+      });
+      if (!recordHistory) {
+        return { project: updater(s.project), dirty: true };
+      }
+      return commitProject(s, updater);
+    }),
+
+  applySubtitleStyleToAll: (style) =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          subtitleTrack: p.timeline.subtitleTrack.map((item) => ({
+            ...item,
+            fontSize: style.fontSize,
+            color: style.color,
+            backgroundOpacity: style.backgroundOpacity,
+          })),
+        },
+      }))
+    ),
+
+  deleteSubtitle: (id) =>
+    set((s) => {
+      const nextSelection: Selection =
+        s.selection.kind === 'subtitle' && s.selection.id === id
+          ? { kind: 'none' }
+          : s.selection;
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            subtitleTrack: p.timeline.subtitleTrack.filter((item) => item.id !== id),
+          },
+        })),
+        selection: nextSelection,
+      };
+    }),
+
+  clearSubtitles: () =>
+    set((s) => ({
+      ...commitProject(s, (p) => ({
+        ...p,
+        timeline: { ...p.timeline, subtitleTrack: [] },
+      })),
+      selection: s.selection.kind === 'subtitle' ? { kind: 'none' } : s.selection,
+    })),
 
   getTotalDurationMs: () => {
     const p = get().project;

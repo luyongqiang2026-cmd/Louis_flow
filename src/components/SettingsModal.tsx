@@ -1,22 +1,33 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Cloud,
+  Cpu,
   Download,
   FolderSearch,
   Loader2,
+  Mic,
   RefreshCw,
+  Save,
   X,
   XCircle,
 } from 'lucide-react';
 
-import { backend, onProgress, pickExecutableFile } from '../lib/tauri';
+import {
+  backend,
+  onProgress,
+  pickExecutableFile,
+  pickWhisperModelFile,
+} from '../lib/tauri';
 import { useProjectStore } from '../store/useProjectStore';
-import type { ProgressEvent } from '../types/project';
+import type { CloudApiConfig, ProgressEvent } from '../types/project';
 
 /**
- * 外部依赖管理弹窗
- * 用于检测本机 FFmpeg / FFprobe / PowerPoint COM 状态，
- * 支持一键自动下载便携版 FFmpeg 或手动指定本地 ffmpeg.exe 路径。
+ * 外部引擎、离线语音模型与可选云端 API 设置弹窗
+ * 分三标签管理：
+ * 1. 基础引擎（FFmpeg / PowerPoint COM）
+ * 2. 离线语音（whisper.cpp 运行时 + Large V3 Turbo / Small 双档中英量化模型）
+ * 3. 云端增强（可选 Gemini / OpenAI 兼容 API，不配置完全不影响离线使用）
  *
  * @author luyongqiang
  * @date 2026-12-19
@@ -24,22 +35,47 @@ import type { ProgressEvent } from '../types/project';
 
 interface SettingsModalProps {
   open: boolean;
+  initialTab?: 'ffmpeg' | 'whisper' | 'cloud';
   onClose: () => void;
 }
 
-export function SettingsModal({ open, onClose }: SettingsModalProps) {
+type TabKey = 'ffmpeg' | 'whisper' | 'cloud';
+
+export function SettingsModal({
+  open,
+  initialTab = 'ffmpeg',
+  onClose,
+}: SettingsModalProps) {
   const depsStatus = useProjectStore((s) => s.depsStatus);
   const setDepsStatus = useProjectStore((s) => s.setDepsStatus);
   const showToast = useProjectStore((s) => s.showToast);
 
+  const [tab, setTab] = useState<TabKey>(initialTab);
   const [checking, setChecking] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [busyTask, setBusyTask] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
-  const [customPath, setCustomPath] = useState('');
+
+  const [ffmpegPath, setFfmpegPath] = useState('');
+  const [whisperCliPath, setWhisperCliPath] = useState('');
+  const [customModelPath, setCustomModelPath] = useState('');
+  const [cloud, setCloud] = useState<CloudApiConfig>({
+    provider: 'gemini',
+    apiKey: '',
+    baseUrl: '',
+    model: 'gemini-2.5-flash',
+    enabled: false,
+  });
 
   useEffect(() => {
     if (!open) return;
-    setCustomPath(depsStatus?.ffmpegPath ?? '');
+    setTab(initialTab);
+    setFfmpegPath(depsStatus?.ffmpegPath ?? '');
+    setWhisperCliPath(depsStatus?.whisperCliPath ?? '');
+    setCustomModelPath(depsStatus?.customWhisperModelPath ?? '');
+    if (depsStatus?.cloudApi) {
+      setCloud(depsStatus.cloudApi);
+    }
+
     let unlisten: (() => void) | undefined;
     onProgress('deps-progress', (evt) => setProgress(evt)).then((fn) => {
       unlisten = fn;
@@ -47,7 +83,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     return () => {
       unlisten?.();
     };
-  }, [open]);
+  }, [open, initialTab]);
 
   if (!open) return null;
 
@@ -56,7 +92,10 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     try {
       const status = await backend.checkDeps();
       setDepsStatus(status);
-      setCustomPath(status.ffmpegPath ?? '');
+      setFfmpegPath(status.ffmpegPath ?? '');
+      setWhisperCliPath(status.whisperCliPath ?? '');
+      setCustomModelPath(status.customWhisperModelPath ?? '');
+      setCloud(status.cloudApi);
     } catch (err) {
       showToast('error', `检测依赖失败：${String(err)}`);
     } finally {
@@ -64,170 +103,483 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
     }
   };
 
-  const handleDownload = async () => {
-    setDownloading(true);
-    setProgress({ task: 'ffmpeg-download', percent: 1, message: '准备下载...', done: false });
+  const handleDownloadFfmpeg = async () => {
+    setBusyTask('ffmpeg');
+    setProgress({ task: 'ffmpeg-download', percent: 1, message: '准备下载 FFmpeg...', done: false });
     try {
       const status = await backend.downloadFfmpeg();
       setDepsStatus(status);
-      setCustomPath(status.ffmpegPath ?? '');
+      setFfmpegPath(status.ffmpegPath ?? '');
       showToast('success', 'FFmpeg 下载并配置成功！');
     } catch (err) {
-      showToast('error', `自动下载失败：${String(err)}`);
+      showToast('error', `下载失败：${String(err)}`);
     } finally {
-      setDownloading(false);
+      setBusyTask(null);
     }
   };
 
-  const handleBrowsePath = async () => {
-    const picked = await pickExecutableFile();
+  const handleDownloadWhisperCli = async () => {
+    setBusyTask('whisper-cli');
+    setProgress({ task: 'whisper-cli-download', percent: 2, message: '正在获取 whisper.cpp...', done: false });
+    try {
+      const status = await backend.downloadWhisperCli();
+      setDepsStatus(status);
+      setWhisperCliPath(status.whisperCliPath ?? '');
+      showToast('success', 'whisper.cpp 运行时安装成功！');
+    } catch (err) {
+      showToast('error', `下载 whisper.cpp 失败：${String(err)}`);
+    } finally {
+      setBusyTask(null);
+    }
+  };
+
+  const handleDownloadModel = async (modelId: string) => {
+    setBusyTask(`model-${modelId}`);
+    setProgress({ task: `whisper-model-${modelId}`, percent: 1, message: '准备下载模型...', done: false });
+    try {
+      const status = await backend.downloadWhisperModel(modelId);
+      setDepsStatus(status);
+      showToast('success', '语音模型下载完成并已设为默认！');
+    } catch (err) {
+      showToast('error', `下载模型失败：${String(err)}`);
+    } finally {
+      setBusyTask(null);
+    }
+  };
+
+  const handleSelectModel = async (modelId: string) => {
+    try {
+      const status = await backend.setActiveWhisperModel(modelId, null);
+      setDepsStatus(status);
+      showToast('success', '已切换默认 Whisper 模型');
+    } catch (err) {
+      showToast('error', `切换模型失败：${String(err)}`);
+    }
+  };
+
+  const handleBrowseCustomModel = async () => {
+    const picked = await pickWhisperModelFile();
     if (!picked) return;
-    setCustomPath(picked);
+    setCustomModelPath(picked);
     try {
-      const status = await backend.setFfmpegPath(picked);
+      const status = await backend.setActiveWhisperModel('custom', picked);
       setDepsStatus(status);
-      showToast('success', '已保存并验证自定义 FFmpeg 路径');
+      showToast('success', '已启用自定义本地模型');
     } catch (err) {
-      showToast('error', `路径校验失败：${String(err)}`);
+      showToast('error', `加载模型路径失败：${String(err)}`);
     }
   };
 
-  const handleApplyPath = async () => {
+  const handleSaveCloud = async () => {
     try {
-      const status = await backend.setFfmpegPath(customPath);
+      const status = await backend.saveCloudApiConfig(cloud);
       setDepsStatus(status);
-      showToast('success', 'FFmpeg 路径配置已更新');
+      showToast('success', '云端 API 配置已保存');
     } catch (err) {
-      showToast('error', `路径校验失败：${String(err)}`);
+      showToast('error', `保存失败：${String(err)}`);
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-[#161922] border border-[#2a3140] rounded-xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl bg-[#161922] border border-[#2a3140] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[86vh]">
+        {/* 头部 */}
         <div className="px-5 py-3.5 border-b border-[#252a35] flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-white">外部引擎与依赖管理</h2>
+          <div className="flex items-center gap-3">
+            <h2 className="text-sm font-semibold text-white">引擎与智能语音设置</h2>
+            <button
+              onClick={refresh}
+              disabled={checking || !!busyTask}
+              className="p-1 rounded bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white"
+              title="重新检测全部依赖"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
           <button
             onClick={onClose}
-            className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10"
+            disabled={!!busyTask}
+            className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4 text-xs">
-          {/* 状态卡片 */}
-          <div className="space-y-2.5">
-            <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 font-medium text-zinc-100">
-                  {depsStatus?.ffmpegAvailable ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  ) : (
-                    <XCircle className="w-4 h-4 text-amber-400" />
-                  )}
-                  <span>FFmpeg 视频渲染引擎</span>
-                </div>
-                <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
-                  {depsStatus?.ffmpegVersion ?? '尚未安装或未配置路径（导出 MP4 必需）'}
-                </div>
-              </div>
+        {/* 选项卡 */}
+        <div className="px-5 pt-3 border-b border-[#252a35] flex gap-1.5 bg-[#12151c]">
+          {[
+            { key: 'ffmpeg' as const, label: '基础引擎 (FFmpeg)', icon: Cpu },
+            { key: 'whisper' as const, label: '离线语音 (Whisper)', icon: Mic },
+            { key: 'cloud' as const, label: '可选云端 API', icon: Cloud },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.key;
+            return (
               <button
-                onClick={refresh}
-                disabled={checking || downloading}
-                className="p-1.5 rounded-md bg-white/5 hover:bg-white/10 text-zinc-300 shrink-0"
-                title="重新检测"
+                key={item.key}
+                onClick={() => setTab(item.key)}
+                className={`px-3 py-2 text-xs font-medium rounded-t-lg border-b-2 flex items-center gap-1.5 transition ${
+                  active
+                    ? 'border-violet-400 text-white bg-[#161922]'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                }`}
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+                <Icon className="w-3.5 h-3.5" />
+                <span>{item.label}</span>
               </button>
-            </div>
+            );
+          })}
+        </div>
 
-            <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] flex items-center justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-1.5 font-medium text-zinc-100">
-                  {depsStatus?.powerpointAvailable ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  ) : (
-                    <XCircle className="w-4 h-4 text-zinc-500" />
-                  )}
-                  <span>Microsoft PowerPoint COM</span>
+        {/* 内容区 */}
+        <div className="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+          {tab === 'ffmpeg' && (
+            <>
+              <div className="space-y-2.5">
+                <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 font-medium text-zinc-100">
+                      {depsStatus?.ffmpegAvailable ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-amber-400" />
+                      )}
+                      <span>FFmpeg 视频渲染与字幕烧录引擎</span>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                      {depsStatus?.ffmpegVersion ?? '尚未安装（导出 MP4 与离线识别预处理必需）'}
+                    </div>
+                  </div>
                 </div>
-                <div className="text-[11px] text-zinc-400 mt-0.5">
-                  {depsStatus?.powerpointAvailable
-                    ? `已就绪（版本 ${depsStatus.powerpointVersion}），支持直接导入 .pptx/.ppt`
-                    : '未检测到本机 PowerPoint，可改用 PDF / PNG 图片序列导入'}
+
+                <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35]">
+                  <div className="flex items-center gap-1.5 font-medium text-zinc-100">
+                    {depsStatus?.powerpointAvailable ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    ) : (
+                      <XCircle className="w-4 h-4 text-zinc-500" />
+                    )}
+                    <span>Microsoft PowerPoint COM</span>
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    {depsStatus?.powerpointAvailable
+                      ? `已就绪（版本 ${depsStatus.powerpointVersion}），支持直接导入 .pptx / .ppt`
+                      : '未检测到本机 PowerPoint，可改用 PDF / PNG 图片序列导入'}
+                  </div>
                 </div>
               </div>
-            </div>
-          </div>
 
-          {/* 一键自动下载 */}
-          <div className="space-y-2">
-            <button
-              onClick={handleDownload}
-              disabled={downloading}
-              className="w-full py-2.5 rounded-lg bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-400 hover:to-violet-400 disabled:opacity-60 text-white font-medium flex items-center justify-center gap-2 transition"
-            >
-              {downloading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Download className="w-4 h-4" />
-              )}
-              <span>
-                {depsStatus?.ffmpegAvailable
-                  ? '重新下载 / 更新便携版 FFmpeg'
-                  : '一键自动下载安装 FFmpeg'}
-              </span>
-            </button>
+              <button
+                onClick={handleDownloadFfmpeg}
+                disabled={!!busyTask}
+                className="w-full py-2.5 rounded-lg bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-400 hover:to-violet-400 disabled:opacity-60 text-white font-medium flex items-center justify-center gap-2 transition"
+              >
+                {busyTask === 'ffmpeg' ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                <span>
+                  {depsStatus?.ffmpegAvailable
+                    ? '重新下载 / 更新便携版 FFmpeg'
+                    : '一键自动下载安装 FFmpeg'}
+                </span>
+              </button>
 
-            {progress && (
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px] text-zinc-400">
-                  <span className="truncate">{progress.message}</span>
-                  <span className="tabular-nums">{progress.percent.toFixed(0)}%</span>
+              <div className="space-y-1.5 pt-2 border-t border-[#252a35]">
+                <label className="text-[11px] text-zinc-400 block">
+                  手动指定本地 ffmpeg.exe 路径
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    value={ffmpegPath}
+                    onChange={(e) => setFfmpegPath(e.target.value)}
+                    placeholder="例如 C:\ffmpeg\bin\ffmpeg.exe"
+                    className="flex-1 bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 outline-none"
+                  />
+                  <button
+                    onClick={async () => {
+                      const picked = await pickExecutableFile('选择 ffmpeg.exe');
+                      if (!picked) return;
+                      setFfmpegPath(picked);
+                      try {
+                        setDepsStatus(await backend.setFfmpegPath(picked));
+                        showToast('success', 'FFmpeg 路径已保存');
+                      } catch (err) {
+                        showToast('error', String(err));
+                      }
+                    }}
+                    className="px-2.5 rounded-md bg-[#1f2430] hover:bg-[#293040] text-zinc-200 flex items-center gap-1"
+                  >
+                    <FolderSearch className="w-3.5 h-3.5" />
+                    <span>浏览</span>
+                  </button>
+                  <button
+                    onClick={async () => {
+                      try {
+                        setDepsStatus(await backend.setFfmpegPath(ffmpegPath));
+                        showToast('success', '已更新 FFmpeg 路径');
+                      } catch (err) {
+                        showToast('error', String(err));
+                      }
+                    }}
+                    className="px-3 rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200"
+                  >
+                    保存
+                  </button>
                 </div>
-                <div className="h-1.5 rounded-full bg-[#242936] overflow-hidden">
-                  <div
-                    style={{ width: `${Math.min(100, progress.percent)}%` }}
-                    className="h-full bg-gradient-to-r from-indigo-500 to-teal-400 transition-all"
+              </div>
+            </>
+          )}
+
+          {tab === 'whisper' && (
+            <>
+              {/* 运行时 */}
+              <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 font-medium text-zinc-100">
+                      {depsStatus?.whisperCliAvailable ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-amber-400" />
+                      )}
+                      <span>whisper.cpp 离线识别运行时</span>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                      {depsStatus?.whisperCliPath ?? '未安装（首次点击右侧按钮自动从官方 Release 下载）'}
+                    </div>
+                  </div>
+                  <button
+                    onClick={handleDownloadWhisperCli}
+                    disabled={!!busyTask}
+                    className="px-3 py-1.5 rounded-md bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-teal-200 text-[11px] font-medium shrink-0 flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {busyTask === 'whisper-cli' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>{depsStatus?.whisperCliAvailable ? '更新' : '一键下载'}</span>
+                  </button>
+                </div>
+
+                <div className="flex gap-1.5">
+                  <input
+                    value={whisperCliPath}
+                    onChange={(e) => setWhisperCliPath(e.target.value)}
+                    placeholder="或手动指定 whisper-cli.exe 路径"
+                    className="flex-1 bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1 text-[11px] outline-none"
+                  />
+                  <button
+                    onClick={async () => {
+                      const picked = await pickExecutableFile('选择 whisper-cli.exe');
+                      if (!picked) return;
+                      setWhisperCliPath(picked);
+                      try {
+                        setDepsStatus(await backend.setWhisperCliPath(picked));
+                        showToast('success', '已保存 whisper-cli.exe 路径');
+                      } catch (err) {
+                        showToast('error', String(err));
+                      }
+                    }}
+                    className="px-2 rounded bg-[#1f2430] hover:bg-[#293040] text-zinc-300 text-[11px]"
+                  >
+                    浏览
+                  </button>
+                </div>
+              </div>
+
+              {/* 双档中英混合模型 */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-medium text-zinc-300">
+                  中英双语量化模型预设（无需独立显卡，32GB 内存轻松流畅运行）
+                </div>
+                {(depsStatus?.whisperModels ?? []).map((m) => {
+                  const isActive = depsStatus?.activeWhisperModel === m.id;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`p-3 rounded-lg border transition flex items-start justify-between gap-3 ${
+                        isActive
+                          ? 'bg-violet-500/10 border-violet-500/50'
+                          : 'bg-[#11131a] border-[#252a35]'
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-zinc-100">{m.name}</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 tabular-nums">
+                            {m.sizeLabel}
+                          </span>
+                          {m.recommended && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-300">
+                              中英混说推荐
+                            </span>
+                          )}
+                          {m.downloaded && isActive && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-200">
+                              当前默认
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-zinc-400 leading-relaxed">
+                          {m.description}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {m.downloaded ? (
+                          <button
+                            onClick={() => handleSelectModel(m.id)}
+                            disabled={isActive}
+                            className="px-2.5 py-1.5 rounded-md text-[11px] font-medium bg-[#232836] hover:bg-[#2c3345] disabled:bg-violet-500/30 disabled:text-violet-200 text-zinc-100"
+                          >
+                            {isActive ? '使用中' : '设为默认'}
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => handleDownloadModel(m.id)}
+                            disabled={!!busyTask}
+                            className="px-2.5 py-1.5 rounded-md text-[11px] font-medium bg-violet-500 hover:bg-violet-400 disabled:opacity-50 text-white flex items-center gap-1"
+                          >
+                            {busyTask === `model-${m.id}` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
+                            <span>下载</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* 自定义本地模型路径 */}
+              <div className="space-y-1.5 pt-2 border-t border-[#252a35]">
+                <label className="text-[11px] text-zinc-400 block">
+                  或者指定你自己已下载的 GGML 模型文件（.bin）
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    value={customModelPath}
+                    onChange={(e) => setCustomModelPath(e.target.value)}
+                    placeholder="例如 D:\models\ggml-large-v3-turbo-q5_0.bin"
+                    className="flex-1 bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 text-[11px] outline-none"
+                  />
+                  <button
+                    onClick={handleBrowseCustomModel}
+                    className="px-2.5 rounded-md bg-[#1f2430] hover:bg-[#293040] text-zinc-200 flex items-center gap-1 text-[11px]"
+                  >
+                    <FolderSearch className="w-3.5 h-3.5" />
+                    <span>浏览</span>
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === 'cloud' && (
+            <div className="space-y-3.5">
+              <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] text-[11px] text-zinc-400 leading-relaxed">
+                默认情况下 LouisFlow <span className="text-teal-300">完全离线运行</span>（Whisper + 本地双语动态规划翻页对齐）。
+                如果你希望复杂讲稿的翻页对齐更精准，可以选填自己的云端 API Key；不填写不影响任何功能。
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cloud.enabled}
+                  onChange={(e) => setCloud({ ...cloud, enabled: e.target.checked })}
+                  className="rounded accent-violet-500"
+                />
+                <span>启用可选云端语义对齐增强</span>
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">接口协议</label>
+                  <select
+                    value={cloud.provider}
+                    onChange={(e) => {
+                      const p = e.target.value as 'gemini' | 'openai';
+                      setCloud({
+                        ...cloud,
+                        provider: p,
+                        model: p === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini',
+                      });
+                    }}
+                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                  >
+                    <option value="gemini">Google Gemini</option>
+                    <option value="openai">OpenAI 兼容接口（含 DeepSeek 等）</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">模型名称</label>
+                  <input
+                    value={cloud.model}
+                    onChange={(e) => setCloud({ ...cloud, model: e.target.value })}
+                    placeholder={cloud.provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-4o-mini'}
+                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
                   />
                 </div>
               </div>
-            )}
-          </div>
 
-          {/* 手动路径配置 */}
-          <div className="space-y-1.5 pt-1 border-t border-[#252a35]">
-            <label className="text-[11px] text-zinc-400 block">
-              或手动指定本地 ffmpeg.exe 路径
-            </label>
-            <div className="flex gap-1.5">
-              <input
-                value={customPath}
-                onChange={(e) => setCustomPath(e.target.value)}
-                placeholder="例如 C:\ffmpeg\bin\ffmpeg.exe"
-                className="flex-1 bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
-              />
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">API Key（仅保存在本机配置目录）</label>
+                <input
+                  type="password"
+                  value={cloud.apiKey}
+                  onChange={(e) => setCloud({ ...cloud, apiKey: e.target.value })}
+                  placeholder="sk-... 或 AIza..."
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">
+                  自定义 Base URL（留空使用官方默认地址）
+                </label>
+                <input
+                  value={cloud.baseUrl}
+                  onChange={(e) => setCloud({ ...cloud, baseUrl: e.target.value })}
+                  placeholder={
+                    cloud.provider === 'gemini'
+                      ? 'https://generativelanguage.googleapis.com'
+                      : 'https://api.openai.com/v1'
+                  }
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                />
+              </div>
+
               <button
-                onClick={handleBrowsePath}
-                className="px-2.5 rounded-md bg-[#1f2430] hover:bg-[#293040] text-zinc-200 flex items-center gap-1"
+                onClick={handleSaveCloud}
+                className="w-full py-2 rounded-lg bg-violet-500 hover:bg-violet-400 text-white font-medium flex items-center justify-center gap-1.5 transition"
               >
-                <FolderSearch className="w-3.5 h-3.5" />
-                <span>浏览</span>
-              </button>
-              <button
-                onClick={handleApplyPath}
-                className="px-3 rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200"
-              >
-                保存
+                <Save className="w-4 h-4" />
+                <span>保存云端配置</span>
               </button>
             </div>
-            {depsStatus?.managedDir && (
-              <p className="text-[10px] text-zinc-500 break-all">
-                托管目录：{depsStatus.managedDir}
-              </p>
-            )}
-          </div>
+          )}
+
+          {/* 全局下载进度条 */}
+          {progress && (
+            <div className="space-y-1 pt-2 border-t border-[#252a35]">
+              <div className="flex justify-between text-[11px] text-zinc-300">
+                <span className="truncate">{progress.message}</span>
+                <span className="tabular-nums">{progress.percent.toFixed(0)}%</span>
+              </div>
+              <div className="h-2 rounded-full bg-[#242936] overflow-hidden">
+                <div
+                  style={{ width: `${Math.min(100, progress.percent)}%` }}
+                  className="h-full bg-gradient-to-r from-indigo-500 to-teal-400 transition-all"
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

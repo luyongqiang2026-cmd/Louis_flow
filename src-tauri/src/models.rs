@@ -214,7 +214,55 @@ pub struct Project {
 pub struct DepsConfig {
     pub ffmpeg_path: Option<String>,
     pub ffprobe_path: Option<String>,
+    /// whisper-cli.exe（或旧版 main.exe）路径
+    pub whisper_cli_path: Option<String>,
+    /// 当前选用的本地 Whisper 模型 ID（"small-q5_1" | "large-v3-turbo-q5_0" | "custom"）
+    pub active_whisper_model: Option<String>,
+    /// 自定义本地 Whisper 模型文件路径
     pub whisper_model_path: Option<String>,
+    /// 可选云端语义对齐 / ASR API 配置
+    pub cloud_api: CloudApiConfig,
+}
+
+/// 可选云端 API 配置（不填写完全不影响离线使用）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudApiConfig {
+    /// 提供商："gemini" | "openai"
+    pub provider: String,
+    pub api_key: String,
+    /// 自定义接口地址（留空使用官方默认地址，兼容 DeepSeek/SiliconFlow 等 OpenAI 格式）
+    pub base_url: String,
+    /// 模型名称
+    pub model: String,
+    /// 是否启用云端语义对齐增强
+    pub enabled: bool,
+}
+
+impl Default for CloudApiConfig {
+    fn default() -> Self {
+        Self {
+            provider: "gemini".to_string(),
+            api_key: String::new(),
+            base_url: String::new(),
+            model: "gemini-2.5-flash".to_string(),
+            enabled: false,
+        }
+    }
+}
+
+/// 内置 Whisper 模型文件状态
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperModelStatus {
+    pub id: String,
+    pub name: String,
+    pub file_name: String,
+    pub size_label: String,
+    pub description: String,
+    pub recommended: bool,
+    pub downloaded: bool,
+    pub path: Option<String>,
 }
 
 /// 外部依赖状态返回体
@@ -228,8 +276,66 @@ pub struct DepsStatus {
     pub ffprobe_path: Option<String>,
     pub powerpoint_available: bool,
     pub powerpoint_version: Option<String>,
+    pub whisper_cli_available: bool,
+    pub whisper_cli_path: Option<String>,
+    pub active_whisper_model: String,
+    pub custom_whisper_model_path: Option<String>,
+    pub whisper_models: Vec<WhisperModelStatus>,
+    pub cloud_api: CloudApiConfig,
     pub available_encoders: Vec<String>,
     pub managed_dir: String,
+}
+
+/// 语音识别与翻页对齐请求参数
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribeRequest {
+    /// 目标音频文件路径
+    pub audio_path: String,
+    /// 音频在时间轴上的起始偏移（毫秒）
+    pub start_offset_ms: u64,
+    /// 音频入点裁切（毫秒）
+    pub trim_in_ms: u64,
+    /// 音频出点裁切（毫秒，0 表示整段）
+    pub trim_out_ms: u64,
+    /// 识别语言："auto"（中英混合推荐） | "zh" | "en"
+    pub language: String,
+    /// 指定使用的模型 ID（留空使用当前激活模型）
+    pub model_id: Option<String>,
+    /// 待对齐的 PPT 页面文本摘要（按主轨道顺序）
+    pub slide_texts: Vec<String>,
+    /// 是否同时计算 PPT 翻页时长建议
+    pub compute_alignment: bool,
+    /// 翻页对齐方式："local"（纯本地算法） | "cloud"（云端 API 语义增强）
+    pub align_mode: String,
+    /// 默认字幕样式参数
+    pub subtitle_font_size: u32,
+    pub subtitle_color: String,
+    pub subtitle_bg_opacity: f32,
+}
+
+/// 单页翻页对齐建议
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideAlignmentResult {
+    /// 主轨道下标（0-indexed）
+    pub slide_index: usize,
+    /// 建议本页起始时间（相对于整段音频起点，毫秒）
+    pub start_ms: u64,
+    /// 建议本页停留时长（毫秒）
+    pub duration_ms: u64,
+    /// 匹配置信度（0.0 ~ 1.0）
+    pub confidence: f32,
+}
+
+/// 语音识别与对齐返回结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribeResult {
+    pub subtitles: Vec<SubtitleItem>,
+    pub alignments: Vec<SlideAlignmentResult>,
+    pub used_engine: String,
+    pub align_engine: String,
 }
 
 /// 导出参数请求

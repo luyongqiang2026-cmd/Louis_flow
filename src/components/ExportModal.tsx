@@ -121,6 +121,19 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
             <span className="text-zinc-100 text-right">
               {project.cover.assetId && project.cover.embedAsThumbnail ? '开启' : '未启用'}
             </span>
+            <span className="text-zinc-400">字幕烧录</span>
+            <span className="text-zinc-100 text-right">
+              {project.timeline.subtitleTrack.length > 0
+                ? `${project.timeline.subtitleTrack.length} 条（ASS 硬字幕）`
+                : '无字幕'}
+            </span>
+            <span className="text-zinc-400">BGM 自动闪避</span>
+            <span className="text-zinc-100 text-right">
+              {project.timeline.voiceTrack.length > 0 &&
+              project.timeline.bgmTrack.some((b) => b.duckingEnabled)
+                ? '已开启'
+                : '未触发'}
+            </span>
           </div>
 
           <div className="space-y-1.5">

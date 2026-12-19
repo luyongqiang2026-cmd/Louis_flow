@@ -31,6 +31,11 @@ export function InspectorPanel() {
   );
   const updateAudioClip = useProjectStore((s) => s.updateAudioClip);
   const deleteAudioClip = useProjectStore((s) => s.deleteAudioClip);
+  const updateSubtitle = useProjectStore((s) => s.updateSubtitle);
+  const applySubtitleStyleToAll = useProjectStore((s) => s.applySubtitleStyleToAll);
+  const deleteSubtitle = useProjectStore((s) => s.deleteSubtitle);
+  const clearSubtitles = useProjectStore((s) => s.clearSubtitles);
+  const showToast = useProjectStore((s) => s.showToast);
 
   const selectedMain =
     selection.kind === 'main'
@@ -50,6 +55,11 @@ export function InspectorPanel() {
     ? project.assets.find((a) => a.id === selectedAudio.assetId)
     : undefined;
 
+  const selectedSubtitle =
+    selection.kind === 'subtitle'
+      ? project.timeline.subtitleTrack.find((item) => item.id === selection.id)
+      : undefined;
+
   return (
     <aside className="w-[290px] shrink-0 bg-[#14171d] border-l border-[#252a35] flex flex-col min-h-0">
       <div className="h-9 shrink-0 px-3 border-b border-[#252a35] flex items-center justify-between bg-[#111318]">
@@ -60,9 +70,11 @@ export function InspectorPanel() {
               ? '配音属性'
               : selection.kind === 'bgm'
                 ? 'BGM 属性'
-                : selection.kind === 'cover'
-                  ? '封面片头属性'
-                  : '工程属性'}
+                : selection.kind === 'subtitle'
+                  ? '字幕属性与样式'
+                  : selection.kind === 'cover'
+                    ? '封面片头属性'
+                    : '工程属性'}
         </span>
       </div>
 
@@ -357,6 +369,27 @@ export function InspectorPanel() {
               />
             </div>
 
+            {selectedAudioTrack === 'bgm' && (
+              <label className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedAudio.duckingEnabled}
+                  onChange={(e) =>
+                    updateAudioClip('bgm', selectedAudio.id, {
+                      duckingEnabled: e.target.checked,
+                    })
+                  }
+                  className="rounded accent-amber-500 mt-0.5"
+                />
+                <span>
+                  <strong className="block">人声自动闪避（导出生效）</strong>
+                  <span className="text-[10px] text-amber-200/75">
+                    检测到配音说话时自动温柔压低背景音乐，停顿时平滑回升
+                  </span>
+                </span>
+              </label>
+            )}
+
             <button
               onClick={() => deleteAudioClip(selectedAudioTrack, selectedAudio.id)}
               className="w-full py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1 transition"
@@ -367,8 +400,171 @@ export function InspectorPanel() {
           </>
         )}
 
+        {/* 选中字幕条目 */}
+        {selectedSubtitle && (
+          <>
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-400">字幕文本（支持换行）</label>
+              <textarea
+                rows={4}
+                value={selectedSubtitle.text}
+                onChange={(e) =>
+                  updateSubtitle(selectedSubtitle.id, { text: e.target.value }, false)
+                }
+                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-sky-400 rounded-md px-2.5 py-2 text-xs text-zinc-100 outline-none leading-relaxed resize-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">开始时间 (s)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.1}
+                  value={(selectedSubtitle.startMs / 1000).toFixed(2)}
+                  onChange={(e) => {
+                    const nextStart = Math.max(0, Math.round((Number(e.target.value) || 0) * 1000));
+                    updateSubtitle(selectedSubtitle.id, {
+                      startMs: Math.min(nextStart, selectedSubtitle.endMs - 200),
+                    });
+                  }}
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">结束时间 (s)</label>
+                <input
+                  type="number"
+                  min={0.2}
+                  step={0.1}
+                  value={(selectedSubtitle.endMs / 1000).toFixed(2)}
+                  onChange={(e) => {
+                    const nextEnd = Math.max(
+                      selectedSubtitle.startMs + 200,
+                      Math.round((Number(e.target.value) || 0) * 1000)
+                    );
+                    updateSubtitle(selectedSubtitle.id, { endMs: nextEnd });
+                  }}
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="h-px bg-[#252a35]" />
+
+            <div className="space-y-2.5">
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-zinc-400">
+                  <span>字号大小</span>
+                  <span className="tabular-nums text-sky-300">{selectedSubtitle.fontSize}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={22}
+                  max={84}
+                  step={2}
+                  value={selectedSubtitle.fontSize}
+                  onChange={(e) =>
+                    updateSubtitle(
+                      selectedSubtitle.id,
+                      { fontSize: Number(e.target.value) },
+                      false
+                    )
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] text-zinc-400">文字颜色</label>
+                <div className="flex items-center gap-1.5">
+                  {['#ffffff', '#fde047', '#7dd3fc', '#86efac'].map((hex) => (
+                    <button
+                      key={hex}
+                      onClick={() => updateSubtitle(selectedSubtitle.id, { color: hex })}
+                      style={{ backgroundColor: hex }}
+                      className={`w-5 h-5 rounded-full border ${
+                        selectedSubtitle.color.toLowerCase() === hex
+                          ? 'border-white scale-110'
+                          : 'border-white/20'
+                      }`}
+                    />
+                  ))}
+                  <input
+                    type="color"
+                    value={selectedSubtitle.color}
+                    onChange={(e) =>
+                      updateSubtitle(selectedSubtitle.id, { color: e.target.value }, false)
+                    }
+                    className="w-6 h-5 bg-transparent border-0 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-zinc-400">
+                  <span>底框不透明度</span>
+                  <span className="tabular-nums text-zinc-200">
+                    {Math.round(selectedSubtitle.backgroundOpacity * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={0.95}
+                  step={0.05}
+                  value={selectedSubtitle.backgroundOpacity}
+                  onChange={(e) =>
+                    updateSubtitle(
+                      selectedSubtitle.id,
+                      { backgroundOpacity: Number(e.target.value) },
+                      false
+                    )
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <button
+                onClick={() => {
+                  applySubtitleStyleToAll({
+                    fontSize: selectedSubtitle.fontSize,
+                    color: selectedSubtitle.color,
+                    backgroundOpacity: selectedSubtitle.backgroundOpacity,
+                  });
+                  showToast('success', '已将当前字号/颜色/底框样式应用到全部字幕');
+                }}
+                className="w-full py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-200 text-[11px] transition"
+              >
+                应用样式到全部字幕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 pt-1">
+              <button
+                onClick={() => deleteSubtitle(selectedSubtitle.id)}
+                className="py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>删除此条</span>
+              </button>
+              <button
+                onClick={() => {
+                  if (window.confirm('确定清空全部字幕轨道条目吗？')) {
+                    clearSubtitles();
+                  }
+                }}
+                className="py-1.5 rounded-md bg-[#1f2430] hover:bg-[#2a3140] text-zinc-300 text-[11px]"
+              >
+                清空全部
+              </button>
+            </div>
+          </>
+        )}
+
         {/* 选中封面或未选中片段 -> 展示封面与工程规格 */}
-        {!selectedMain && !selectedAudio && (
+        {!selectedMain && !selectedAudio && !selectedSubtitle && (
           <>
             <div className="space-y-2.5">
               <div className="text-[11px] font-semibold text-zinc-300">封面片头设置</div>

@@ -3,15 +3,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use futures_util::StreamExt;
+use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
 use crate::error::{AppError, AppResult};
-use crate::models::{DepsConfig, DepsStatus, ProgressEvent};
+use crate::models::{
+    CloudApiConfig, DepsConfig, DepsStatus, ProgressEvent, WhisperModelStatus,
+};
 
 /**
- * 外部依赖管理器
- * 负责检测本机 FFmpeg / FFprobe / PowerPoint / 硬件编码器状态，
- * 支持将用户自定义路径持久化，并支持一键自动下载便携版 FFmpeg 到应用数据目录。
+ * 外部依赖与模型管理器
+ * 负责检测本机 FFmpeg / FFprobe / PowerPoint / whisper.cpp 运行时与模型状态，
+ * 支持将用户自定义路径与可选云端 API 配置持久化，并提供一键下载便携版 FFmpeg、
+ * whisper.cpp Windows 运行时及中英混合量化模型（small-q5_1 / large-v3-turbo-q5_0）。
  *
  * @author luyongqiang
  * @date 2026-12-19
@@ -20,6 +24,42 @@ use crate::models::{DepsConfig, DepsStatus, ProgressEvent};
 /// 默认 Windows FFmpeg 便携包下载地址（gyan.dev release essentials）
 const FFMPEG_DOWNLOAD_URL: &str =
     "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+
+/// whisper.cpp 官方 GitHub Releases 最新版 API
+const WHISPER_LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest";
+
+/// 内置中英混合推荐 Whisper 模型预设元数据
+pub struct ModelPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub file_name: &'static str,
+    pub size_label: &'static str,
+    pub description: &'static str,
+    pub recommended: bool,
+    pub url: &'static str,
+}
+
+pub const WHISPER_MODEL_PRESETS: &[ModelPreset] = &[
+    ModelPreset {
+        id: "large-v3-turbo-q5_0",
+        name: "Large V3 Turbo (Q5_0)",
+        file_name: "ggml-large-v3-turbo-q5_0.bin",
+        size_label: "~574 MB",
+        description: "中英混说高精主力：专业术语/代码词汇准确率最佳，CPU 速度远快于完整 V3",
+        recommended: true,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+    },
+    ModelPreset {
+        id: "small-q5_1",
+        name: "Small (Q5_1)",
+        file_name: "ggml-small-q5_1.bin",
+        size_label: "~190 MB",
+        description: "极速轻量初剪：下载快、纯 CPU 出字幕最快，适合快速对齐长音频翻页点",
+        recommended: false,
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+    },
+];
 
 /// 获取 LouisFlow 应用数据根目录（例如 %LOCALAPPDATA%\LouisFlow）
 pub fn app_data_dir() -> AppResult<PathBuf> {
@@ -36,6 +76,24 @@ pub fn app_data_dir() -> AppResult<PathBuf> {
 /// 获取托管二进制工具目录
 pub fn managed_bin_dir() -> AppResult<PathBuf> {
     let dir = app_data_dir()?.join("bin");
+    if !dir.exists() {
+        fs::create_dir_all(&dir)?;
+    }
+    Ok(dir)
+}
+
+/// 获取托管 whisper.cpp 运行时目录
+pub fn managed_whisper_dir() -> AppResult<PathBuf> {
+    let dir = managed_bin_dir()?.join("whisper");
+    if !dir.exists() {
+        fs::create_dir_all(&dir)?;
+    }
+    Ok(dir)
+}
+
+/// 获取托管 Whisper 模型目录
+pub fn managed_models_dir() -> AppResult<PathBuf> {
+    let dir = app_data_dir()?.join("models");
     if !dir.exists() {
         fs::create_dir_all(&dir)?;
     }
@@ -125,7 +183,7 @@ pub fn resolve_ffmpeg() -> AppResult<PathBuf> {
     };
     resolve_binary(&cfg.ffmpeg_path, name).ok_or_else(|| {
         AppError::Dependency(
-            "未检测到 FFmpeg。请在右上角“依赖设置”中点击一键下载，或手动指定 ffmpeg.exe 路径。"
+            "未检测到 FFmpeg。请在右上角“引擎设置”中点击一键下载，或手动指定 ffmpeg.exe 路径。"
                 .to_string(),
         )
     })
@@ -143,7 +201,6 @@ pub fn resolve_ffprobe() -> Option<PathBuf> {
     if let Some(p) = resolve_binary(&cfg.ffprobe_path, name) {
         return Some(p);
     }
-    // 兜底：从 ffmpeg 同目录推导 ffprobe
     if let Ok(ffmpeg) = resolve_ffmpeg() {
         if let Some(parent) = ffmpeg.parent() {
             let sibling = parent.join(name);
@@ -153,6 +210,99 @@ pub fn resolve_ffprobe() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// 解析当前可用的 whisper-cli 可执行文件路径（兼容老版本 main.exe）
+pub fn resolve_whisper_cli() -> Option<PathBuf> {
+    let cfg = load_deps_config();
+    if let Some(custom) = &cfg.whisper_cli_path {
+        let p = PathBuf::from(custom.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(dir) = managed_whisper_dir() {
+        for candidate in ["whisper-cli.exe", "whisper-cli", "main.exe", "main"] {
+            let p = dir.join(candidate);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    for candidate in ["whisper-cli.exe", "whisper-cli"] {
+        if let Some(p) = resolve_binary(&None, candidate) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// 按模型 ID 或当前默认激活配置解析实际 `.bin` 模型路径
+pub fn resolve_whisper_model_path(model_id: Option<&str>) -> Option<PathBuf> {
+    let cfg = load_deps_config();
+    let target_id = model_id
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or(cfg.active_whisper_model.clone())
+        .unwrap_or_else(|| "large-v3-turbo-q5_0".to_string());
+
+    if target_id == "custom" {
+        if let Some(p) = &cfg.whisper_model_path {
+            let pb = PathBuf::from(p.trim());
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+    }
+
+    if let Ok(dir) = managed_models_dir() {
+        if let Some(preset) = WHISPER_MODEL_PRESETS.iter().find(|m| m.id == target_id) {
+            let pb = dir.join(preset.file_name);
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+        // 自动兜底：如果指定模型未下载，查找任意一个已下载的预设模型
+        for preset in WHISPER_MODEL_PRESETS {
+            let pb = dir.join(preset.file_name);
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+    }
+
+    if let Some(p) = &cfg.whisper_model_path {
+        let pb = PathBuf::from(p.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+
+    None
+}
+
+/// 构建内置模型下载状态列表
+fn build_whisper_model_statuses() -> Vec<WhisperModelStatus> {
+    let models_dir = managed_models_dir().ok();
+    WHISPER_MODEL_PRESETS
+        .iter()
+        .map(|preset| {
+            let path = models_dir
+                .as_ref()
+                .map(|d| d.join(preset.file_name))
+                .filter(|p| p.is_file());
+            WhisperModelStatus {
+                id: preset.id.to_string(),
+                name: preset.name.to_string(),
+                file_name: preset.file_name.to_string(),
+                size_label: preset.size_label.to_string(),
+                description: preset.description.to_string(),
+                recommended: preset.recommended,
+                downloaded: path.is_some(),
+                path: path.map(|p| p.to_string_lossy().to_string()),
+            }
+        })
+        .collect()
 }
 
 /// 读取 FFmpeg 首行版本信息
@@ -219,7 +369,7 @@ pub fn check_powerpoint_com() -> Option<String> {
     None
 }
 
-/// 综合检测全部依赖状态
+/// 综合检测全部依赖状态（FFmpeg / PowerPoint / Whisper / 云端 API）
 pub fn check_deps_status() -> AppResult<DepsStatus> {
     let cfg = load_deps_config();
     let ffmpeg_name = if cfg!(target_os = "windows") {
@@ -247,6 +397,7 @@ pub fn check_deps_status() -> AppResult<DepsStatus> {
         .map(detect_h264_encoders)
         .unwrap_or_else(|| vec!["libx264".to_string()]);
     let powerpoint_version = check_powerpoint_com();
+    let whisper_cli = resolve_whisper_cli();
 
     Ok(DepsStatus {
         ffmpeg_available: ffmpeg.is_some(),
@@ -256,6 +407,14 @@ pub fn check_deps_status() -> AppResult<DepsStatus> {
         ffprobe_path: ffprobe.map(|p| p.to_string_lossy().to_string()),
         powerpoint_available: powerpoint_version.is_some(),
         powerpoint_version,
+        whisper_cli_available: whisper_cli.is_some(),
+        whisper_cli_path: whisper_cli.map(|p| p.to_string_lossy().to_string()),
+        active_whisper_model: cfg
+            .active_whisper_model
+            .unwrap_or_else(|| "large-v3-turbo-q5_0".to_string()),
+        custom_whisper_model_path: cfg.whisper_model_path,
+        whisper_models: build_whisper_model_statuses(),
+        cloud_api: cfg.cloud_api,
         available_encoders,
         managed_dir: managed_bin_dir()?.to_string_lossy().to_string(),
     })
@@ -274,10 +433,7 @@ pub fn set_custom_ffmpeg_path(ffmpeg_path: String) -> AppResult<DepsStatus> {
 
     let path = PathBuf::from(trimmed);
     if !path.is_file() {
-        return Err(AppError::InvalidInput(format!(
-            "指定的文件不存在：{}",
-            trimmed
-        )));
+        return Err(AppError::InvalidInput(format!("指定的文件不存在：{trimmed}")));
     }
     if query_ffmpeg_version(&path).is_none() {
         return Err(AppError::InvalidInput(
@@ -287,7 +443,6 @@ pub fn set_custom_ffmpeg_path(ffmpeg_path: String) -> AppResult<DepsStatus> {
 
     let mut cfg = load_deps_config();
     cfg.ffmpeg_path = Some(path.to_string_lossy().to_string());
-    // 若同目录存在 ffprobe.exe，自动关联
     let probe_name = if cfg!(target_os = "windows") {
         "ffprobe.exe"
     } else {
@@ -303,7 +458,115 @@ pub fn set_custom_ffmpeg_path(ffmpeg_path: String) -> AppResult<DepsStatus> {
     check_deps_status()
 }
 
-/// 一键下载便携版 FFmpeg 并解压到托管目录，实时推送进度事件
+/// 手动设置 whisper-cli.exe 路径
+pub fn set_custom_whisper_cli_path(path: String) -> AppResult<DepsStatus> {
+    let trimmed = path.trim();
+    let mut cfg = load_deps_config();
+    if trimmed.is_empty() {
+        cfg.whisper_cli_path = None;
+    } else {
+        let pb = PathBuf::from(trimmed);
+        if !pb.is_file() {
+            return Err(AppError::InvalidInput(format!("指定的文件不存在：{trimmed}")));
+        }
+        cfg.whisper_cli_path = Some(pb.to_string_lossy().to_string());
+    }
+    save_deps_config(&cfg)?;
+    check_deps_status()
+}
+
+/// 设置当前激活的 Whisper 模型或自定义 `.bin` 模型路径
+pub fn set_active_whisper_model(model_id: String, custom_path: Option<String>) -> AppResult<DepsStatus> {
+    let mut cfg = load_deps_config();
+    cfg.active_whisper_model = Some(model_id.trim().to_string());
+    if let Some(cp) = custom_path {
+        let trimmed = cp.trim();
+        if trimmed.is_empty() {
+            cfg.whisper_model_path = None;
+        } else {
+            let pb = PathBuf::from(trimmed);
+            if !pb.is_file() {
+                return Err(AppError::InvalidInput(format!("模型文件不存在：{trimmed}")));
+            }
+            cfg.whisper_model_path = Some(pb.to_string_lossy().to_string());
+        }
+    }
+    save_deps_config(&cfg)?;
+    check_deps_status()
+}
+
+/// 保存可选云端 API 配置
+pub fn save_cloud_api_config(cloud_api: CloudApiConfig) -> AppResult<DepsStatus> {
+    let mut cfg = load_deps_config();
+    cfg.cloud_api = cloud_api;
+    save_deps_config(&cfg)?;
+    check_deps_status()
+}
+
+/// 通用带进度流式下载辅助函数
+async fn stream_download_to_file(
+    app: &AppHandle,
+    task: &str,
+    url: &str,
+    dest: &Path,
+    label: &str,
+    start_pct: f32,
+    span_pct: f32,
+) -> AppResult<()> {
+    let client = reqwest::Client::builder()
+        .user_agent("LouisFlow/0.2.0")
+        .build()?;
+    let resp = client.get(url).send().await?.error_for_status()?;
+    let total_size = resp.content_length().unwrap_or(0);
+
+    // 先写入临时 .part 文件，避免下载中断留下损坏文件
+    let part_path = dest.with_extension("part");
+    let mut file = tokio::fs::File::create(&part_path).await?;
+    let mut stream = resp.bytes_stream();
+    let mut downloaded: u64 = 0;
+    let mut last_emit = std::time::Instant::now();
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await?;
+        downloaded += bytes.len() as u64;
+        if last_emit.elapsed().as_millis() >= 150 || downloaded == total_size {
+            last_emit = std::time::Instant::now();
+            let pct = if total_size > 0 {
+                start_pct + (downloaded as f32 / total_size as f32) * span_pct
+            } else {
+                start_pct + span_pct * 0.5
+            };
+            let msg = if total_size > 0 {
+                format!(
+                    "正在下载 {label} ({:.1} MB / {:.1} MB)...",
+                    downloaded as f64 / 1_048_576.0,
+                    total_size as f64 / 1_048_576.0
+                )
+            } else {
+                format!("正在下载 {label} ({:.1} MB)...", downloaded as f64 / 1_048_576.0)
+            };
+            let _ = app.emit(
+                "deps-progress",
+                ProgressEvent {
+                    task: task.to_string(),
+                    percent: pct,
+                    message: msg,
+                    done: false,
+                },
+            );
+        }
+    }
+    drop(file);
+
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    fs::rename(&part_path, dest)?;
+    Ok(())
+}
+
+/// 一键下载便携版 FFmpeg 并解压到托管目录
 pub async fn download_ffmpeg(app: AppHandle) -> AppResult<DepsStatus> {
     let emit = |percent: f32, message: &str, done: bool| {
         let _ = app.emit(
@@ -318,63 +581,30 @@ pub async fn download_ffmpeg(app: AppHandle) -> AppResult<DepsStatus> {
     };
 
     emit(2.0, "正在连接 FFmpeg 官方镜像源...", false);
-
-    let client = reqwest::Client::builder()
-        .user_agent("LouisFlow/0.1.0")
-        .build()?;
-    let resp = client.get(FFMPEG_DOWNLOAD_URL).send().await?.error_for_status()?;
-    let total_size = resp.content_length().unwrap_or(0);
-
     let temp_zip = app_data_dir()?.join("ffmpeg-download-temp.zip");
-    let mut file = tokio::fs::File::create(&temp_zip).await?;
-    let mut stream = resp.bytes_stream();
-    let mut downloaded: u64 = 0;
-
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk?;
-        tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await?;
-        downloaded += bytes.len() as u64;
-        if total_size > 0 {
-            let pct = 5.0 + (downloaded as f32 / total_size as f32) * 75.0;
-            emit(
-                pct,
-                &format!(
-                    "正在下载 FFmpeg ({:.1} MB / {:.1} MB)...",
-                    downloaded as f64 / 1_048_576.0,
-                    total_size as f64 / 1_048_576.0
-                ),
-                false,
-            );
-        } else {
-            emit(
-                40.0,
-                &format!(
-                    "正在下载 FFmpeg ({:.1} MB)...",
-                    downloaded as f64 / 1_048_576.0
-                ),
-                false,
-            );
-        }
-    }
-    drop(file);
+    stream_download_to_file(
+        &app,
+        "ffmpeg-download",
+        FFMPEG_DOWNLOAD_URL,
+        &temp_zip,
+        "FFmpeg",
+        5.0,
+        75.0,
+    )
+    .await?;
 
     emit(82.0, "下载完成，正在解压 ffmpeg.exe 与 ffprobe.exe...", false);
-
     let bin_dir = managed_bin_dir()?;
     let temp_zip_clone = temp_zip.clone();
     let bin_dir_clone = bin_dir.clone();
 
-    // 在阻塞线程池中执行 ZIP 解压，避免阻塞 Tokio 异步运行时
     tokio::task::spawn_blocking(move || -> AppResult<()> {
         let f = fs::File::open(&temp_zip_clone)?;
-        let mut archive =
-            zip::ZipArchive::new(f).map_err(|e| AppError::Zip(e.to_string()))?;
+        let mut archive = zip::ZipArchive::new(f).map_err(|e| AppError::Zip(e.to_string()))?;
         let mut extracted_count = 0usize;
 
         for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
-                .map_err(|e| AppError::Zip(e.to_string()))?;
+            let mut entry = archive.by_index(i).map_err(|e| AppError::Zip(e.to_string()))?;
             let name = entry.name().to_string();
             let file_name = Path::new(&name)
                 .file_name()
@@ -401,7 +631,6 @@ pub async fn download_ffmpeg(app: AppHandle) -> AppResult<DepsStatus> {
     .await
     .map_err(|e| AppError::Dependency(format!("解压任务异常中断：{e}")))??;
 
-    // 清理临时压缩包
     let _ = fs::remove_file(&temp_zip);
 
     let mut cfg = load_deps_config();
@@ -413,5 +642,156 @@ pub async fn download_ffmpeg(app: AppHandle) -> AppResult<DepsStatus> {
     save_deps_config(&cfg)?;
 
     emit(100.0, "FFmpeg 安装完成，已自动启用。", true);
+    check_deps_status()
+}
+
+/// 一键下载 whisper.cpp Windows x64 运行时（动态查询官方 latest release）
+pub async fn download_whisper_cli(app: AppHandle) -> AppResult<DepsStatus> {
+    let emit = |percent: f32, message: &str, done: bool| {
+        let _ = app.emit(
+            "deps-progress",
+            ProgressEvent {
+                task: "whisper-cli-download".to_string(),
+                percent,
+                message: message.to_string(),
+                done,
+            },
+        );
+    };
+
+    emit(3.0, "正在查询 whisper.cpp 最新官方发布包...", false);
+    let client = reqwest::Client::builder()
+        .user_agent("LouisFlow/0.2.0")
+        .build()?;
+    let release_json: Value = client
+        .get(WHISPER_LATEST_RELEASE_API)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+
+    let asset_url = release_json["assets"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter().find_map(|item| {
+                let name = item["name"].as_str()?;
+                if name.eq_ignore_ascii_case("whisper-bin-x64.zip") {
+                    item["browser_download_url"].as_str().map(str::to_string)
+                } else {
+                    None
+                }
+            })
+        })
+        .ok_or_else(|| {
+            AppError::Dependency(
+                "未能从 GitHub 最新版本中找到 whisper-bin-x64.zip，请手动下载后指定路径。".to_string(),
+            )
+        })?;
+
+    let temp_zip = app_data_dir()?.join("whisper-bin-temp.zip");
+    stream_download_to_file(
+        &app,
+        "whisper-cli-download",
+        &asset_url,
+        &temp_zip,
+        "whisper.cpp 引擎",
+        8.0,
+        74.0,
+    )
+    .await?;
+
+    emit(84.0, "正在解压 whisper-cli.exe 与动态库...", false);
+    let out_dir = managed_whisper_dir()?;
+    let zip_clone = temp_zip.clone();
+    let out_clone = out_dir.clone();
+
+    tokio::task::spawn_blocking(move || -> AppResult<()> {
+        let f = fs::File::open(&zip_clone)?;
+        let mut archive = zip::ZipArchive::new(f).map_err(|e| AppError::Zip(e.to_string()))?;
+        let mut found_cli = false;
+
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).map_err(|e| AppError::Zip(e.to_string()))?;
+            if entry.is_dir() {
+                continue;
+            }
+            let entry_name = entry.name().to_string();
+            let file_name = Path::new(&entry_name)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            let lower = file_name.to_ascii_lowercase();
+            // 平铺提取所有 .exe 与 .dll 文件到托管 whisper 目录
+            if lower.ends_with(".exe") || lower.ends_with(".dll") {
+                if lower == "whisper-cli.exe" || lower == "main.exe" {
+                    found_cli = true;
+                }
+                let target = out_clone.join(file_name);
+                let mut out_file = fs::File::create(&target)?;
+                std::io::copy(&mut entry, &mut out_file)?;
+            }
+        }
+
+        if !found_cli {
+            return Err(AppError::Zip(
+                "解压后未发现 whisper-cli.exe，请尝试手动指定路径".to_string(),
+            ));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| AppError::Dependency(format!("解压 whisper.cpp 失败：{e}")))??;
+
+    let _ = fs::remove_file(&temp_zip);
+
+    let mut cfg = load_deps_config();
+    let cli_path = out_dir.join("whisper-cli.exe");
+    if cli_path.is_file() {
+        cfg.whisper_cli_path = Some(cli_path.to_string_lossy().to_string());
+    }
+    save_deps_config(&cfg)?;
+
+    emit(100.0, "whisper.cpp 引擎安装完成！", true);
+    check_deps_status()
+}
+
+/// 一键下载指定的内置 Whisper 模型（small-q5_1 / large-v3-turbo-q5_0）
+pub async fn download_whisper_model(app: AppHandle, model_id: String) -> AppResult<DepsStatus> {
+    let preset = WHISPER_MODEL_PRESETS
+        .iter()
+        .find(|m| m.id == model_id)
+        .ok_or_else(|| AppError::InvalidInput(format!("未知的 Whisper 模型预设：{model_id}")))?;
+
+    let emit = |percent: f32, message: &str, done: bool| {
+        let _ = app.emit(
+            "deps-progress",
+            ProgressEvent {
+                task: format!("whisper-model-{}", preset.id),
+                percent,
+                message: message.to_string(),
+                done,
+            },
+        );
+    };
+
+    emit(1.0, &format!("正在连接模型仓库下载 {}...", preset.name), false);
+    let dest = managed_models_dir()?.join(preset.file_name);
+    stream_download_to_file(
+        &app,
+        &format!("whisper-model-{}", preset.id),
+        preset.url,
+        &dest,
+        preset.name,
+        2.0,
+        96.0,
+    )
+    .await?;
+
+    let mut cfg = load_deps_config();
+    cfg.active_whisper_model = Some(preset.id.to_string());
+    save_deps_config(&cfg)?;
+
+    emit(100.0, &format!("{} 下载完成并已设为当前默认模型！", preset.name), true);
     check_deps_status()
 }

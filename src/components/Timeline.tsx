@@ -4,7 +4,9 @@ import {
   Film,
   Mic,
   Music,
+  Plus,
   Scissors,
+  Sparkles,
   Trash2,
   Wand2,
   ZoomIn,
@@ -34,7 +36,11 @@ import { WaveformView } from './WaveformView';
 
 const TRACK_HEADER_W = 104;
 
-export function Timeline() {
+interface TimelineProps {
+  onOpenAiAlign: () => void;
+}
+
+export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const project = useProjectStore((s) => s.project);
   const playheadMs = useProjectStore((s) => s.playheadMs);
   const pxPerSecond = useProjectStore((s) => s.pxPerSecond);
@@ -48,6 +54,9 @@ export function Timeline() {
   const deleteMainClip = useProjectStore((s) => s.deleteMainClip);
   const updateAudioClip = useProjectStore((s) => s.updateAudioClip);
   const deleteAudioClip = useProjectStore((s) => s.deleteAudioClip);
+  const addSubtitleAtPlayhead = useProjectStore((s) => s.addSubtitleAtPlayhead);
+  const updateSubtitle = useProjectStore((s) => s.updateSubtitle);
+  const deleteSubtitle = useProjectStore((s) => s.deleteSubtitle);
   const splitSelectedAudioAtPlayhead = useProjectStore(
     (s) => s.splitSelectedAudioAtPlayhead
   );
@@ -150,12 +159,37 @@ export function Timeline() {
     window.addEventListener('pointerup', handleUp);
   };
 
-  // 音频删除当前选中片段
+  // 字幕块水平拖拽平移时间
+  const startDragSubtitle = (
+    e: React.PointerEvent,
+    subId: string,
+    initialStartMs: number,
+    durationMs: number
+  ) => {
+    e.stopPropagation();
+    setSelection({ kind: 'subtitle', id: subId });
+    const startX = e.clientX;
+    const handleMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const nextStart = Math.max(0, Math.round(initialStartMs + pxToMs(dx)));
+      updateSubtitle(subId, { startMs: nextStart, endMs: nextStart + durationMs }, false);
+    };
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
+
+  // 删除当前选中片段
   const handleDeleteSelected = () => {
     if (selection.kind === 'main') {
       deleteMainClip(selection.id);
     } else if (selection.kind === 'voice' || selection.kind === 'bgm') {
       deleteAudioClip(selection.kind, selection.id);
+    } else if (selection.kind === 'subtitle') {
+      deleteSubtitle(selection.id);
     }
   };
 
@@ -190,10 +224,26 @@ export function Timeline() {
           <button
             onClick={autoMatchAllVoiceToSlides}
             className="px-2 py-1 rounded text-[11px] text-teal-300 hover:bg-teal-500/15 flex items-center gap-1 transition"
-            title="一键按顺序将配音与 PPT 每页贴合时长"
+            title="一键按顺序将多段配音与 PPT 每页 1 对 1 贴合时长"
           >
             <Wand2 className="w-3.5 h-3.5" />
-            <span>自动对齐语音与 PPT</span>
+            <span>1对1配音对齐</span>
+          </button>
+          <button
+            onClick={onOpenAiAlign}
+            className="px-2 py-1 rounded text-[11px] text-violet-200 bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 flex items-center gap-1 transition"
+            title="使用 whisper.cpp 识别字幕并自动估算长音频 PPT 翻页点"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>智能字幕与翻页对齐</span>
+          </button>
+          <button
+            onClick={addSubtitleAtPlayhead}
+            className="px-2 py-1 rounded text-[11px] text-zinc-300 hover:bg-white/10 flex items-center gap-1 transition"
+            title="在当前播放指针位置手动插入一条字幕"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>加字幕</span>
           </button>
         </div>
 
@@ -234,9 +284,9 @@ export function Timeline() {
         >
           {/* 标尺占位 */}
           <div className="h-6 border-b border-[#252a35]" />
-          <div className="h-[34px] border-b border-[#1f2430] px-2.5 flex items-center gap-1.5 text-[10px] text-zinc-500">
-            <Captions className="w-3 h-3" />
-            <span>字幕轨 (M2)</span>
+          <div className="h-[34px] border-b border-[#1f2430] px-2.5 flex items-center gap-1.5 text-[11px] text-sky-200">
+            <Captions className="w-3.5 h-3.5 text-sky-400" />
+            <span>字幕轨</span>
           </div>
           <div className="h-[68px] border-b border-[#1f2430] px-2.5 flex items-center gap-1.5 text-[11px] text-zinc-200 font-medium">
             <Film className="w-3.5 h-3.5 text-violet-400" />
@@ -272,11 +322,53 @@ export function Timeline() {
               ))}
             </div>
 
-            {/* 字幕轨预留位 */}
-            <div className="h-[34px] border-b border-[#1d212b] relative bg-[#101319] flex items-center px-3">
-              <span className="text-[10px] text-zinc-600">
-                将在 Milestone 2 接入 whisper.cpp 离线识别 / 云端 API 自动生成字幕与翻页点
-              </span>
+            {/* 字幕轨道（可交互拖拽/选中编辑） */}
+            <div
+              onClick={() => setSelection({ kind: 'none' })}
+              className="h-[34px] border-b border-[#1d212b] relative bg-[#101319]"
+            >
+              {project.timeline.subtitleTrack.length === 0 ? (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenAiAlign();
+                  }}
+                  className="h-full px-3 text-[10px] text-zinc-500 hover:text-sky-300 flex items-center gap-1 transition"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>点击此处用 whisper.cpp 一键生成中英字幕与翻页点，或点上方「+ 加字幕」手动添加</span>
+                </button>
+              ) : (
+                project.timeline.subtitleTrack.map((sub) => {
+                  const dur = Math.max(250, sub.endMs - sub.startMs);
+                  const left = msToPx(sub.startMs);
+                  const width = Math.max(24, msToPx(dur));
+                  const isSelected =
+                    selection.kind === 'subtitle' && selection.id === sub.id;
+                  return (
+                    <div
+                      key={sub.id}
+                      onPointerDown={(e) =>
+                        startDragSubtitle(e, sub.id, sub.startMs, dur)
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelection({ kind: 'subtitle', id: sub.id });
+                        setPlayheadMs(sub.startMs);
+                      }}
+                      style={{ left, width }}
+                      title={sub.text}
+                      className={`absolute top-1 bottom-1 rounded px-1.5 flex items-center text-[10px] truncate cursor-grab active:cursor-grabbing border transition ${
+                        isSelected
+                          ? 'bg-sky-500/35 border-sky-300 text-white ring-1 ring-sky-300/70'
+                          : 'bg-sky-900/45 border-sky-500/45 text-sky-100 hover:border-sky-300/70'
+                      }`}
+                    >
+                      <span className="truncate">{sub.text}</span>
+                    </div>
+                  );
+                })
+              )}
             </div>
 
             {/* 主画面轨道（封面片头 + PPT 页面） */}

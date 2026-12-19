@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
+import { AiAlignModal } from './components/AiAlignModal';
 import { ExportModal } from './components/ExportModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MediaBin } from './components/MediaBin';
@@ -29,7 +30,9 @@ export default function App() {
   usePlaybackEngine();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'ffmpeg' | 'whisper' | 'cloud'>('ffmpeg');
   const [exportOpen, setExportOpen] = useState(false);
+  const [aiAlignOpen, setAiAlignOpen] = useState(false);
 
   const toast = useProjectStore((s) => s.toast);
   const clearToast = useProjectStore((s) => s.clearToast);
@@ -115,6 +118,8 @@ export default function App() {
           s.deleteMainClip(s.selection.id);
         } else if (s.selection.kind === 'voice' || s.selection.kind === 'bgm') {
           s.deleteAudioClip(s.selection.kind, s.selection.id);
+        } else if (s.selection.kind === 'subtitle') {
+          s.deleteSubtitle(s.selection.id);
         }
       } else if (e.key === 'Home') {
         s.setPlayheadMs(0);
@@ -130,7 +135,10 @@ export default function App() {
       <TopToolbar
         onOpenProject={handleOpenProject}
         onSaveProject={handleSaveProject}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          setSettingsTab('ffmpeg');
+          setSettingsOpen(true);
+        }}
         onOpenExport={() => setExportOpen(true)}
       />
 
@@ -140,13 +148,28 @@ export default function App() {
         <InspectorPanel />
       </main>
 
-      <Timeline />
+      <Timeline onOpenAiAlign={() => setAiAlignOpen(true)} />
 
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+      />
+      <AiAlignModal
+        open={aiAlignOpen}
+        onClose={() => setAiAlignOpen(false)}
+        onOpenWhisperSettings={() => {
+          setSettingsTab('whisper');
+          setSettingsOpen(true);
+        }}
+      />
       <ExportModal
         open={exportOpen}
         onClose={() => setExportOpen(false)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          setSettingsTab('ffmpeg');
+          setSettingsOpen(true);
+        }}
       />
 
       {/* 全局悬浮消息提示 */}

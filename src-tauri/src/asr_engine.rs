@@ -1,0 +1,740 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
+
+use crate::deps_manager::{
+    hidden_command, load_deps_config, resolve_ffmpeg, resolve_whisper_cli,
+    resolve_whisper_model_path,
+};
+use crate::error::{AppError, AppResult};
+use crate::models::{
+    CloudApiConfig, ProgressEvent, SlideAlignmentResult, SubtitleItem, TranscribeRequest,
+    TranscribeResult,
+};
+
+/**
+ * 语音识别（whisper.cpp）与 PPT 长音频翻页自动对齐引擎
+ * 1. 使用 FFmpeg 将任意音频转为 16kHz 单声道 WAV，调用 whisper-cli 生成带时间戳的中英字幕。
+ * 2. 提供纯本地零大模型负担的“中英 2-gram + TF-IDF + 单调动态规划（DP）”翻页点估算算法。
+ * 3. 可选支持云端 API（Gemini / OpenAI 兼容接口）做语义对齐增强，未配置或失败时平滑回退本地算法。
+ *
+ * @author luyongqiang
+ * @date 2026-12-19
+ */
+
+/// 使用 FFmpeg 将音频片段转码为 Whisper 所需的 16kHz 单声道 PCM WAV
+fn convert_audio_to_wav16k(
+    audio_path: &Path,
+    out_wav: &Path,
+    trim_in_ms: u64,
+    trim_out_ms: u64,
+) -> AppResult<()> {
+    let ffmpeg = resolve_ffmpeg()?;
+    let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into()];
+
+    if trim_in_ms > 0 {
+        args.push("-ss".into());
+        args.push(format!("{:.3}", trim_in_ms as f64 / 1000.0));
+    }
+    args.push("-i".into());
+    args.push(audio_path.to_string_lossy().to_string());
+    if trim_out_ms > trim_in_ms {
+        let dur_s = (trim_out_ms - trim_in_ms) as f64 / 1000.0;
+        args.push("-t".into());
+        args.push(format!("{dur_s:.3}"));
+    }
+
+    args.extend([
+        "-ar".into(),
+        "16000".into(),
+        "-ac".into(),
+        "1".into(),
+        "-c:a".into(),
+        "pcm_s16le".into(),
+        out_wav.to_string_lossy().to_string(),
+    ]);
+
+    let output = hidden_command(ffmpeg).args(&args).output()?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(AppError::Audio(format!("转码 16kHz WAV 失败：{err}")));
+    }
+    Ok(())
+}
+
+/// 从 PPT 全部页面文字提取简洁的 initial_prompt，帮助 Whisper 准确拼写中英专业术语
+fn build_whisper_prompt(slide_texts: &[String]) -> Option<String> {
+    let mut combined = String::new();
+    for text in slide_texts {
+        let clean: String = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if clean.is_empty() {
+            continue;
+        }
+        if combined.chars().count() >= 180 {
+            break;
+        }
+        if !combined.is_empty() {
+            combined.push_str("，");
+        }
+        let snippet: String = clean.chars().take(48).collect();
+        combined.push_str(&snippet);
+    }
+    if combined.is_empty() {
+        None
+    } else {
+        Some(combined)
+    }
+}
+
+/// 解析 whisper.cpp `-oj` 输出的 JSON 时间戳（兼容 offset 与 timestamps 字段）
+fn parse_whisper_json(
+    json_path: &Path,
+    start_offset_ms: u64,
+    font_size: u32,
+    color: &str,
+    bg_opacity: f32,
+) -> AppResult<Vec<SubtitleItem>> {
+    let raw = fs::read_to_string(json_path)?;
+    let parsed: Value = serde_json::from_str(&raw)?;
+    let segments = parsed["transcription"]
+        .as_array()
+        .ok_or_else(|| AppError::Audio("whisper.cpp 输出 JSON 缺少 transcription 数组".to_string()))?;
+
+    let mut items = Vec::new();
+    for seg in segments {
+        let text = seg["text"]
+            .as_str()
+            .unwrap_or("")
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            continue;
+        }
+
+        let from_ms = seg["offsets"]["from"]
+            .as_u64()
+            .unwrap_or(0);
+        let to_ms = seg["offsets"]["to"]
+            .as_u64()
+            .unwrap_or(from_ms + 1000)
+            .max(from_ms + 250);
+
+        items.push(SubtitleItem {
+            id: format!("sub_{}", &Uuid::new_v4().to_string()[..8]),
+            start_ms: start_offset_ms + from_ms,
+            end_ms: start_offset_ms + to_ms,
+            text,
+            font_size,
+            color: color.to_string(),
+            background_opacity: bg_opacity.clamp(0.0, 1.0),
+        });
+    }
+
+    Ok(items)
+}
+
+/// 执行中英混合词元化：提取英文词（小写）+ 中文字符 2-gram 与单字
+fn tokenize_bilingual(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut ascii_word = String::new();
+    let mut cjk_buf: Vec<char> = Vec::new();
+
+    let flush_ascii = |w: &mut String, out: &mut Vec<String>| {
+        if w.len() >= 2 {
+            out.push(w.to_ascii_lowercase());
+        }
+        w.clear();
+    };
+
+    let flush_cjk = |buf: &mut Vec<char>, out: &mut Vec<String>| {
+        if buf.len() == 1 {
+            out.push(buf[0].to_string());
+        } else {
+            for win in buf.windows(2) {
+                let mut s = String::with_capacity(8);
+                s.push(win[0]);
+                s.push(win[1]);
+                out.push(s);
+            }
+            for &ch in buf.iter() {
+                out.push(ch.to_string());
+            }
+        }
+        buf.clear();
+    };
+
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            flush_cjk(&mut cjk_buf, &mut tokens);
+            ascii_word.push(ch);
+        } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+            flush_ascii(&mut ascii_word, &mut tokens);
+            cjk_buf.push(ch);
+        } else {
+            flush_ascii(&mut ascii_word, &mut tokens);
+            flush_cjk(&mut cjk_buf, &mut tokens);
+        }
+    }
+    flush_ascii(&mut ascii_word, &mut tokens);
+    flush_cjk(&mut cjk_buf, &mut tokens);
+
+    // 过滤极高频中英文停用词，减少噪声
+    let stop: HashSet<&str> = [
+        "the", "and", "for", "that", "this", "with", "from", "are", "was", "have", "you", "not",
+        "的", "了", "是", "在", "和", "我", "有", "我们", "可以", "这个", "一个", "就是", "什么",
+    ]
+    .into_iter()
+    .collect();
+
+    tokens
+        .into_iter()
+        .filter(|t| !stop.contains(t.as_str()))
+        .collect()
+}
+
+/// 纯本地中英双语单调动态规划（DP）翻页点对齐算法
+/// 输入：按时间排序的字幕条目 + 按顺序排列的 PPT 每页文字
+/// 输出：每页 PPT 在音频内的起始时间与停留时长建议
+pub fn align_slides_local_dp(
+    subtitles: &[SubtitleItem],
+    slide_texts: &[String],
+    start_offset_ms: u64,
+    total_audio_ms: u64,
+) -> Vec<SlideAlignmentResult> {
+    let n_slides = slide_texts.len();
+    let n_segs = subtitles.len();
+    if n_slides == 0 || total_audio_ms == 0 {
+        return Vec::new();
+    }
+
+    // 如果只有 1 页，或字幕条数少于页数，则按总时长均匀分配
+    if n_slides == 1 || n_segs < n_slides {
+        let per = (total_audio_ms / n_slides as u64).max(500);
+        let mut cursor = 0u64;
+        return (0..n_slides)
+            .map(|i| {
+                let dur = if i + 1 == n_slides {
+                    total_audio_ms.saturating_sub(cursor).max(500)
+                } else {
+                    per
+                };
+                let item = SlideAlignmentResult {
+                    slide_index: i,
+                    start_ms: cursor,
+                    duration_ms: dur,
+                    confidence: if n_slides == 1 { 1.0 } else { 0.35 },
+                };
+                cursor += dur;
+                item
+            })
+            .collect();
+    }
+
+    // 1. 为每页 PPT 构建加权词频向量（TF-IDF）
+    let slide_tokens: Vec<Vec<String>> = slide_texts.iter().map(|t| tokenize_bilingual(t)).collect();
+    let mut df: HashMap<String, usize> = HashMap::new();
+    for toks in &slide_tokens {
+        let uniq: HashSet<&String> = toks.iter().collect();
+        for tok in uniq {
+            *df.entry(tok.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let idf = |tok: &str| -> f64 {
+        let doc_f = *df.get(tok).unwrap_or(&0) as f64;
+        ((n_slides as f64 + 1.0) / (doc_f + 1.0)).ln() + 1.0
+    };
+
+    let slide_weights: Vec<HashMap<String, f64>> = slide_tokens
+        .iter()
+        .map(|toks| {
+            let mut map = HashMap::new();
+            for tok in toks {
+                // 英文词和中文 2-gram 权重高于中文单字
+                let base_w = if tok.chars().count() >= 2 { 1.5 } else { 0.45 };
+                *map.entry(tok.clone()).or_insert(0.0) += base_w * idf(tok);
+            }
+            map
+        })
+        .collect();
+
+    // 2. 计算相似度得分矩阵 score[slide][seg]
+    let mut score = vec![vec![0.0f64; n_segs]; n_slides];
+    for (i, sw) in slide_weights.iter().enumerate() {
+        let denom: f64 = sw.values().map(|v| v * v).sum::<f64>().sqrt().max(1.0);
+        for (j, sub) in subtitles.iter().enumerate() {
+            let toks = tokenize_bilingual(&sub.text);
+            let mut dot = 0.0f64;
+            for tok in toks {
+                if let Some(&w) = sw.get(&tok) {
+                    dot += w;
+                }
+            }
+            score[i][j] = dot / denom;
+        }
+    }
+
+    // 3. 构建前缀和以便 O(1) 计算区间 [l, r) 对第 i 页的匹配总分
+    let mut prefix = vec![vec![0.0f64; n_segs + 1]; n_slides];
+    for i in 0..n_slides {
+        for j in 0..n_segs {
+            prefix[i][j + 1] = prefix[i][j] + score[i][j];
+        }
+    }
+
+    let expected_len = n_segs as f64 / n_slides as f64;
+    let neg_inf = f64::NEG_INFINITY;
+    let mut dp = vec![vec![neg_inf; n_segs + 1]; n_slides + 1];
+    let mut parent = vec![vec![0usize; n_segs + 1]; n_slides + 1];
+    dp[0][0] = 0.0;
+
+    // 4. 单调 DP 求解最优划分点（每页至少分配 1 条字幕）
+    for i in 1..=n_slides {
+        let min_end = i;
+        let max_end = n_segs - (n_slides - i);
+        for end in min_end..=max_end {
+            let min_start = i - 1;
+            let max_start = end - 1;
+            for start in min_start..=max_start {
+                if dp[i - 1][start] == neg_inf {
+                    continue;
+                }
+                let match_gain = prefix[i - 1][end] - prefix[i - 1][start];
+                // 轻微长度偏离正则项：防止纯图片页/文字极少页被压缩到仅剩一句话
+                let span_len = (end - start) as f64;
+                let reg_penalty = ((span_len - expected_len) / expected_len.max(1.0)).powi(2) * 0.18;
+                let cand = dp[i - 1][start] + match_gain - reg_penalty;
+                if cand > dp[i][end] {
+                    dp[i][end] = cand;
+                    parent[i][end] = start;
+                }
+            }
+        }
+    }
+
+    // 5. 回溯得到每一页起始字幕索引
+    let mut boundaries = vec![0usize; n_slides + 1];
+    boundaries[n_slides] = n_segs;
+    for i in (1..=n_slides).rev() {
+        boundaries[i - 1] = parent[i][boundaries[i]];
+    }
+
+    let mut results = Vec::with_capacity(n_slides);
+    for i in 0..n_slides {
+        let seg_start = boundaries[i];
+        let seg_end = boundaries[i + 1];
+        let start_ms = if i == 0 {
+            0
+        } else {
+            subtitles[seg_start].start_ms.saturating_sub(start_offset_ms)
+        };
+        let end_ms = if i + 1 == n_slides {
+            total_audio_ms
+        } else {
+            subtitles[seg_end].start_ms.saturating_sub(start_offset_ms)
+        };
+        let dur = end_ms.saturating_sub(start_ms).max(500);
+        let raw_gain = prefix[i][seg_end] - prefix[i][seg_start];
+        let confidence = (raw_gain / (raw_gain + 1.2)).clamp(0.25, 0.96) as f32;
+        results.push(SlideAlignmentResult {
+            slide_index: i,
+            start_ms,
+            duration_ms: dur,
+            confidence,
+        });
+    }
+
+    results
+}
+
+/// 通过可选云端 API（Gemini / OpenAI 兼容格式）请求语义翻页起始字幕下标
+async fn align_slides_cloud(
+    cfg: &CloudApiConfig,
+    subtitles: &[SubtitleItem],
+    slide_texts: &[String],
+    start_offset_ms: u64,
+    total_audio_ms: u64,
+) -> AppResult<Vec<SlideAlignmentResult>> {
+    if cfg.api_key.trim().is_empty() {
+        return Err(AppError::Dependency("尚未填写云端 API Key".to_string()));
+    }
+    let n_slides = slide_texts.len();
+    let n_segs = subtitles.len();
+    if n_slides <= 1 || n_segs < n_slides {
+        return Ok(align_slides_local_dp(
+            subtitles,
+            slide_texts,
+            start_offset_ms,
+            total_audio_ms,
+        ));
+    }
+
+    let mut prompt = String::from(
+        "你是视频剪辑助手。下面是按时间顺序识别的语音字幕列表（下标从 0 开始）以及 PPT 各页文字摘要。\n\
+         请判断每一页 PPT 应该从哪一条字幕开始切入（必须单调递增，第 0 页固定从 0 开始）。\n\
+         只返回纯 JSON 数组，格式为整数下标数组，例如 [0, 5, 12, 19]，数组长度必须严格等于 PPT 页数，不要输出任何额外说明。\n\n\
+         【PPT 页面】\n",
+    );
+    for (i, t) in slide_texts.iter().enumerate() {
+        let short: String = t.replace('\n', " ").chars().take(120).collect();
+        prompt.push_str(&format!("P{i}: {short}\n"));
+    }
+    prompt.push_str("\n【语音字幕】\n");
+    for (j, s) in subtitles.iter().enumerate() {
+        let rel_s = s.start_ms.saturating_sub(start_offset_ms) as f64 / 1000.0;
+        let short: String = s.text.chars().take(80).collect();
+        prompt.push_str(&format!("[{j}] ({rel_s:.1}s) {short}\n"));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?;
+
+    let reply_text = if cfg.provider == "gemini" {
+        let base = if cfg.base_url.trim().is_empty() {
+            "https://generativelanguage.googleapis.com"
+        } else {
+            cfg.base_url.trim().trim_end_matches('/')
+        };
+        let model = if cfg.model.trim().is_empty() {
+            "gemini-2.5-flash"
+        } else {
+            cfg.model.trim()
+        };
+        let url = format!("{base}/v1beta/models/{model}:generateContent?key={}", cfg.api_key.trim());
+        let body = json!({
+            "contents": [{ "parts": [{ "text": prompt }] }],
+            "generationConfig": { "temperature": 0.1 }
+        });
+        let resp: Value = client.post(url).json(&body).send().await?.error_for_status()?.json().await?;
+        resp["candidates"][0]["content"]["parts"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    } else {
+        let base = if cfg.base_url.trim().is_empty() {
+            "https://api.openai.com/v1"
+        } else {
+            cfg.base_url.trim().trim_end_matches('/')
+        };
+        let model = if cfg.model.trim().is_empty() {
+            "gpt-4o-mini"
+        } else {
+            cfg.model.trim()
+        };
+        let url = format!("{base}/chat/completions");
+        let body = json!({
+            "model": model,
+            "temperature": 0.1,
+            "messages": [{ "role": "user", "content": prompt }]
+        });
+        let resp: Value = client
+            .post(url)
+            .bearer_auth(cfg.api_key.trim())
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        resp["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+
+    // 从回复中提取 JSON 数组（兼容 Markdown 代码块包裹）
+    let start_idx = reply_text.find('[').ok_or_else(|| {
+        AppError::InvalidInput("云端模型返回内容中未找到 JSON 数组".to_string())
+    })?;
+    let end_idx = reply_text.rfind(']').ok_or_else(|| {
+        AppError::InvalidInput("云端模型返回内容 JSON 不完整".to_string())
+    })?;
+    let indices: Vec<usize> = serde_json::from_str(&reply_text[start_idx..=end_idx])?;
+    if indices.len() != n_slides {
+        return Err(AppError::InvalidInput(format!(
+            "云端返回下标数量（{}）与 PPT 页数（{}）不一致",
+            indices.len(),
+            n_slides
+        )));
+    }
+
+    // 规范化下标单调递增
+    let mut fixed = indices;
+    fixed[0] = 0;
+    for i in 1..n_slides {
+        let min_v = fixed[i - 1] + 1;
+        let max_v = n_segs.saturating_sub(n_slides - i);
+        fixed[i] = fixed[i].clamp(min_v.min(n_segs - 1), max_v.max(min_v.min(n_segs - 1)));
+    }
+
+    let mut out = Vec::with_capacity(n_slides);
+    for i in 0..n_slides {
+        let start_ms = if i == 0 {
+            0
+        } else {
+            subtitles[fixed[i]].start_ms.saturating_sub(start_offset_ms)
+        };
+        let end_ms = if i + 1 == n_slides {
+            total_audio_ms
+        } else {
+            subtitles[fixed[i + 1]].start_ms.saturating_sub(start_offset_ms)
+        };
+        out.push(SlideAlignmentResult {
+            slide_index: i,
+            start_ms,
+            duration_ms: end_ms.saturating_sub(start_ms).max(500),
+            confidence: 0.9,
+        });
+    }
+
+    Ok(out)
+}
+
+/// 完整执行：音频转 16k WAV -> whisper.cpp 识别字幕 -> 自动计算 PPT 翻页点
+pub async fn transcribe_and_align(
+    app: AppHandle,
+    req: TranscribeRequest,
+) -> AppResult<TranscribeResult> {
+    let emit = |pct: f32, msg: &str, done: bool| {
+        let _ = app.emit(
+            "asr-progress",
+            ProgressEvent {
+                task: "asr".to_string(),
+                percent: pct,
+                message: msg.to_string(),
+                done,
+            },
+        );
+    };
+
+    let cli = resolve_whisper_cli().ok_or_else(|| {
+        AppError::Dependency(
+            "未检测到 whisper-cli.exe。请在右上角「引擎设置 -> 离线语音」中一键下载或手动指定路径。"
+                .to_string(),
+        )
+    })?;
+    let model = resolve_whisper_model_path(req.model_id.as_deref()).ok_or_else(|| {
+        AppError::Dependency(
+            "尚未下载 Whisper 语音模型。请在「引擎设置 -> 离线语音」中下载 Large V3 Turbo 或 Small 模型。"
+                .to_string(),
+        )
+    })?;
+    let audio_path = Path::new(&req.audio_path).to_path_buf();
+    if !audio_path.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "音频文件不存在：{}",
+            req.audio_path
+        )));
+    }
+
+    emit(10.0, "正在将音频预处理为 16kHz 标准格式...", false);
+
+    let temp_dir = tempfile::tempdir()
+        .map_err(|e| AppError::Audio(format!("创建临时目录失败：{e}")))?;
+    let wav_path = temp_dir.path().join("input_16k.wav");
+    let out_prefix = temp_dir.path().join("result");
+    let json_path = temp_dir.path().join("result.json");
+
+    let wav_clone = wav_path.clone();
+    let audio_clone = audio_path.clone();
+    let trim_in = req.trim_in_ms;
+    let trim_out = req.trim_out_ms;
+    tokio::task::spawn_blocking(move || convert_audio_to_wav16k(&audio_clone, &wav_clone, trim_in, trim_out))
+        .await
+        .map_err(|e| AppError::Audio(format!("音频预处理线程异常：{e}")))??;
+
+    let model_name = model
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("whisper-model")
+        .to_string();
+    emit(25.0, &format!("正在使用 {model_name} 进行离线识别（请耐心等待）..."), false);
+
+    let prompt = build_whisper_prompt(&req.slide_texts);
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6))
+        .unwrap_or(4);
+    let lang = if req.language.trim().is_empty() {
+        "auto".to_string()
+    } else {
+        req.language.trim().to_string()
+    };
+
+    let cli_clone = cli.clone();
+    let model_clone = model.clone();
+    let wav_clone2 = wav_path.clone();
+    let out_prefix_clone = out_prefix.clone();
+    let json_clone = json_path.clone();
+    let start_offset = req.start_offset_ms;
+    let font_size = req.subtitle_font_size;
+    let color = req.subtitle_color.clone();
+    let bg_opacity = req.subtitle_bg_opacity;
+
+    let subtitles = tokio::task::spawn_blocking(move || -> AppResult<Vec<SubtitleItem>> {
+        let mut cmd = hidden_command(&cli_clone);
+        cmd.args([
+            "-m",
+            &model_clone.to_string_lossy(),
+            "-f",
+            &wav_clone2.to_string_lossy(),
+            "-l",
+            &lang,
+            "-t",
+            &threads.to_string(),
+            "-oj",
+            "-of",
+            &out_prefix_clone.to_string_lossy(),
+            "-np",
+        ]);
+        if let Some(p) = &prompt {
+            cmd.args(["--prompt", p]);
+        }
+        // 确保运行目录设为 whisper-cli 所在目录，方便 Windows 正确加载同目录 DLL
+        if let Some(parent) = cli_clone.parent() {
+            cmd.current_dir(parent);
+        }
+
+        let output = cmd.output()?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            let out = String::from_utf8_lossy(&output.stdout);
+            return Err(AppError::Audio(format!(
+                "whisper.cpp 识别失败：{}",
+                if err.trim().is_empty() { out.trim() } else { err.trim() }
+            )));
+        }
+
+        parse_whisper_json(&json_clone, start_offset, font_size, &color, bg_opacity)
+    })
+    .await
+    .map_err(|e| AppError::Audio(format!("识别线程异常：{e}")))??;
+
+    // 推断整段音频持续时长（以最后一个字幕结束或 trim 参数为准）
+    let inferred_total_ms = if req.trim_out_ms > req.trim_in_ms {
+        req.trim_out_ms - req.trim_in_ms
+    } else {
+        subtitles
+            .last()
+            .map(|s| s.end_ms.saturating_sub(req.start_offset_ms))
+            .unwrap_or(0)
+    };
+
+    let mut alignments = Vec::new();
+    let mut align_engine = "none".to_string();
+
+    if req.compute_alignment && !req.slide_texts.is_empty() {
+        let deps_cfg = load_deps_config();
+        if req.align_mode == "cloud" && deps_cfg.cloud_api.enabled {
+            emit(88.0, "正在调用云端 API 进行 PPT 翻页语义对齐...", false);
+            match align_slides_cloud(
+                &deps_cfg.cloud_api,
+                &subtitles,
+                &req.slide_texts,
+                req.start_offset_ms,
+                inferred_total_ms,
+            )
+            .await
+            {
+                Ok(res) => {
+                    alignments = res;
+                    align_engine = format!("cloud:{}", deps_cfg.cloud_api.provider);
+                }
+                Err(err) => {
+                    emit(
+                        92.0,
+                        &format!("云端对齐失败（{err}），自动回退到本地算法..."),
+                        false,
+                    );
+                    alignments = align_slides_local_dp(
+                        &subtitles,
+                        &req.slide_texts,
+                        req.start_offset_ms,
+                        inferred_total_ms,
+                    );
+                    align_engine = "local-dp-fallback".to_string();
+                }
+            }
+        } else {
+            emit(90.0, "正在使用本地中英双语 DP 算法计算翻页时间点...", false);
+            alignments = align_slides_local_dp(
+                &subtitles,
+                &req.slide_texts,
+                req.start_offset_ms,
+                inferred_total_ms,
+            );
+            align_engine = "local-dp".to_string();
+        }
+    }
+
+    emit(
+        100.0,
+        &format!("识别完成！共生成 {} 条字幕。", subtitles.len()),
+        true,
+    );
+
+    Ok(TranscribeResult {
+        subtitles,
+        alignments,
+        used_engine: format!("whisper.cpp:{model_name}"),
+        align_engine,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_sub(id: &str, start_ms: u64, end_ms: u64, text: &str) -> SubtitleItem {
+        SubtitleItem {
+            id: id.to_string(),
+            start_ms,
+            end_ms,
+            text: text.to_string(),
+            font_size: 44,
+            color: "#ffffff".to_string(),
+            background_opacity: 0.55,
+        }
+    }
+
+    #[test]
+    fn test_local_dp_bilingual_alignment() {
+        let slides = vec![
+            "LouisFlow 产品介绍 Overview".to_string(),
+            "系统架构 Rust Tauri v2 FFmpeg 渲染管线".to_string(),
+            "语音识别 Whisper Large V3 Turbo 中英混合字幕".to_string(),
+        ];
+        let subs = vec![
+            make_sub("1", 0, 3000, "大家好今天介绍 LouisFlow 产品"),
+            make_sub("2", 3000, 6000, "overview 目标是快速制作视频"),
+            make_sub("3", 6000, 9500, "接下来看架构设计使用 Rust 和 Tauri v2"),
+            make_sub("4", 9500, 13000, "导出部分用 FFmpeg 渲染管线"),
+            make_sub("5", 13000, 17000, "最后我们用 Whisper Large V3 Turbo 做识别"),
+            make_sub("6", 17000, 21000, "生成中英混合字幕非常准确"),
+        ];
+
+        let aligned = align_slides_local_dp(&subs, &slides, 0, 21000);
+        assert_eq!(aligned.len(), 3);
+        assert_eq!(aligned[0].start_ms, 0);
+        assert_eq!(aligned[1].start_ms, 6000);
+        assert_eq!(aligned[2].start_ms, 13000);
+        assert_eq!(aligned[0].duration_ms + aligned[1].duration_ms + aligned[2].duration_ms, 21000);
+    }
+
+    #[test]
+    fn test_local_dp_short_subtitles_fallback() {
+        let slides = vec!["P1".to_string(), "P2".to_string(), "P3".to_string()];
+        let subs = vec![make_sub("1", 0, 9000, "只有一句话")];
+        let aligned = align_slides_local_dp(&subs, &slides, 0, 9000);
+        assert_eq!(aligned.len(), 3);
+        assert_eq!(aligned.iter().map(|a| a.duration_ms).sum::<u64>(), 9000);
+    }
+}

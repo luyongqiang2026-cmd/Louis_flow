@@ -203,10 +203,70 @@ export function PreviewCanvas() {
       ctx.textAlign = 'right';
       ctx.fillText(badge, cw - 26, 35);
       ctx.restore();
+
+      // 实时叠加当前播放时刻命中的字幕（与导出的 ASS 样式对齐）
+      const activeSub = project.timeline.subtitleTrack.find(
+        (s) => playheadMs >= s.startMs && playheadMs <= s.endMs && s.text.trim().length > 0
+      );
+      if (activeSub) {
+        const scaleFactor = cw / Math.max(1, project.meta.width);
+        const fontSize = Math.max(14, Math.round(activeSub.fontSize * scaleFactor));
+        ctx.save();
+        ctx.font = `600 ${fontSize}px "Microsoft YaHei UI", "PingFang SC", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        // 支持超长字幕自动折行
+        const maxLineW = cw * 0.86;
+        const lines: string[] = [];
+        let buf = '';
+        for (const ch of activeSub.text) {
+          if (ch === '\n') {
+            lines.push(buf);
+            buf = '';
+            continue;
+          }
+          const test = buf + ch;
+          if (ctx.measureText(test).width > maxLineW && buf.length > 0) {
+            lines.push(buf);
+            buf = ch;
+          } else {
+            buf = test;
+          }
+        }
+        if (buf) lines.push(buf);
+
+        const lineH = fontSize * 1.32;
+        const totalH = lines.length * lineH;
+        const bottomMargin = ch > cw ? ch * 0.14 : ch * 0.065;
+        const startY = ch - bottomMargin - totalH + lineH / 2;
+
+        lines.forEach((line, i) => {
+          const y = startY + i * lineH;
+          const lw = ctx.measureText(line).width;
+          if (activeSub.backgroundOpacity > 0.01) {
+            ctx.fillStyle = `rgba(0, 0, 0, ${activeSub.backgroundOpacity.toFixed(2)})`;
+            ctx.beginPath();
+            ctx.roundRect(cw / 2 - lw / 2 - 12, y - lineH / 2 + 1, lw + 24, lineH - 2, 5);
+            ctx.fill();
+          }
+          ctx.fillStyle = activeSub.color || '#ffffff';
+          ctx.fillText(line, cw / 2, y);
+        });
+        ctx.restore();
+      }
     };
 
     render();
-  }, [spans, playheadMs, project.cover.transition, project.meta.width, project.meta.height, assetMap]);
+  }, [
+    spans,
+    playheadMs,
+    project.cover.transition,
+    project.meta.width,
+    project.meta.height,
+    project.timeline.subtitleTrack,
+    assetMap,
+  ]);
 
   // 预览内部使用适中分辨率，保持清晰又极速
   const previewW = project.meta.aspectRatio === '9:16' ? 540 : 960;

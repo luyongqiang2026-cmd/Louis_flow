@@ -130,6 +130,25 @@ export interface Project {
   timeline: Timeline;
 }
 
+export interface CloudApiConfig {
+  provider: 'gemini' | 'openai';
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  enabled: boolean;
+}
+
+export interface WhisperModelStatus {
+  id: string;
+  name: string;
+  fileName: string;
+  sizeLabel: string;
+  description: string;
+  recommended: boolean;
+  downloaded: boolean;
+  path?: string | null;
+}
+
 export interface DepsStatus {
   ffmpegAvailable: boolean;
   ffmpegPath?: string | null;
@@ -138,8 +157,43 @@ export interface DepsStatus {
   ffprobePath?: string | null;
   powerpointAvailable: boolean;
   powerpointVersion?: string | null;
+  whisperCliAvailable: boolean;
+  whisperCliPath?: string | null;
+  activeWhisperModel: string;
+  customWhisperModelPath?: string | null;
+  whisperModels: WhisperModelStatus[];
+  cloudApi: CloudApiConfig;
   availableEncoders: string[];
   managedDir: string;
+}
+
+export interface TranscribeRequest {
+  audioPath: string;
+  startOffsetMs: number;
+  trimInMs: number;
+  trimOutMs: number;
+  language: 'auto' | 'zh' | 'en';
+  modelId?: string | null;
+  slideTexts: string[];
+  computeAlignment: boolean;
+  alignMode: 'local' | 'cloud';
+  subtitleFontSize: number;
+  subtitleColor: string;
+  subtitleBgOpacity: number;
+}
+
+export interface SlideAlignmentResult {
+  slideIndex: number;
+  startMs: number;
+  durationMs: number;
+  confidence: number;
+}
+
+export interface TranscribeResult {
+  subtitles: SubtitleItem[];
+  alignments: SlideAlignmentResult[];
+  usedEngine: string;
+  alignEngine: string;
 }
 
 export interface ExportRequest {
@@ -169,7 +223,8 @@ export type Selection =
   | { kind: 'cover' }
   | { kind: 'main'; id: string }
   | { kind: 'voice'; id: string }
-  | { kind: 'bgm'; id: string };
+  | { kind: 'bgm'; id: string }
+  | { kind: 'subtitle'; id: string };
 
 /** 转场类型中文显示名称映射 */
 export const TRANSITION_LABELS: Record<TransitionType, string> = {

@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter};
 use crate::deps_manager::{hidden_command, resolve_ffmpeg};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Asset, AudioClip, ExportRequest, ProgressEvent, Project, TransitionType,
+    Asset, AudioClip, ExportRequest, ProgressEvent, Project, SubtitleItem, TransitionType,
 };
 
 /**
@@ -108,24 +108,115 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
     Ok(segments)
 }
 
-/// 筛选有效的音频片段（配音 + BGM，忽略静音与缺失文件）
+/// 将毫秒格式化为 ASS 字幕时间戳（H:MM:SS.CC）
+fn format_ass_time(ms: u64) -> String {
+    let total_cs = ms / 10;
+    let cs = total_cs % 100;
+    let total_s = total_cs / 100;
+    let s = total_s % 60;
+    let total_m = total_s / 60;
+    let m = total_m % 60;
+    let h = total_m / 60;
+    format!("{h}:{m:02}:{s:02}.{cs:02}")
+}
+
+/// 将 #RRGGBB 与透明度（0=完全不透明, 1=完全透明）转换为 ASS &HAABBGGRR 颜色
+fn hex_to_ass_color(hex: &str, alpha_transparency: f32) -> String {
+    let clean = hex.trim().trim_start_matches('#');
+    let (r, g, b) = if clean.len() == 6 {
+        let rv = u8::from_str_radix(&clean[0..2], 16).unwrap_or(255);
+        let gv = u8::from_str_radix(&clean[2..4], 16).unwrap_or(255);
+        let bv = u8::from_str_radix(&clean[4..6], 16).unwrap_or(255);
+        (rv, gv, bv)
+    } else {
+        (255, 255, 255)
+    };
+    let aa = (alpha_transparency.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("&H{aa:02X}{b:02X}{g:02X}{r:02X}")
+}
+
+/// 转义 Windows 文件路径以安全用于 FFmpeg filter_complex 参数
+fn escape_ffmpeg_filter_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'")
+}
+
+/// 将工程字幕轨生成标准 ASS 字幕文件内容（支持每条独立字体大小、颜色与半透明底框）
+fn generate_ass_content(subtitles: &[SubtitleItem], width: u32, height: u32) -> String {
+    let margin_v = if height > width {
+        (height as f32 * 0.14).round() as u32
+    } else {
+        (height as f32 * 0.065).round() as u32
+    };
+    let base_size = subtitles.first().map(|s| s.font_size).unwrap_or(44).clamp(18, 96);
+
+    let mut ass = format!(
+        "[Script Info]\n\
+         ScriptType: v4.00+\n\
+         PlayResX: {width}\n\
+         PlayResY: {height}\n\
+         WrapStyle: 0\n\
+         ScaledBorderAndShadow: yes\n\n\
+         [V4+ Styles]\n\
+         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, \
+         Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, \
+         Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+         Style: Default,Microsoft YaHei,{base_size},&H00FFFFFF,&H000000FF,&H80000000,&H80000000,\
+         0,0,0,0,100,100,0,0,3,10,0,2,48,48,{margin_v},1\n\n\
+         [Events]\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    );
+
+    for item in subtitles {
+        if item.text.trim().is_empty() || item.end_ms <= item.start_ms {
+            continue;
+        }
+        let start = format_ass_time(item.start_ms);
+        let end = format_ass_time(item.end_ms);
+        let primary = hex_to_ass_color(&item.color, 0.0);
+        // ASS 中 BackColour 与 OutlineColour 在 BorderStyle=3（底框模式）共同控制底框不透明度
+        let bg_trans = 1.0 - item.background_opacity.clamp(0.0, 1.0);
+        let bg_color = hex_to_ass_color("#000000", bg_trans);
+        let font_sz = item.font_size.clamp(18, 96);
+        let escaped_text = item
+            .text
+            .replace('\\', "\\\\")
+            .replace('{', "\\{")
+            .replace('}', "\\}")
+            .replace('\n', "\\N");
+        ass.push_str(&format!(
+            "Dialogue: 0,{start},{end},Default,,0,0,0,,{{\\fs{font_sz}\\c{primary}\\3c{bg_color}\\4c{bg_color}}}{escaped_text}\n"
+        ));
+    }
+
+    ass
+}
+
+/// 筛选有效的音频片段并标记来源轨道（is_bgm）与闪避开关
 fn collect_audio_clips<'a>(
     project: &'a Project,
     asset_map: &HashMap<&str, &'a Asset>,
-) -> Vec<(&'a AudioClip, &'a Asset)> {
+) -> Vec<(&'a AudioClip, &'a Asset, bool)> {
     let mut list = Vec::new();
-    for clip in project
-        .timeline
-        .voice_track
-        .iter()
-        .chain(project.timeline.bgm_track.iter())
-    {
+    for clip in &project.timeline.voice_track {
         if clip.muted || clip.volume <= 0.001 || clip.trim_out_ms <= clip.trim_in_ms {
             continue;
         }
         if let Some(asset) = asset_map.get(clip.asset_id.as_str()) {
             if Path::new(&asset.path).is_file() {
-                list.push((clip, *asset));
+                list.push((clip, *asset, false));
+            }
+        }
+    }
+    for clip in &project.timeline.bgm_track {
+        if clip.muted || clip.volume <= 0.001 || clip.trim_out_ms <= clip.trim_in_ms {
+            continue;
+        }
+        if let Some(asset) = asset_map.get(clip.asset_id.as_str()) {
+            if Path::new(&asset.path).is_file() {
+                list.push((clip, *asset, true));
             }
         }
     }
@@ -271,7 +362,7 @@ fn run_ffmpeg_export(
 
     // 2. 注册音频输入源
     let audio_input_start_idx = video_segs.len();
-    for (_clip, asset) in &audio_clips {
+    for (_clip, asset, _is_bgm) in &audio_clips {
         args.push("-i".into());
         args.push(asset.path.clone());
     }
@@ -313,7 +404,7 @@ fn run_ffmpeg_export(
     }
 
     // 5b. 串联页间转场或直接拼接
-    let final_v_label = if video_segs.len() == 1 {
+    let stitched_v_label = if video_segs.len() == 1 {
         "[v0]".to_string()
     } else {
         let mut current_label = "v0".to_string();
@@ -345,12 +436,38 @@ fn run_ffmpeg_export(
         format!("[{current_label}]")
     };
 
-    // 5c. 音频轨道裁切、音量增益、淡入淡出、时间轴延迟定位与混音
+    // 5b-2. 若存在字幕轨道条目，则生成临时 ASS 文件并硬烧录到主视频画面
+    let _ass_temp_file = if !project.timeline.subtitle_track.is_empty() {
+        let ass_file = tempfile::Builder::new()
+            .suffix(".ass")
+            .tempfile()
+            .map_err(|e| AppError::Render(format!("创建临时字幕文件失败：{e}")))?;
+        let ass_content = generate_ass_content(&project.timeline.subtitle_track, width, height);
+        // 写入 UTF-8 BOM 以确保 libass 在 Windows 下准确识别中文字体名
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(ass_content.as_bytes());
+        std::fs::write(ass_file.path(), bytes)?;
+        let escaped = escape_ffmpeg_filter_path(ass_file.path());
+        filters.push(format!("{stitched_v_label}ass='{escaped}'[vsub]"));
+        Some(ass_file)
+    } else {
+        None
+    };
+    let final_v_label = if _ass_temp_file.is_some() {
+        "[vsub]".to_string()
+    } else {
+        stitched_v_label
+    };
+
+    // 5c. 音频轨道裁切、音量增益、淡入淡出、时间轴延迟定位、BGM 自动闪避与混音
     let final_a_label = if audio_clips.is_empty() {
         format!("[{}:a]", dummy_silence_idx.unwrap())
     } else {
-        let mut mix_inputs = Vec::with_capacity(audio_clips.len());
-        for (idx, (clip, _asset)) in audio_clips.iter().enumerate() {
+        let mut voice_labels = Vec::new();
+        let mut bgm_normal_labels = Vec::new();
+        let mut bgm_duck_labels = Vec::new();
+
+        for (idx, (clip, _asset, is_bgm)) in audio_clips.iter().enumerate() {
             let in_idx = audio_input_start_idx + idx;
             let trim_start = clip.trim_in_ms as f64 / 1000.0;
             let trim_end = clip.trim_out_ms as f64 / 1000.0;
@@ -373,22 +490,65 @@ fn run_ffmpeg_export(
             if clip.start_ms > 0 {
                 chain.push_str(&format!(",adelay={}|{}", clip.start_ms, clip.start_ms));
             }
-            // 超出主视频总时长的音频进行安全裁切，避免黑屏尾巴
-            filters.push(format!("[{in_idx}:a]{chain}[a{idx}]"));
-            mix_inputs.push(format!("[a{idx}]"));
+            let lbl = format!("[a{idx}]");
+            filters.push(format!("[{in_idx}:a]{chain}{lbl}"));
+
+            if *is_bgm {
+                if clip.ducking_enabled {
+                    bgm_duck_labels.push(lbl);
+                } else {
+                    bgm_normal_labels.push(lbl);
+                }
+            } else {
+                voice_labels.push(lbl);
+            }
         }
 
-        if mix_inputs.len() == 1 {
+        // 若同时存在人声和开启闪避的 BGM，则通过 sidechaincompress 自动压低 BGM
+        let mut final_mix_inputs: Vec<String> = Vec::new();
+        if !voice_labels.is_empty() && !bgm_duck_labels.is_empty() {
+            if voice_labels.len() == 1 {
+                filters.push(format!("{}asplit=2[voice_main][voice_sc]", voice_labels[0]));
+            } else {
+                filters.push(format!(
+                    "{}amix=inputs={}:normalize=0:dropout_transition=0,asplit=2[voice_main][voice_sc]",
+                    voice_labels.join(""),
+                    voice_labels.len()
+                ));
+            }
+            if bgm_duck_labels.len() == 1 {
+                filters.push(format!("{}apad=whole_dur={total_secs:.3}[bgm_duck_raw]", bgm_duck_labels[0]));
+            } else {
+                filters.push(format!(
+                    "{}amix=inputs={}:normalize=0:dropout_transition=0,apad=whole_dur={total_secs:.3}[bgm_duck_raw]",
+                    bgm_duck_labels.join(""),
+                    bgm_duck_labels.len()
+                ));
+            }
+            filters.push(
+                "[bgm_duck_raw][voice_sc]sidechaincompress=threshold=0.04:ratio=5:attack=120:release=450[bgm_ducked]"
+                    .to_string(),
+            );
+            final_mix_inputs.push("[voice_main]".to_string());
+            final_mix_inputs.push("[bgm_ducked]".to_string());
+            final_mix_inputs.extend(bgm_normal_labels);
+        } else {
+            final_mix_inputs.extend(voice_labels);
+            final_mix_inputs.extend(bgm_duck_labels);
+            final_mix_inputs.extend(bgm_normal_labels);
+        }
+
+        if final_mix_inputs.len() == 1 {
             filters.push(format!(
                 "{}apad=whole_dur={total_secs:.3},atrim=0:{total_secs:.3}[aout]",
-                mix_inputs[0]
+                final_mix_inputs[0]
             ));
         } else {
             filters.push(format!(
                 "{}amix=inputs={}:normalize=0:dropout_transition=0,\
                  apad=whole_dur={total_secs:.3},atrim=0:{total_secs:.3}[aout]",
-                mix_inputs.join(""),
-                mix_inputs.len()
+                final_mix_inputs.join(""),
+                final_mix_inputs.len()
             ));
         }
         "[aout]".to_string()

@@ -4,11 +4,14 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 
 import type {
   Asset,
+  CloudApiConfig,
   DepsStatus,
   ExportRequest,
   PptImportResult,
   ProgressEvent,
   Project,
+  TranscribeRequest,
+  TranscribeResult,
 } from '../types/project';
 
 /**
@@ -71,12 +74,22 @@ export async function pickAudioFiles(multiple = true): Promise<string[]> {
   return Array.isArray(result) ? result : [result];
 }
 
-/** 选择 FFmpeg 可执行文件 */
-export async function pickExecutableFile(): Promise<string | null> {
+/** 选择 whisper-cli.exe 或其他可执行文件 */
+export async function pickExecutableFile(title = '选择 ffmpeg.exe 可执行文件'): Promise<string | null> {
   const result = await open({
-    title: '选择 ffmpeg.exe 可执行文件',
+    title,
     multiple: false,
     filters: [{ name: '可执行文件', extensions: ['exe'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
+/** 选择自定义 Whisper 模型文件（.bin） */
+export async function pickWhisperModelFile(): Promise<string | null> {
+  const result = await open({
+    title: '选择本地 Whisper 模型文件 (.bin)',
+    multiple: false,
+    filters: [{ name: 'GGML Whisper 模型 (*.bin)', extensions: ['bin'] }],
   });
   return typeof result === 'string' ? result : null;
 }
@@ -116,6 +129,19 @@ export const backend = {
   checkDeps: () => invoke<DepsStatus>('cmd_check_deps'),
   downloadFfmpeg: () => invoke<DepsStatus>('cmd_download_ffmpeg'),
   setFfmpegPath: (path: string) => invoke<DepsStatus>('cmd_set_ffmpeg_path', { path }),
+  downloadWhisperCli: () => invoke<DepsStatus>('cmd_download_whisper_cli'),
+  setWhisperCliPath: (path: string) => invoke<DepsStatus>('cmd_set_whisper_cli_path', { path }),
+  downloadWhisperModel: (modelId: string) =>
+    invoke<DepsStatus>('cmd_download_whisper_model', { modelId }),
+  setActiveWhisperModel: (modelId: string, customPath?: string | null) =>
+    invoke<DepsStatus>('cmd_set_active_whisper_model', {
+      modelId,
+      customPath: customPath ?? null,
+    }),
+  saveCloudApiConfig: (cloudApi: CloudApiConfig) =>
+    invoke<DepsStatus>('cmd_save_cloud_api_config', { cloudApi }),
+  transcribeAndAlign: (request: TranscribeRequest) =>
+    invoke<TranscribeResult>('cmd_transcribe_and_align', { request }),
   importPpt: (sourcePath: string, targetWidth: number, targetHeight: number) =>
     invoke<PptImportResult>('cmd_import_ppt', { sourcePath, targetWidth, targetHeight }),
   importImages: (paths: string[]) => invoke<Asset[]>('cmd_import_images', { paths }),
@@ -129,7 +155,7 @@ export const backend = {
 
 /** 监听后端进度事件 */
 export async function onProgress(
-  eventName: 'deps-progress' | 'import-progress' | 'export-progress',
+  eventName: 'deps-progress' | 'import-progress' | 'export-progress' | 'asr-progress',
   handler: (payload: ProgressEvent) => void
 ): Promise<UnlistenFn> {
   return listen<ProgressEvent>(eventName, (event) => handler(event.payload));
