@@ -66,7 +66,7 @@ pub fn probe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
     None
 }
 
-/// 批量导入图片文件（可用于封面图或独立幻灯片图片）
+/// 批量导入图片文件（可用于封面图、幻灯片图片或 Logo 水印）
 pub fn import_image_files(paths: Vec<String>) -> AppResult<Vec<Asset>> {
     let mut assets = Vec::with_capacity(paths.len());
     for p in paths {
@@ -88,6 +88,38 @@ pub fn import_image_files(paths: Vec<String>) -> AppResult<Vec<Asset>> {
             duration_ms: None,
             width: dims.map(|(w, _)| w),
             height: dims.map(|(_, h)| h),
+            waveform: None,
+            slide_index: None,
+            slide_text: None,
+            slide_notes: None,
+            source_deck_id: None,
+        });
+    }
+    Ok(assets)
+}
+
+/// 批量导入外部视频文件（可用于主轨道插播或画中画覆盖轨）
+pub fn import_video_files(paths: Vec<String>) -> AppResult<Vec<Asset>> {
+    let mut assets = Vec::with_capacity(paths.len());
+    for p in paths {
+        let path_buf = PathBuf::from(&p);
+        if !path_buf.is_file() {
+            return Err(AppError::InvalidInput(format!("视频文件不存在：{p}")));
+        }
+        let name = path_buf
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("未命名视频")
+            .to_string();
+        let duration_ms = crate::ppt_engine::probe_video_duration_ms(&path_buf);
+        assets.push(Asset {
+            id: Uuid::new_v4().to_string(),
+            name,
+            kind: AssetKind::Video,
+            path: p,
+            duration_ms: Some(duration_ms),
+            width: None,
+            height: None,
             waveform: None,
             slide_index: None,
             slide_text: None,

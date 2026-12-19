@@ -118,6 +118,8 @@ export default function App() {
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (s.selection.kind === 'main') {
           s.deleteMainClip(s.selection.id);
+        } else if (s.selection.kind === 'overlay') {
+          s.deleteOverlayClip(s.selection.id);
         } else if (s.selection.kind === 'voice' || s.selection.kind === 'bgm') {
           s.deleteAudioClip(s.selection.kind, s.selection.id);
         } else if (s.selection.kind === 'subtitle') {

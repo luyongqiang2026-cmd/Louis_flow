@@ -51,12 +51,23 @@ export async function pickPresentationFile(): Promise<string | null> {
   return typeof result === 'string' ? result : null;
 }
 
-/** 选择一张或多张图片文件（封面或幻灯片图片） */
+/** 选择一张或多张图片文件（封面、幻灯片或 Logo 水印） */
 export async function pickImageFiles(multiple = true): Promise<string[]> {
   const result = await open({
     title: multiple ? '选择图片素材' : '选择封面图片',
     multiple,
     filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }],
+  });
+  if (!result) return [];
+  return Array.isArray(result) ? result : [result];
+}
+
+/** 选择一个或多个外部视频文件（插入主轨道或画中画覆盖轨） */
+export async function pickVideoFiles(multiple = true): Promise<string[]> {
+  const result = await open({
+    title: '选择外部视频文件',
+    multiple,
+    filters: [{ name: '视频文件', extensions: ['mp4', 'mov', 'mkv', 'webm', 'avi'] }],
   });
   if (!result) return [];
   return Array.isArray(result) ? result : [result];
@@ -155,6 +166,7 @@ export const backend = {
     invoke<CueSessionState>('cmd_cue_action', { action, clientTimeMs }),
   finishCueSession: () => invoke<CueSessionState>('cmd_finish_cue_session'),
   importImages: (paths: string[]) => invoke<Asset[]>('cmd_import_images', { paths }),
+  importVideos: (paths: string[]) => invoke<Asset[]>('cmd_import_videos', { paths }),
   importAudio: (paths: string[]) => invoke<Asset[]>('cmd_import_audio', { paths }),
   saveProject: (project: Project, path: string) =>
     invoke<string>('cmd_save_project', { project, path }),

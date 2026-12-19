@@ -14,6 +14,7 @@ import type {
   CoverConfig,
   DepsStatus,
   MainClip,
+  OverlayClip,
   Project,
   Selection,
   SlideAlignmentResult,
@@ -150,6 +151,12 @@ interface EditorState {
   }) => void;
   deleteSubtitle: (id: string) => void;
   clearSubtitles: () => void;
+
+  // 覆盖轨道（Logo 水印 / 图片叠加 / 外部视频画中画）
+  addOverlayClip: (assetId: string) => void;
+  updateOverlayClip: (id: string, patch: Partial<OverlayClip>, recordHistory?: boolean) => void;
+  fitOverlayToFullTimeline: (id: string) => void;
+  deleteOverlayClip: (id: string) => void;
 
   // 便捷计算
   getTotalDurationMs: () => number;
@@ -459,6 +466,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         timeline: {
           ...p.timeline,
           mainTrack: p.timeline.mainTrack.filter((c) => c.assetId !== assetId),
+          overlayTrack: p.timeline.overlayTrack.filter((c) => c.assetId !== assetId),
           voiceTrack: p.timeline.voiceTrack.filter((c) => c.assetId !== assetId),
           bgmTrack: p.timeline.bgmTrack.filter((c) => c.assetId !== assetId),
         },
@@ -854,6 +862,89 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       })),
       selection: s.selection.kind === 'subtitle' ? { kind: 'none' } : s.selection,
     })),
+
+  addOverlayClip: (assetId) =>
+    set((s) => {
+      const asset = s.project.assets.find((a) => a.id === assetId);
+      if (!asset || (asset.kind !== 'image' && asset.kind !== 'video')) return s;
+      const total = s.getTotalDurationMs();
+      const isVideo = asset.kind === 'video';
+      const dur = isVideo
+        ? Math.max(1000, asset.durationMs ?? 6000)
+        : Math.max(5000, total || 8000);
+      const id = uid('ov');
+      const clip: OverlayClip = {
+        id,
+        assetId: asset.id,
+        label: asset.name,
+        startMs: isVideo ? Math.round(s.playheadMs) : 0,
+        durationMs: dur,
+        // 视频画中画默认右下角 28% 宽，Logo/图片默认右上角 16% 宽
+        x: isVideo ? 0.82 : 0.88,
+        y: isVideo ? 0.78 : 0.12,
+        scale: isVideo ? 0.28 : 0.16,
+        opacity: isVideo ? 1.0 : 0.88,
+      };
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            overlayTrack: [...p.timeline.overlayTrack, clip],
+          },
+        })),
+        selection: { kind: 'overlay', id },
+      };
+    }),
+
+  updateOverlayClip: (id, patch, recordHistory = true) =>
+    set((s) => {
+      const updater = (p: Project): Project => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          overlayTrack: p.timeline.overlayTrack.map((c) =>
+            c.id === id ? { ...c, ...patch } : c
+          ),
+        },
+      });
+      if (!recordHistory) {
+        return { project: updater(s.project), dirty: true };
+      }
+      return commitProject(s, updater);
+    }),
+
+  fitOverlayToFullTimeline: (id) =>
+    set((s) => {
+      const total = Math.max(1000, s.getTotalDurationMs());
+      return commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          overlayTrack: p.timeline.overlayTrack.map((c) =>
+            c.id === id ? { ...c, startMs: 0, durationMs: total } : c
+          ),
+        },
+      }));
+    }),
+
+  deleteOverlayClip: (id) =>
+    set((s) => {
+      const nextSelection: Selection =
+        s.selection.kind === 'overlay' && s.selection.id === id
+          ? { kind: 'none' }
+          : s.selection;
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            overlayTrack: p.timeline.overlayTrack.filter((c) => c.id !== id),
+          },
+        })),
+        selection: nextSelection,
+      };
+    }),
 
   getTotalDurationMs: () => {
     const p = get().project;

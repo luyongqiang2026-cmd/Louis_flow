@@ -8,8 +8,8 @@ use tauri::{AppHandle, Emitter};
 use crate::deps_manager::{hidden_command, resolve_ffmpeg};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Asset, AssetKind, AudioClip, ExportRequest, ProgressEvent, Project, SubtitleItem,
-    TransitionType,
+    Asset, AssetKind, AudioClip, ExportRequest, MotionPreset, OverlayClip, ProgressEvent, Project,
+    SubtitleItem, TransitionType,
 };
 
 /**
@@ -26,6 +26,8 @@ struct RenderVideoSegment {
     path: String,
     /// 是否为视频/原生动画片段（true 时启用 tpad 末帧定格补齐语音时长）
     is_video: bool,
+    /// 静态画面运镜预设
+    motion: MotionPreset,
     /// 逻辑持续时长（毫秒）
     duration_ms: u64,
     /// 退出转场类型
@@ -59,6 +61,7 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
                     segments.push(RenderVideoSegment {
                         path: asset.path.clone(),
                         is_video: asset.kind == AssetKind::Video,
+                        motion: MotionPreset::None,
                         duration_ms: project.cover.intro_duration_ms.max(200),
                         transition_type: project.cover.transition.kind.clone(),
                         transition_ms: project.cover.transition.duration_ms,
@@ -82,6 +85,7 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
         segments.push(RenderVideoSegment {
             path: asset.path.clone(),
             is_video: asset.kind == AssetKind::Video,
+            motion: clip.motion.clone(),
             duration_ms: clip.duration_ms.max(200),
             transition_type: clip.transition_out.kind.clone(),
             transition_ms: clip.transition_out.duration_ms,
@@ -320,6 +324,20 @@ fn run_ffmpeg_export(
 
     let video_segs = build_video_segments(project, &asset_map)?;
     let audio_clips = collect_audio_clips(project, &asset_map);
+    // 筛选有效的覆盖轨片段（Logo 水印 / 图片叠加 / 画中画视频）
+    let overlay_clips: Vec<(&OverlayClip, &Asset)> = project
+        .timeline
+        .overlay_track
+        .iter()
+        .filter_map(|oc| {
+            let asset = asset_map.get(oc.asset_id.as_str())?;
+            if oc.duration_ms >= 100 && oc.opacity > 0.01 && Path::new(&asset.path).is_file() {
+                Some((oc, *asset))
+            } else {
+                None
+            }
+        })
+        .collect();
     let total_video_ms: u64 = video_segs.iter().map(|s| s.duration_ms).sum();
     let total_secs = (total_video_ms as f64 / 1000.0).max(0.2);
 
@@ -359,6 +377,10 @@ fn run_ffmpeg_export(
             // 原生动画/外部视频片段：直接读取视频流，后续在滤镜图中用 tpad 末帧定格补齐或 trim 裁切
             args.push("-i".into());
             args.push(seg.path.clone());
+        } else if seg.motion != MotionPreset::None {
+            // 静态运镜片段只需读取单帧，后续由 zoompan 滤镜精确生成 total_frames 帧
+            args.push("-i".into());
+            args.push(seg.path.clone());
         } else {
             args.push("-loop".into());
             args.push("1".into());
@@ -371,8 +393,27 @@ fn run_ffmpeg_export(
         }
     }
 
+    // 1b. 注册覆盖轨输入源（Logo 水印 / 图片叠加 / 画中画视频）
+    let overlay_input_start_idx = video_segs.len();
+    for (oc, asset) in &overlay_clips {
+        if asset.kind == AssetKind::Video {
+            args.push("-i".into());
+            args.push(asset.path.clone());
+        } else {
+            let dur_s = oc.duration_ms as f64 / 1000.0;
+            args.push("-loop".into());
+            args.push("1".into());
+            args.push("-framerate".into());
+            args.push(fps.to_string());
+            args.push("-t".into());
+            args.push(format!("{dur_s:.3}"));
+            args.push("-i".into());
+            args.push(asset.path.clone());
+        }
+    }
+
     // 2. 注册音频输入源
-    let audio_input_start_idx = video_segs.len();
+    let audio_input_start_idx = overlay_input_start_idx + overlay_clips.len();
     for (_clip, asset, _is_bgm) in &audio_clips {
         args.push("-i".into());
         args.push(asset.path.clone());
@@ -392,7 +433,7 @@ fn run_ffmpeg_export(
 
     // 4. 若需嵌入封面元数据缩略图，追加为最后一个输入流
     let thumb_input_idx = if let Some(tp) = &thumb_path {
-        let idx = video_segs.len()
+        let idx = audio_input_start_idx
             + audio_clips.len()
             + if dummy_silence_idx.is_some() { 1 } else { 0 };
         args.push("-i".into());
@@ -405,9 +446,10 @@ fn run_ffmpeg_export(
     // 5. 构建 filter_complex 计算图
     let mut filters: Vec<String> = Vec::new();
 
-    // 5a. 统一每个视频片段的分辨率、像素格式与帧率；视频片段支持播完后自动末帧定格对齐语音时长
+    // 5a. 统一每个视频片段的分辨率、像素格式与帧率；支持原生动画末帧定格与 Ken Burns 运镜
     for (i, seg) in video_segs.iter().enumerate() {
         let target_dur_s = (seg.duration_ms + seg.transition_ms) as f64 / 1000.0;
+        let frames = ((target_dur_s * fps as f64).round() as u64).max(2);
         if seg.is_video {
             filters.push(format!(
                 "[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,\
@@ -415,6 +457,32 @@ fn run_ffmpeg_export(
                  setsar=1,fps={fps},format=yuv420p,\
                  tpad=stop_mode=clone:stop_duration={target_dur_s:.3},\
                  trim=duration={target_dur_s:.3},setpts=PTS-STARTPTS[v{i}]"
+            ));
+        } else if seg.motion != MotionPreset::None {
+            // 先放大至 2 倍目标尺寸再执行 zoompan，显著消除像素阶梯抖动
+            let up_w = width * 2;
+            let up_h = height * 2;
+            let f_denom = (frames.saturating_sub(1)).max(1);
+            let zp = match seg.motion {
+                MotionPreset::ZoomInSlow => format!(
+                    "z='1+0.12*(on/{f_denom})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                ),
+                MotionPreset::ZoomOutSlow => format!(
+                    "z='1.12-0.12*(on/{f_denom})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                ),
+                MotionPreset::PanLeft => format!(
+                    "z='1.12':x='(iw-iw/zoom)*(1-on/{f_denom})':y='ih/2-(ih/zoom/2)'"
+                ),
+                MotionPreset::PanRight => format!(
+                    "z='1.12':x='(iw-iw/zoom)*(on/{f_denom})':y='ih/2-(ih/zoom/2)'"
+                ),
+                MotionPreset::None => unreachable!(),
+            };
+            filters.push(format!(
+                "[{i}:v]scale={up_w}:{up_h}:force_original_aspect_ratio=decrease,\
+                 pad={up_w}:{up_h}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,setsar=1,\
+                 zoompan={zp}:d={frames}:s={width}x{height}:fps={fps},\
+                 format=yuv420p,setpts=PTS-STARTPTS[v{i}]"
             ));
         } else {
             filters.push(format!(
@@ -458,6 +526,40 @@ fn run_ffmpeg_export(
         format!("[{current_label}]")
     };
 
+    // 5b-1. 叠加覆盖轨（Logo 水印 / 图片叠加 / 外部视频画中画），位于主画面之上、字幕之下
+    let mut composed_v_label = stitched_v_label;
+    for (k, (oc, asset)) in overlay_clips.iter().enumerate() {
+        let in_idx = overlay_input_start_idx + k;
+        let ov_w = ((width as f32 * oc.scale.clamp(0.05, 1.0)).round() as u32).max(24) & !1;
+        let alpha = oc.opacity.clamp(0.05, 1.0);
+        let start_s = oc.start_ms as f64 / 1000.0;
+        let end_s = (oc.start_ms + oc.duration_ms) as f64 / 1000.0;
+        let dur_s = oc.duration_ms as f64 / 1000.0;
+
+        let ov_lbl = format!("[ov{k}]");
+        let out_lbl = format!("[vo{k}]");
+        let x_expr = format!("(W*{:.4}-w/2)", oc.x.clamp(0.0, 1.0));
+        let y_expr = format!("(H*{:.4}-h/2)", oc.y.clamp(0.0, 1.0));
+
+        if asset.kind == AssetKind::Video {
+            filters.push(format!(
+                "[{in_idx}:v]scale={ov_w}:-2,format=rgba,colorchannelmixer=aa={alpha:.3},\
+                 trim=duration={dur_s:.3},setpts=PTS-STARTPTS+{start_s:.3}/TB{ov_lbl}"
+            ));
+        } else {
+            filters.push(format!(
+                "[{in_idx}:v]scale={ov_w}:-2,format=rgba,colorchannelmixer=aa={alpha:.3},\
+                 setpts=PTS-STARTPTS+{start_s:.3}/TB{ov_lbl}"
+            ));
+        }
+
+        filters.push(format!(
+            "{composed_v_label}{ov_lbl}overlay=x='{x_expr}':y='{y_expr}':\
+             enable='between(t,{start_s:.3},{end_s:.3})':eof_action=pass{out_lbl}"
+        ));
+        composed_v_label = out_lbl;
+    }
+
     // 5b-2. 若存在字幕轨道条目，则生成临时 ASS 文件并硬烧录到主视频画面
     let _ass_temp_file = if !project.timeline.subtitle_track.is_empty() {
         let ass_file = tempfile::Builder::new()
@@ -470,7 +572,7 @@ fn run_ffmpeg_export(
         bytes.extend_from_slice(ass_content.as_bytes());
         std::fs::write(ass_file.path(), bytes)?;
         let escaped = escape_ffmpeg_filter_path(ass_file.path());
-        filters.push(format!("{stitched_v_label}ass='{escaped}'[vsub]"));
+        filters.push(format!("{composed_v_label}ass='{escaped}'[vsub]"));
         Some(ass_file)
     } else {
         None
@@ -478,7 +580,7 @@ fn run_ffmpeg_export(
     let final_v_label = if _ass_temp_file.is_some() {
         "[vsub]".to_string()
     } else {
-        stitched_v_label
+        composed_v_label
     };
 
     // 5c. 音频轨道裁切、音量增益、淡入淡出、时间轴延迟定位、BGM 自动闪避与混音

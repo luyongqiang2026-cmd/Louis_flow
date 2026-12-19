@@ -6,10 +6,12 @@ import {
   Layers,
   Loader2,
   Music,
+  PictureInPicture2,
   Plus,
   Presentation,
   Radio,
   Trash2,
+  Video,
   Wand2,
 } from 'lucide-react';
 
@@ -18,6 +20,7 @@ import {
   pickAudioFiles,
   pickImageFiles,
   pickPresentationFile,
+  pickVideoFiles,
   toMediaUrl,
 } from '../lib/tauri';
 import { formatTimecode } from '../lib/time';
@@ -49,6 +52,7 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
   const removeCover = useProjectStore((s) => s.removeCover);
   const removeAsset = useProjectStore((s) => s.removeAsset);
   const appendAssetToMainTrack = useProjectStore((s) => s.appendAssetToMainTrack);
+  const addOverlayClip = useProjectStore((s) => s.addOverlayClip);
   const appendAudioToTrack = useProjectStore((s) => s.appendAudioToTrack);
   const autoMatchAllVoiceToSlides = useProjectStore((s) => s.autoMatchAllVoiceToSlides);
   const setSelection = useProjectStore((s) => s.setSelection);
@@ -95,6 +99,23 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
       );
     } catch (err) {
       showToast('error', `导入动画 PPT 失败：${String(err)}`);
+    } finally {
+      setBusyText(null);
+    }
+  };
+
+  // 导入外部视频文件（可插入主轨道或作为画中画覆盖轨）
+  const handleImportVideos = async () => {
+    try {
+      const paths = await pickVideoFiles(true);
+      if (paths.length === 0) return;
+      setBusyText('正在读取视频素材时长...');
+      const assets = await backend.importVideos(paths);
+      addAssetsAndSlides(assets, false);
+      setActiveTab('slides');
+      showToast('success', `已导入 ${assets.length} 个视频素材，悬停卡片可添加到主轨道或画中画覆盖轨`);
+    } catch (err) {
+      showToast('error', `导入视频失败：${String(err)}`);
     } finally {
       setBusyText(null);
     }
@@ -196,44 +217,51 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
       <div className="p-2.5 border-b border-[#252a35] space-y-2">
         {activeTab === 'slides' && (
           <div className="space-y-1.5">
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                onClick={handleImportPpt}
-                disabled={!!busyText}
-                className="py-2 px-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-violet-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-              >
-                <Presentation className="w-3.5 h-3.5" />
-                <span>导入 PPT</span>
-              </button>
+            <button
+              onClick={handleImportPpt}
+              disabled={!!busyText}
+              className="w-full py-2 px-2 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-100 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            >
+              <Presentation className="w-3.5 h-3.5" />
+              <span>导入 PPT（高清静态快剪）</span>
+            </button>
+            <div className="grid grid-cols-3 gap-1">
               <button
                 onClick={handleImportImages}
                 disabled={!!busyText}
-                className="py-2 px-2 rounded-lg bg-[#1c202a] hover:bg-[#242a37] border border-[#2d3342] text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                className="py-1.5 px-1 rounded-lg bg-[#1c202a] hover:bg-[#242a37] border border-[#2d3342] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
-                <ImageIcon className="w-3.5 h-3.5" />
-                <span>导入图片</span>
+                <ImageIcon className="w-3 h-3" />
+                <span>图片/Logo</span>
               </button>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
               <button
-                onClick={handleImportAnimatedPpt}
+                onClick={handleImportVideos}
                 disabled={!!busyText}
-                title="调用 PowerPoint COM 逐页保留原生动画导出 MP4 片段，导出时自动定格末帧对齐语音"
-                className="py-1.5 px-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                title="导入外部 MP4/MOV/WebM 视频（可插主轨道或画中画）"
+                className="py-1.5 px-1 rounded-lg bg-[#1c202a] hover:bg-[#242a37] border border-[#2d3342] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
-                <Film className="w-3 h-3" />
-                <span>导入动画 PPT</span>
+                <Video className="w-3 h-3" />
+                <span>外部视频</span>
               </button>
               <button
                 onClick={onOpenCueStudio}
                 disabled={!!busyText}
                 title="边听语音边按空格实时驱动 PPT 翻页/动画并记录卡点时长"
-                className="py-1.5 px-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                className="py-1.5 px-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
                 <Radio className="w-3 h-3" />
-                <span>听音卡点台</span>
+                <span>听音卡点</span>
               </button>
             </div>
+            <button
+              onClick={handleImportAnimatedPpt}
+              disabled={!!busyText}
+              title="调用 PowerPoint COM 逐页保留原生动画导出 MP4 片段，导出时自动定格末帧对齐语音"
+              className="w-full py-1.5 px-2 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            >
+              <Film className="w-3.5 h-3.5" />
+              <span>导入原生动画 PPT（保留动画）</span>
+            </button>
           </div>
         )}
 
@@ -339,6 +367,13 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
                         className="p-1.5 rounded-full bg-violet-500 text-white hover:bg-violet-400"
                       >
                         <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => addOverlayClip(asset.id)}
+                        title="添加到覆盖轨（Logo 水印 / 画中画）"
+                        className="p-1.5 rounded-full bg-fuchsia-600 text-white hover:bg-fuchsia-500"
+                      >
+                        <PictureInPicture2 className="w-3.5 h-3.5" />
                       </button>
                       {asset.kind === 'image' && (
                         <button

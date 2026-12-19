@@ -193,6 +193,29 @@ export function PreviewCanvas() {
         }
       }
 
+      // 计算静态图片 Ken Burns 运镜变换（与导出的 zoompan 公式保持一致）
+      const motionType = current.kind === 'main' ? (current.clip?.motion ?? 'none') : 'none';
+      const spanProgress = Math.max(
+        0,
+        Math.min(1, (playheadMs - current.startMs) / Math.max(1, current.durationMs))
+      );
+      let mScale = 1;
+      let mOffsetX = 0;
+      let mOffsetY = 0;
+      if (currentImg && motionType !== 'none') {
+        if (motionType === 'zoomInSlow') {
+          mScale = 1 + 0.12 * spanProgress;
+        } else if (motionType === 'zoomOutSlow') {
+          mScale = 1.12 - 0.12 * spanProgress;
+        } else if (motionType === 'panLeft') {
+          mScale = 1.12;
+          mOffsetX = (cw * 0.06) * (1 - 2 * spanProgress);
+        } else if (motionType === 'panRight') {
+          mScale = 1.12;
+          mOffsetX = -(cw * 0.06) * (1 - 2 * spanProgress);
+        }
+      }
+
       if (currentVid && currentVid.readyState >= 2) {
         if (inTransition && transCfg?.type === 'fade') {
           ctx.save();
@@ -206,10 +229,10 @@ export function PreviewCanvas() {
         if (inTransition && transCfg?.type === 'fade') {
           ctx.save();
           ctx.globalAlpha = 1 - transProgress;
-          drawCoverFit(ctx, currentImg, cw, ch);
+          drawCoverFit(ctx, currentImg, cw, ch, mScale, mOffsetX, mOffsetY);
           ctx.restore();
         } else {
-          drawCoverFit(ctx, currentImg, cw, ch);
+          drawCoverFit(ctx, currentImg, cw, ch, mScale, mOffsetX, mOffsetY);
         }
       }
 
@@ -253,6 +276,48 @@ export function PreviewCanvas() {
           }
           ctx.restore();
         }
+      }
+
+      // 实时叠加覆盖轨（Logo 水印 / 图片叠加 / 外部视频画中画），位于主画面之上、字幕之下
+      for (const oc of project.timeline.overlayTrack) {
+        if (playheadMs < oc.startMs || playheadMs > oc.startMs + oc.durationMs) continue;
+        const ovAsset = assetMap.get(oc.assetId);
+        if (!ovAsset) continue;
+
+        const targetW = cw * Math.max(0.05, Math.min(1, oc.scale));
+        const cx = cw * Math.max(0, Math.min(1, oc.x));
+        const cy = ch * Math.max(0, Math.min(1, oc.y));
+
+        ctx.save();
+        ctx.globalAlpha = Math.max(0.05, Math.min(1, oc.opacity));
+
+        if (ovAsset.kind === 'video') {
+          const ovVid = getVideo(ovAsset.id, render);
+          if (ovVid && ovVid.readyState >= 2) {
+            const relS = Math.max(0, (playheadMs - oc.startMs) / 1000);
+            const maxS = Math.max(0.05, (ovVid.duration || relS) - 0.04);
+            const tSec = Math.min(relS, maxS);
+            if (Math.abs(ovVid.currentTime - tSec) > 0.14) {
+              try {
+                ovVid.currentTime = tSec;
+              } catch {
+                // 忽略缓冲阶段 Seek
+              }
+            }
+            const aspect = ovVid.videoHeight / Math.max(1, ovVid.videoWidth);
+            const targetH = targetW * aspect;
+            ctx.drawImage(ovVid, cx - targetW / 2, cy - targetH / 2, targetW, targetH);
+          }
+        } else {
+          const ovImg = getImage(ovAsset.id, render);
+          if (ovImg) {
+            const aspect = ovImg.naturalHeight / Math.max(1, ovImg.naturalWidth);
+            const targetH = targetW * aspect;
+            ctx.drawImage(ovImg, cx - targetW / 2, cy - targetH / 2, targetW, targetH);
+          }
+        }
+
+        ctx.restore();
       }
 
       // 右上角微标指示当前画面标签
@@ -329,6 +394,7 @@ export function PreviewCanvas() {
     project.cover.transition,
     project.meta.width,
     project.meta.height,
+    project.timeline.overlayTrack,
     project.timeline.subtitleTrack,
     assetMap,
   ]);

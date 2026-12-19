@@ -148,10 +148,18 @@ async fn cmd_import_ppt(
     ppt_engine::import_presentation(app, source_path, target_width, target_height).await
 }
 
-/// 批量导入图片文件（封面图或幻灯片图片）
+/// 批量导入图片文件（封面图、幻灯片图片或 Logo 水印）
 #[tauri::command]
 async fn cmd_import_images(paths: Vec<String>) -> AppResult<Vec<Asset>> {
     tokio::task::spawn_blocking(move || project_store::import_image_files(paths))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 批量导入外部视频文件（插播或画中画覆盖轨）
+#[tauri::command]
+async fn cmd_import_videos(paths: Vec<String>) -> AppResult<Vec<Asset>> {
+    tokio::task::spawn_blocking(move || project_store::import_video_files(paths))
         .await
         .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
 }
@@ -204,6 +212,7 @@ pub fn run() {
             cmd_cue_action,
             cmd_finish_cue_session,
             cmd_import_images,
+            cmd_import_videos,
             cmd_import_audio,
             cmd_save_project,
             cmd_load_project,

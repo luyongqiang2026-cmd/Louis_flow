@@ -26,6 +26,9 @@ export function InspectorPanel() {
   const updateMainClip = useProjectStore((s) => s.updateMainClip);
   const deleteMainClip = useProjectStore((s) => s.deleteMainClip);
   const duplicateMainClip = useProjectStore((s) => s.duplicateMainClip);
+  const updateOverlayClip = useProjectStore((s) => s.updateOverlayClip);
+  const fitOverlayToFullTimeline = useProjectStore((s) => s.fitOverlayToFullTimeline);
+  const deleteOverlayClip = useProjectStore((s) => s.deleteOverlayClip);
   const syncSlideDurationToLinkedAudio = useProjectStore(
     (s) => s.syncSlideDurationToLinkedAudio
   );
@@ -60,21 +63,28 @@ export function InspectorPanel() {
       ? project.timeline.subtitleTrack.find((item) => item.id === selection.id)
       : undefined;
 
+  const selectedOverlay =
+    selection.kind === 'overlay'
+      ? project.timeline.overlayTrack.find((item) => item.id === selection.id)
+      : undefined;
+
   return (
     <aside className="w-[290px] shrink-0 bg-[#14171d] border-l border-[#252a35] flex flex-col min-h-0">
       <div className="h-9 shrink-0 px-3 border-b border-[#252a35] flex items-center justify-between bg-[#111318]">
         <span className="text-[11px] font-semibold tracking-wide text-zinc-300 uppercase">
           {selection.kind === 'main'
             ? '画面属性'
-            : selection.kind === 'voice'
-              ? '配音属性'
-              : selection.kind === 'bgm'
-                ? 'BGM 属性'
-                : selection.kind === 'subtitle'
-                  ? '字幕属性与样式'
-                  : selection.kind === 'cover'
-                    ? '封面片头属性'
-                    : '工程属性'}
+            : selection.kind === 'overlay'
+              ? '水印 / 画中画属性'
+              : selection.kind === 'voice'
+                ? '配音属性'
+                : selection.kind === 'bgm'
+                  ? 'BGM 属性'
+                  : selection.kind === 'subtitle'
+                    ? '字幕属性与样式'
+                    : selection.kind === 'cover'
+                      ? '封面片头属性'
+                      : '工程属性'}
         </span>
       </div>
 
@@ -177,7 +187,7 @@ export function InspectorPanel() {
 
             <div className="space-y-1.5">
               <label className="text-[11px] text-zinc-400 block">
-                运镜预设（M4 导出渲染生效）
+                运镜预设（实时预览 + 导出平滑渲染）
               </label>
               <select
                 value={selectedMain.motion}
@@ -563,8 +573,184 @@ export function InspectorPanel() {
           </>
         )}
 
+        {/* 选中覆盖轨（Logo 水印 / 画中画视频） */}
+        {selectedOverlay && (
+          <>
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">素材名称</div>
+              <div className="text-xs font-medium text-zinc-100 break-all">
+                {selectedOverlay.label}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-400 block">快捷位置预设</label>
+              <div className="grid grid-cols-3 gap-1">
+                {[
+                  { label: '左上', x: 0.12, y: 0.12 },
+                  { label: '中上', x: 0.5, y: 0.12 },
+                  { label: '右上', x: 0.88, y: 0.12 },
+                  { label: '左中', x: 0.12, y: 0.5 },
+                  { label: '居中', x: 0.5, y: 0.5 },
+                  { label: '右中', x: 0.88, y: 0.5 },
+                  { label: '左下', x: 0.12, y: 0.82 },
+                  { label: '中下', x: 0.5, y: 0.82 },
+                  { label: '右下', x: 0.88, y: 0.82 },
+                ].map((pos) => (
+                  <button
+                    key={pos.label}
+                    onClick={() =>
+                      updateOverlayClip(selectedOverlay.id, { x: pos.x, y: pos.y })
+                    }
+                    className="py-1 rounded bg-[#1b1f29] hover:bg-fuchsia-500/25 border border-[#2a3140] hover:border-fuchsia-400/50 text-[10px] text-zinc-200 transition"
+                  >
+                    {pos.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-zinc-400">
+                  <span>大小（占画幅宽度）</span>
+                  <span className="tabular-nums text-fuchsia-300">
+                    {Math.round(selectedOverlay.scale * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={0.85}
+                  step={0.01}
+                  value={selectedOverlay.scale}
+                  onChange={(e) =>
+                    updateOverlayClip(
+                      selectedOverlay.id,
+                      { scale: Number(e.target.value) },
+                      false
+                    )
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-zinc-400">
+                  <span>不透明度</span>
+                  <span className="tabular-nums text-zinc-200">
+                    {Math.round(selectedOverlay.opacity * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  value={selectedOverlay.opacity}
+                  onChange={(e) =>
+                    updateOverlayClip(
+                      selectedOverlay.id,
+                      { opacity: Number(e.target.value) },
+                      false
+                    )
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">水平 X</label>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.95}
+                    step={0.01}
+                    value={selectedOverlay.x}
+                    onChange={(e) =>
+                      updateOverlayClip(
+                        selectedOverlay.id,
+                        { x: Number(e.target.value) },
+                        false
+                      )
+                    }
+                    className="w-full"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400">垂直 Y</label>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.95}
+                    step={0.01}
+                    value={selectedOverlay.y}
+                    onChange={(e) =>
+                      updateOverlayClip(
+                        selectedOverlay.id,
+                        { y: Number(e.target.value) },
+                        false
+                      )
+                    }
+                    className="w-full"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">开始时间 (s)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.1}
+                  value={(selectedOverlay.startMs / 1000).toFixed(1)}
+                  onChange={(e) =>
+                    updateOverlayClip(selectedOverlay.id, {
+                      startMs: Math.max(0, Math.round((Number(e.target.value) || 0) * 1000)),
+                    })
+                  }
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">持续时长 (s)</label>
+                <input
+                  type="number"
+                  min={0.3}
+                  step={0.1}
+                  value={(selectedOverlay.durationMs / 1000).toFixed(1)}
+                  onChange={(e) =>
+                    updateOverlayClip(selectedOverlay.id, {
+                      durationMs: Math.max(300, Math.round((Number(e.target.value) || 1) * 1000)),
+                    })
+                  }
+                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+            </div>
+
+            <button
+              onClick={() => fitOverlayToFullTimeline(selectedOverlay.id)}
+              className="w-full py-1.5 rounded-md bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-500/35 text-fuchsia-200 text-[11px] transition"
+            >
+              一键铺满整片时长（常驻水印）
+            </button>
+
+            <button
+              onClick={() => deleteOverlayClip(selectedOverlay.id)}
+              className="w-full py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>移除水印 / 画中画</span>
+            </button>
+          </>
+        )}
+
         {/* 选中封面或未选中片段 -> 展示封面与工程规格 */}
-        {!selectedMain && !selectedAudio && !selectedSubtitle && (
+        {!selectedMain && !selectedAudio && !selectedSubtitle && !selectedOverlay && (
           <>
             <div className="space-y-2.5">
               <div className="text-[11px] font-semibold text-zinc-300">封面片头设置</div>

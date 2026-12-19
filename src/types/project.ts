@@ -237,6 +237,7 @@ export type Selection =
   | { kind: 'none' }
   | { kind: 'cover' }
   | { kind: 'main'; id: string }
+  | { kind: 'overlay'; id: string }
   | { kind: 'voice'; id: string }
   | { kind: 'bgm'; id: string }
   | { kind: 'subtitle'; id: string };

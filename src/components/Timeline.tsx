@@ -4,6 +4,7 @@ import {
   Film,
   Mic,
   Music,
+  PictureInPicture2,
   Plus,
   Scissors,
   Sparkles,
@@ -52,6 +53,8 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const updateMainClip = useProjectStore((s) => s.updateMainClip);
   const moveMainClip = useProjectStore((s) => s.moveMainClip);
   const deleteMainClip = useProjectStore((s) => s.deleteMainClip);
+  const updateOverlayClip = useProjectStore((s) => s.updateOverlayClip);
+  const deleteOverlayClip = useProjectStore((s) => s.deleteOverlayClip);
   const updateAudioClip = useProjectStore((s) => s.updateAudioClip);
   const deleteAudioClip = useProjectStore((s) => s.deleteAudioClip);
   const addSubtitleAtPlayhead = useProjectStore((s) => s.addSubtitleAtPlayhead);
@@ -182,10 +185,54 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     window.addEventListener('pointerup', handleUp);
   };
 
+  // 覆盖轨片段水平移动与右边缘调时长
+  const startDragOverlayClip = (
+    e: React.PointerEvent,
+    clipId: string,
+    initialStartMs: number
+  ) => {
+    e.stopPropagation();
+    setSelection({ kind: 'overlay', id: clipId });
+    const startX = e.clientX;
+    const handleMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const nextStart = Math.max(0, Math.round(initialStartMs + pxToMs(dx)));
+      updateOverlayClip(clipId, { startMs: nextStart }, false);
+    };
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
+
+  const startResizeOverlayClip = (
+    e: React.PointerEvent,
+    clipId: string,
+    initialDurationMs: number
+  ) => {
+    e.stopPropagation();
+    const startX = e.clientX;
+    const handleMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const nextDur = Math.max(300, Math.round(initialDurationMs + pxToMs(dx)));
+      updateOverlayClip(clipId, { durationMs: nextDur }, false);
+    };
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
+
   // 删除当前选中片段
   const handleDeleteSelected = () => {
     if (selection.kind === 'main') {
       deleteMainClip(selection.id);
+    } else if (selection.kind === 'overlay') {
+      deleteOverlayClip(selection.id);
     } else if (selection.kind === 'voice' || selection.kind === 'bgm') {
       deleteAudioClip(selection.kind, selection.id);
     } else if (selection.kind === 'subtitle') {
@@ -199,7 +246,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   );
 
   return (
-    <section className="h-[280px] shrink-0 bg-[#12151b] border-t border-[#252a35] flex flex-col select-none">
+    <section className="h-[314px] shrink-0 bg-[#12151b] border-t border-[#252a35] flex flex-col select-none">
       {/* 时间轴工具栏 */}
       <div className="h-9 shrink-0 px-3 bg-[#161922] border-b border-[#252a35] flex items-center justify-between gap-3">
         <div className="flex items-center gap-1.5">
@@ -288,6 +335,10 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             <Captions className="w-3.5 h-3.5 text-sky-400" />
             <span>字幕轨</span>
           </div>
+          <div className="h-[34px] border-b border-[#1f2430] px-2.5 flex items-center gap-1.5 text-[11px] text-fuchsia-200">
+            <PictureInPicture2 className="w-3.5 h-3.5 text-fuchsia-400" />
+            <span>覆盖轨</span>
+          </div>
           <div className="h-[68px] border-b border-[#1f2430] px-2.5 flex items-center gap-1.5 text-[11px] text-zinc-200 font-medium">
             <Film className="w-3.5 h-3.5 text-violet-400" />
             <span>主画面</span>
@@ -365,6 +416,49 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                       }`}
                     >
                       <span className="truncate">{sub.text}</span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* 覆盖轨道（Logo 水印 / 图片叠加 / 外部视频画中画） */}
+            <div
+              onClick={() => setSelection({ kind: 'none' })}
+              className="h-[34px] border-b border-[#1d212b] relative bg-[#12101a]"
+            >
+              {project.timeline.overlayTrack.length === 0 ? (
+                <div className="h-full px-3 flex items-center text-[10px] text-zinc-600">
+                  在左侧素材卡片悬停点击画中画图标，可叠加 Logo 水印或外部视频
+                </div>
+              ) : (
+                project.timeline.overlayTrack.map((oc) => {
+                  const left = msToPx(oc.startMs);
+                  const width = Math.max(24, msToPx(oc.durationMs));
+                  const isSelected =
+                    selection.kind === 'overlay' && selection.id === oc.id;
+                  return (
+                    <div
+                      key={oc.id}
+                      onPointerDown={(e) =>
+                        startDragOverlayClip(e, oc.id, oc.startMs)
+                      }
+                      onClick={(e) => e.stopPropagation()}
+                      style={{ left, width }}
+                      className={`absolute top-1 bottom-1 rounded px-1.5 flex items-center text-[10px] truncate cursor-grab active:cursor-grabbing border transition ${
+                        isSelected
+                          ? 'bg-fuchsia-500/35 border-fuchsia-300 text-white ring-1 ring-fuchsia-300/70'
+                          : 'bg-fuchsia-950/60 border-fuchsia-500/45 text-fuchsia-100 hover:border-fuchsia-300/70'
+                      }`}
+                    >
+                      <span className="truncate pr-2">{oc.label}</span>
+                      <div
+                        onPointerDown={(e) =>
+                          startResizeOverlayClip(e, oc.id, oc.durationMs)
+                        }
+                        title="拖动调整水印/画中画持续时长"
+                        className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-fuchsia-300/70"
+                      />
                     </div>
                   );
                 })
