@@ -467,10 +467,7 @@ pub async fn call_cloud_text(cfg: &CloudApiConfig, prompt: &str, max_secs: u64) 
         }
 
         let parsed: Value = serde_json::from_str(&text_body)?;
-        return Ok(parsed["candidates"][0]["content"]["parts"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .to_string());
+        return Ok(extract_google_reply_text(&parsed));
     }
 
     // OpenAI 兼容协议（含 DeepSeek / SiliconFlow / Vertex OpenAI 网关等）
@@ -518,6 +515,30 @@ pub async fn call_cloud_text(cfg: &CloudApiConfig, prompt: &str, max_secs: u64) 
         .as_str()
         .unwrap_or("")
         .to_string())
+}
+
+/// 提取 Google generateContent 响应文本，自动跳过思考模型（reasoning: true）的 thought 块
+fn extract_google_reply_text(parsed: &Value) -> String {
+    let Some(parts) = parsed["candidates"][0]["content"]["parts"].as_array() else {
+        return String::new();
+    };
+    let mut non_thought = Vec::new();
+    let mut all_text = Vec::new();
+    for part in parts {
+        let Some(t) = part["text"].as_str() else {
+            continue;
+        };
+        all_text.push(t);
+        let is_thought = part["thought"].as_bool().unwrap_or(false);
+        if !is_thought {
+            non_thought.push(t);
+        }
+    }
+    if !non_thought.is_empty() {
+        non_thought.join("")
+    } else {
+        all_text.join("")
+    }
 }
 
 /// 测试用户配置的云端 API Key 是否可正常连通
@@ -895,5 +916,20 @@ mod tests {
             build_google_generate_url(&studio),
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
         );
+    }
+
+    #[test]
+    fn test_extract_google_reply_skips_thought_parts() {
+        let sample = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "thought": true, "text": "内部思考过程..." },
+                        { "text": "[0, 4, 9]" }
+                    ]
+                }
+            }]
+        });
+        assert_eq!(extract_google_reply_text(&sample), "[0, 4, 9]");
     }
 }

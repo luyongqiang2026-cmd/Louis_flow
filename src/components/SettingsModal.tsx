@@ -525,7 +525,7 @@ export function SettingsModal({
                     }}
                     className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
                   >
-                    <option value="google-cloud-vertex">Google Cloud Vertex AI (API Key)</option>
+                    <option value="google-cloud-vertex">Google Cloud Vertex AI (Agent Platform)</option>
                     <option value="gemini">Google AI Studio Gemini API</option>
                     <option value="openai">OpenAI 兼容接口（含 DeepSeek 等）</option>
                   </select>
