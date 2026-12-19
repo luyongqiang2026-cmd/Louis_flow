@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef } from 'react';
 import {
+  Monitor,
   Pause,
   Play,
   SkipBack,
   SkipForward,
-  Monitor,
   Smartphone,
 } from 'lucide-react';
 
@@ -14,11 +14,18 @@ import { useProjectStore } from '../store/useProjectStore';
 
 /**
  * 中央实时预览画布与播控条
- * 基于 HTML5 Canvas 根据 playheadMs 实时绘制当前画面与转场预览（支持淡入/叠化/擦除/推移/缩放），
- * 与 FFmpeg 离线导出使用同一套时间区间计算逻辑，做到所见即所得。
+ * 基于 HTML5 Canvas 根据 playheadMs 实时合成画面（支持封面片头、静态 PPT + Ken Burns 运镜、
+ * 原生动画 PPT 视频片段 + 末帧无缝定格、Logo 水印/画中画覆盖轨与 ASS 同款字幕叠加）。
+ *
+ * 防闪烁关键设计：
+ * 1. 所有媒体事件回调（onload/onloadeddata/onseeked）一律通过 renderLatestRef 调用最新渲染函数，
+ *    彻底杜绝过期闭包用旧 playheadMs 回闪画面。
+ * 2. 提前预加载相邻视频片段的首帧（preload="auto" + currentTime=0 就绪），切页零黑屏等待。
+ * 3. 切入新视频片段时先校正到目标起始秒数再 play()，避免先闪一帧上次播完停留的末帧。
+ * 4. 离屏 lastFrameCanvas 双缓冲兜底，任何 seeking/buffering 瞬间都保留上一有效帧。
  *
  * @author luyongqiang
- * @date 2026-12-19
+ * @date 2026-12-20
  */
 
 export function PreviewCanvas() {
@@ -34,6 +41,10 @@ export function PreviewCanvas() {
   const lastFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const videoCacheRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  /** 记录上一帧激活的主轨道片段 ID，用于精准识别“刚切页”时机 */
+  const prevSpanIdRef = useRef<string | null>(null);
+  /** 始终指向最新 render 闭包，杜绝媒体回调捕获过期 playheadMs 造成回闪 */
+  const renderLatestRef = useRef<() => void>(() => {});
 
   const spans = useMemo(
     () => buildMainSpans(project.cover, project.timeline.mainTrack),
@@ -73,23 +84,6 @@ export function PreviewCanvas() {
     ctx.drawImage(img, x, y, drawW, drawH);
   };
 
-  // 获取或懒加载 HTMLVideoElement（用于原生动画 PPT 视频片段实时预览与末帧定格）
-  const getVideo = (assetId: string, onReady: () => void): HTMLVideoElement | null => {
-    const asset = assetMap.get(assetId);
-    if (!asset || asset.kind !== 'video') return null;
-    const cached = videoCacheRef.current.get(asset.path);
-    if (cached) return cached;
-    const vid = document.createElement('video');
-    vid.muted = true;
-    vid.playsInline = true;
-    vid.preload = 'auto';
-    vid.src = toMediaUrl(asset.path);
-    vid.onloadeddata = onReady;
-    vid.onseeked = onReady;
-    videoCacheRef.current.set(asset.path, vid);
-    return vid;
-  };
-
   // 按等比居中绘制 HTMLVideoElement
   const drawVideoFit = (
     ctx: CanvasRenderingContext2D,
@@ -110,8 +104,29 @@ export function PreviewCanvas() {
     ctx.drawImage(vid, (cw - drawW) / 2, (ch - drawH) / 2, drawW, drawH);
   };
 
-  // 获取或懒加载 HTMLImageElement
-  const getImage = (assetId: string, onLoad: () => void): HTMLImageElement | null => {
+  // 获取或预创建 HTMLVideoElement（回调一律走 renderLatestRef，绝不捕获过期状态）
+  const ensureVideo = (assetId: string): HTMLVideoElement | null => {
+    const asset = assetMap.get(assetId);
+    if (!asset || asset.kind !== 'video') return null;
+    const cached = videoCacheRef.current.get(asset.path);
+    if (cached) return cached;
+
+    const vid = document.createElement('video');
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    vid.src = toMediaUrl(asset.path);
+    const triggerLatest = () => renderLatestRef.current();
+    vid.onloadeddata = triggerLatest;
+    vid.oncanplay = triggerLatest;
+    vid.onseeked = triggerLatest;
+    vid.load();
+    videoCacheRef.current.set(asset.path, vid);
+    return vid;
+  };
+
+  // 获取或懒加载 HTMLImageElement（回调一律走 renderLatestRef）
+  const ensureImage = (assetId: string): HTMLImageElement | null => {
     const asset = assetMap.get(assetId);
     if (!asset || asset.kind === 'video') return null;
     const cached = imgCacheRef.current.get(asset.path);
@@ -119,12 +134,33 @@ export function PreviewCanvas() {
       return cached.complete && cached.naturalWidth > 0 ? cached : null;
     }
     const img = new Image();
-    img.onload = onLoad;
+    img.onload = () => renderLatestRef.current();
     img.src = toMediaUrl(asset.path);
     imgCacheRef.current.set(asset.path, img);
     return null;
   };
 
+  // 预先为工程内的所有动画/视频素材创建解码器缓存（避免切页瞬间从零加载导致闪黑）
+  useEffect(() => {
+    const validPaths = new Set<string>();
+    for (const asset of project.assets) {
+      if (asset.kind === 'video') {
+        validPaths.add(asset.path);
+        ensureVideo(asset.id);
+      }
+    }
+    // 清理已经从工程删除的旧视频实例
+    videoCacheRef.current.forEach((v, path) => {
+      if (!validPaths.has(path)) {
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+        videoCacheRef.current.delete(path);
+      }
+    });
+  }, [project.assets]);
+
+  // 始终更新最新渲染函数引用并触发本次绘制
   useEffect(() => {
     const render = () => {
       const canvas = canvasRef.current;
@@ -136,6 +172,7 @@ export function PreviewCanvas() {
       const ch = canvas.height;
 
       if (spans.length === 0) {
+        prevSpanIdRef.current = null;
         ctx.fillStyle = '#0b0d11';
         ctx.fillRect(0, 0, cw, ch);
         ctx.fillStyle = '#52525b';
@@ -152,15 +189,20 @@ export function PreviewCanvas() {
       let idx = spans.findIndex((s) => playheadMs >= s.startMs && playheadMs < s.endMs);
       if (idx === -1) idx = spans.length - 1;
       const current = spans[idx];
+      const justSwitched = prevSpanIdRef.current !== current.id;
+      prevSpanIdRef.current = current.id;
+
       const currentAsset = assetMap.get(current.assetId);
       const currentImg =
-        currentAsset?.kind !== 'video' ? getImage(current.assetId, render) : null;
+        currentAsset?.kind !== 'video' ? ensureImage(current.assetId) : null;
       const currentVid =
-        currentAsset?.kind === 'video' ? getVideo(current.assetId, render) : null;
+        currentAsset?.kind === 'video' ? ensureVideo(current.assetId) : null;
 
-      // 收集本帧需要保持活跃的视频路径，自动暂停其他非当前视频释放核显解码资源
+      // 收集本帧活跃视频路径，自动暂停其他非活跃视频并提前预停在 0s 备战下一页
       const activeVideoPaths = new Set<string>();
       if (currentAsset?.kind === 'video') activeVideoPaths.add(currentAsset.path);
+      const nextSpan = spans[idx + 1];
+      const nextAsset = nextSpan ? assetMap.get(nextSpan.assetId) : undefined;
       for (const oc of project.timeline.overlayTrack) {
         if (playheadMs >= oc.startMs && playheadMs <= oc.startMs + oc.durationMs) {
           const oa = assetMap.get(oc.assetId);
@@ -168,12 +210,27 @@ export function PreviewCanvas() {
         }
       }
       videoCacheRef.current.forEach((v, path) => {
-        if (!activeVideoPaths.has(path) && !v.paused) {
-          v.pause();
+        if (!activeVideoPaths.has(path)) {
+          if (!v.paused) v.pause();
+          // 提前把下一页视频复位到开头，确保切入瞬间不会先闪一帧旧尾帧
+          if (
+            nextAsset?.kind === 'video' &&
+            nextAsset.path === path &&
+            v.readyState >= 1 &&
+            !v.seeking &&
+            v.currentTime > 0.08
+          ) {
+            try {
+              v.currentTime = 0;
+            } catch {
+              // 忽略复位异常
+            }
+          }
         }
       });
 
-      // 原生动画/视频片段：播放态调用 vid.play() 让解码器原生丝滑出帧，绝不频繁硬 seek
+      // 驱动当前主视频播放 / 定格 / 切页精准校准
+      let videoReadyToDraw = false;
       if (currentVid && currentVid.readyState >= 1) {
         const relSec = Math.max(0, (playheadMs - current.startMs) / 1000);
         const vidDur =
@@ -183,27 +240,29 @@ export function PreviewCanvas() {
         const maxSec = vidDur > 0 ? Math.max(0.05, vidDur - 0.04) : relSec;
         const targetSec = Math.min(relSec, maxSec);
         const inHoldTail = vidDur > 0 && relSec >= maxSec;
+        const drift = Math.abs(currentVid.currentTime - targetSec);
 
         if (isPlaying && !inHoldTail) {
-          // 播放态仅在严重漂移（>0.38s）或刚开始时执行一次校准 seek
-          if (Math.abs(currentVid.currentTime - targetSec) > 0.38 && !currentVid.seeking) {
-            try {
-              currentVid.currentTime = targetSec;
-            } catch {
-              // 忽略缓冲中 seek 异常
+          // 刚切入本页且误差 >0.1s 时立即精准复位到开头，避免先闪一帧旧位置画面
+          if ((justSwitched && drift > 0.1) || drift > 0.45) {
+            if (!currentVid.seeking) {
+              try {
+                currentVid.currentTime = targetSec;
+              } catch {
+                // 忽略缓冲中 seek 异常
+              }
             }
           }
-          if (currentVid.paused) {
+          if (currentVid.paused && !currentVid.seeking) {
             currentVid.play().catch(() => {
-              // 忽略 WebView 自动播放瞬时拒绝
+              // 忽略 WebView 瞬时拒绝播放
             });
           }
         } else {
-          // 暂停态或进入动画播完后的定格区间：暂停并精确停在对应帧
           if (!currentVid.paused) {
             currentVid.pause();
           }
-          if (Math.abs(currentVid.currentTime - targetSec) > 0.08 && !currentVid.seeking) {
+          if (drift > 0.08 && !currentVid.seeking) {
             try {
               currentVid.currentTime = targetSec;
             } catch {
@@ -211,29 +270,16 @@ export function PreviewCanvas() {
             }
           }
         }
+
+        // 若刚切页且位置尚未复位好（drift 过大或仍在 seeking），暂留上一帧防闪烁
+        videoReadyToDraw =
+          currentVid.readyState >= 2 &&
+          currentVid.videoWidth > 0 &&
+          !currentVid.seeking &&
+          !(justSwitched && drift > 0.25);
       }
 
-      // 离屏帧缓存：当视频尚在 seeking 或缓冲中时保留上一帧，彻底杜绝闪黑
-      let drewMain = false;
-      const canDrawVideo =
-        currentVid &&
-        currentVid.readyState >= 2 &&
-        currentVid.videoWidth > 0 &&
-        !currentVid.seeking;
-
-      if (canDrawVideo || currentImg) {
-        ctx.fillStyle = '#0b0d11';
-        ctx.fillRect(0, 0, cw, ch);
-        drewMain = true;
-      } else if (lastFrameCanvasRef.current) {
-        ctx.drawImage(lastFrameCanvasRef.current, 0, 0, cw, ch);
-      } else {
-        ctx.fillStyle = '#0b0d11';
-        ctx.fillRect(0, 0, cw, ch);
-      }
-
-      // 计算转场进度（如果处于本片段末尾且有下一个片段）
-      const nextSpan = spans[idx + 1];
+      // 计算转场进度
       const transCfg =
         current.kind === 'cover'
           ? project.cover.transition
@@ -254,7 +300,7 @@ export function PreviewCanvas() {
         }
       }
 
-      // 计算静态图片 Ken Burns 运镜变换（与导出的 zoompan 公式保持一致）
+      // 计算静态图片 Ken Burns 运镜变换
       const motionType = current.kind === 'main' ? (current.clip?.motion ?? 'none') : 'none';
       const spanProgress = Math.max(
         0,
@@ -270,35 +316,40 @@ export function PreviewCanvas() {
           mScale = 1.12 - 0.12 * spanProgress;
         } else if (motionType === 'panLeft') {
           mScale = 1.12;
-          mOffsetX = (cw * 0.06) * (1 - 2 * spanProgress);
+          mOffsetX = cw * 0.06 * (1 - 2 * spanProgress);
         } else if (motionType === 'panRight') {
           mScale = 1.12;
-          mOffsetX = -(cw * 0.06) * (1 - 2 * spanProgress);
+          mOffsetX = -cw * 0.06 * (1 - 2 * spanProgress);
         }
       }
 
-      if (canDrawVideo && currentVid) {
-        if (inTransition && transCfg?.type === 'fade') {
-          ctx.save();
-          ctx.globalAlpha = 1 - transProgress;
-          drawVideoFit(ctx, currentVid, cw, ch);
-          ctx.restore();
-        } else {
-          drawVideoFit(ctx, currentVid, cw, ch);
-        }
-      } else if (currentImg) {
-        if (inTransition && transCfg?.type === 'fade') {
-          ctx.save();
-          ctx.globalAlpha = 1 - transProgress;
-          drawCoverFit(ctx, currentImg, cw, ch, mScale, mOffsetX, mOffsetY);
-          ctx.restore();
-        } else {
-          drawCoverFit(ctx, currentImg, cw, ch, mScale, mOffsetX, mOffsetY);
-        }
-      }
+      // 双缓冲防黑屏：只有主画面真实就绪才清屏绘制，否则稳定保留上一帧
+      const hasReadyMain = Boolean(videoReadyToDraw || currentImg);
+      if (hasReadyMain) {
+        ctx.fillStyle = '#0b0d11';
+        ctx.fillRect(0, 0, cw, ch);
 
-      // 将本帧主画面备份到离屏 canvas，供下次 video seek 过渡防黑屏使用
-      if (drewMain) {
+        if (videoReadyToDraw && currentVid) {
+          if (inTransition && transCfg?.type === 'fade') {
+            ctx.save();
+            ctx.globalAlpha = 1 - transProgress;
+            drawVideoFit(ctx, currentVid, cw, ch);
+            ctx.restore();
+          } else {
+            drawVideoFit(ctx, currentVid, cw, ch);
+          }
+        } else if (currentImg) {
+          if (inTransition && transCfg?.type === 'fade') {
+            ctx.save();
+            ctx.globalAlpha = 1 - transProgress;
+            drawCoverFit(ctx, currentImg, cw, ch, mScale, mOffsetX, mOffsetY);
+            ctx.restore();
+          } else {
+            drawCoverFit(ctx, currentImg, cw, ch, mScale, mOffsetX, mOffsetY);
+          }
+        }
+
+        // 将本帧主画面写入离屏备份（不包含右上角角标/字幕，避免残影）
         let backup = lastFrameCanvasRef.current;
         if (!backup || backup.width !== cw || backup.height !== ch) {
           backup = document.createElement('canvas');
@@ -310,42 +361,55 @@ export function PreviewCanvas() {
         if (bctx) {
           bctx.drawImage(canvas, 0, 0);
         }
+      } else if (lastFrameCanvasRef.current) {
+        ctx.drawImage(lastFrameCanvasRef.current, 0, 0, cw, ch);
+      } else {
+        ctx.fillStyle = '#0b0d11';
+        ctx.fillRect(0, 0, cw, ch);
       }
 
-      // 绘制转场进入的下一帧预览
+      // 绘制转场进入的下一画面（同时兼容静态图与原生动画视频）
       if (inTransition && nextSpan && transCfg) {
-        const nextImg = getImage(nextSpan.assetId, render);
-        if (nextImg) {
+        const nextImg = nextAsset?.kind !== 'video' ? ensureImage(nextSpan.assetId) : null;
+        const nextVid = nextAsset?.kind === 'video' ? ensureVideo(nextSpan.assetId) : null;
+        const drawNext = (scale = 1, ox = 0, oy = 0) => {
+          if (nextVid && nextVid.readyState >= 2 && nextVid.videoWidth > 0) {
+            drawVideoFit(ctx, nextVid, cw, ch);
+          } else if (nextImg) {
+            drawCoverFit(ctx, nextImg, cw, ch, scale, ox, oy);
+          }
+        };
+        if (nextImg || (nextVid && nextVid.readyState >= 2)) {
           ctx.save();
           switch (transCfg.type) {
             case 'dissolve':
               ctx.globalAlpha = transProgress;
-              drawCoverFit(ctx, nextImg, cw, ch);
+              drawNext();
               break;
             case 'fade':
               if (transProgress > 0.5) {
                 ctx.globalAlpha = (transProgress - 0.5) * 2;
-                drawCoverFit(ctx, nextImg, cw, ch);
+                drawNext();
               }
               break;
             case 'wipeLeft':
               ctx.beginPath();
               ctx.rect(cw * (1 - transProgress), 0, cw * transProgress, ch);
               ctx.clip();
-              drawCoverFit(ctx, nextImg, cw, ch);
+              drawNext();
               break;
             case 'wipeRight':
               ctx.beginPath();
               ctx.rect(0, 0, cw * transProgress, ch);
               ctx.clip();
-              drawCoverFit(ctx, nextImg, cw, ch);
+              drawNext();
               break;
             case 'slideLeft':
-              drawCoverFit(ctx, nextImg, cw, ch, 1, cw * (1 - transProgress), 0);
+              drawNext(1, cw * (1 - transProgress), 0);
               break;
             case 'zoomIn':
               ctx.globalAlpha = transProgress;
-              drawCoverFit(ctx, nextImg, cw, ch, 0.85 + 0.15 * transProgress);
+              drawNext(0.85 + 0.15 * transProgress);
               break;
             default:
               break;
@@ -354,7 +418,7 @@ export function PreviewCanvas() {
         }
       }
 
-      // 实时叠加覆盖轨（Logo 水印 / 图片叠加 / 外部视频画中画），位于主画面之上、字幕之下
+      // 实时叠加覆盖轨（Logo 水印 / 图片叠加 / 外部视频画中画）
       for (const oc of project.timeline.overlayTrack) {
         if (playheadMs < oc.startMs || playheadMs > oc.startMs + oc.durationMs) continue;
         const ovAsset = assetMap.get(oc.assetId);
@@ -368,22 +432,23 @@ export function PreviewCanvas() {
         ctx.globalAlpha = Math.max(0.05, Math.min(1, oc.opacity));
 
         if (ovAsset.kind === 'video') {
-          const ovVid = getVideo(ovAsset.id, render);
+          const ovVid = ensureVideo(ovAsset.id);
           if (ovVid && ovVid.readyState >= 1) {
             const relS = Math.max(0, (playheadMs - oc.startMs) / 1000);
-            const vidDur = Number.isFinite(ovVid.duration) && ovVid.duration > 0 ? ovVid.duration : 0;
+            const vidDur =
+              Number.isFinite(ovVid.duration) && ovVid.duration > 0 ? ovVid.duration : 0;
             const maxS = vidDur > 0 ? Math.max(0.05, vidDur - 0.04) : relS;
             const tSec = Math.min(relS, maxS);
             const inTail = vidDur > 0 && relS >= maxS;
             if (isPlaying && !inTail) {
-              if (Math.abs(ovVid.currentTime - tSec) > 0.38 && !ovVid.seeking) {
+              if (Math.abs(ovVid.currentTime - tSec) > 0.45 && !ovVid.seeking) {
                 try {
                   ovVid.currentTime = tSec;
                 } catch {
                   // 忽略缓冲阶段 Seek
                 }
               }
-              if (ovVid.paused) ovVid.play().catch(() => {});
+              if (ovVid.paused && !ovVid.seeking) ovVid.play().catch(() => {});
             } else {
               if (!ovVid.paused) ovVid.pause();
               if (Math.abs(ovVid.currentTime - tSec) > 0.08 && !ovVid.seeking) {
@@ -394,14 +459,14 @@ export function PreviewCanvas() {
                 }
               }
             }
-            if (ovVid.readyState >= 2 && ovVid.videoWidth > 0) {
+            if (ovVid.readyState >= 2 && ovVid.videoWidth > 0 && !ovVid.seeking) {
               const aspect = ovVid.videoHeight / Math.max(1, ovVid.videoWidth);
               const targetH = targetW * aspect;
               ctx.drawImage(ovVid, cx - targetW / 2, cy - targetH / 2, targetW, targetH);
             }
           }
         } else {
-          const ovImg = getImage(ovAsset.id, render);
+          const ovImg = ensureImage(ovAsset.id);
           if (ovImg) {
             const aspect = ovImg.naturalHeight / Math.max(1, ovImg.naturalWidth);
             const targetH = targetW * aspect;
@@ -438,7 +503,6 @@ export function PreviewCanvas() {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        // 支持超长字幕自动折行
         const maxLineW = cw * 0.86;
         const lines: string[] = [];
         let buf = '';
@@ -479,6 +543,7 @@ export function PreviewCanvas() {
       }
     };
 
+    renderLatestRef.current = render;
     render();
   }, [
     spans,
@@ -504,7 +569,6 @@ export function PreviewCanvas() {
     };
   }, []);
 
-  // 预览内部使用适中分辨率，保持清晰又极速
   const previewW = project.meta.aspectRatio === '9:16' ? 540 : 960;
   const previewH = project.meta.aspectRatio === '9:16' ? 960 : 540;
 
@@ -540,14 +604,12 @@ export function PreviewCanvas() {
 
       {/* 底部播控条 */}
       <div className="h-11 shrink-0 bg-[#12151b] border-t border-[#252a35] px-4 flex items-center justify-between gap-3">
-        {/* 左侧时间码 */}
         <div className="flex items-center gap-1.5 text-xs tabular-nums min-w-[130px]">
           <span className="text-zinc-100 font-medium">{formatTimecode(playheadMs)}</span>
           <span className="text-zinc-600">/</span>
           <span className="text-zinc-400">{formatTimecode(totalDurationMs)}</span>
         </div>
 
-        {/* 中间播放控制 */}
         <div className="flex items-center gap-2">
           <button
             onClick={() => setPlayheadMs(0)}
@@ -576,7 +638,6 @@ export function PreviewCanvas() {
           </button>
         </div>
 
-        {/* 右侧画幅快速切换 */}
         <div className="flex items-center gap-1.5 min-w-[130px] justify-end">
           <button
             onClick={() => setAspectRatioPreset('16:9')}
