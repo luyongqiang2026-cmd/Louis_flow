@@ -26,6 +26,8 @@ struct RenderVideoSegment {
     path: String,
     /// 是否为视频/原生动画片段（true 时启用 tpad 末帧定格补齐语音时长）
     is_video: bool,
+    /// 视频片段入点偏移（毫秒，用于主轨道视频分割/裁剪）
+    trim_in_ms: u64,
     /// 静态画面运镜预设
     motion: MotionPreset,
     /// 逻辑持续时长（毫秒）
@@ -61,6 +63,7 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
                     segments.push(RenderVideoSegment {
                         path: asset.path.clone(),
                         is_video: asset.kind == AssetKind::Video,
+                        trim_in_ms: 0,
                         motion: MotionPreset::None,
                         duration_ms: project.cover.intro_duration_ms.max(200),
                         transition_type: project.cover.transition.kind.clone(),
@@ -85,6 +88,7 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
         segments.push(RenderVideoSegment {
             path: asset.path.clone(),
             is_video: asset.kind == AssetKind::Video,
+            trim_in_ms: clip.trim_in_ms,
             motion: clip.motion.clone(),
             duration_ms: clip.duration_ms.max(200),
             transition_type: clip.transition_out.kind.clone(),
@@ -451,12 +455,19 @@ fn run_ffmpeg_export(
         let target_dur_s = (seg.duration_ms + seg.transition_ms) as f64 / 1000.0;
         let frames = ((target_dur_s * fps as f64).round() as u64).max(2);
         if seg.is_video {
+            let trim_in_s = seg.trim_in_ms as f64 / 1000.0;
+            let lead_trim = if trim_in_s > 0.001 {
+                format!("trim=start={trim_in_s:.3},setpts=PTS-STARTPTS,")
+            } else {
+                String::new()
+            };
             filters.push(format!(
                 "[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,\
                  pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,\
                  setsar=1,fps={fps},format=yuv420p,\
-                 tpad=stop_mode=clone:stop_duration={target_dur_s:.3},\
-                 trim=duration={target_dur_s:.3},setpts=PTS-STARTPTS[v{i}]"
+                 tpad=stop_mode=clone:stop_duration={:.3},\
+                 {lead_trim}trim=duration={target_dur_s:.3},setpts=PTS-STARTPTS[v{i}]",
+                target_dur_s + trim_in_s
             ));
         } else if seg.motion != MotionPreset::None {
             // 先放大至 2 倍目标尺寸再执行 zoompan，显著消除像素阶梯抖动

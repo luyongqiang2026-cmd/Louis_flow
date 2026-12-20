@@ -115,6 +115,23 @@ export default function App() {
       ) {
         e.preventDefault();
         s.redo();
+      } else if (
+        (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) ||
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b')
+      ) {
+        e.preventDefault();
+        s.splitSelectedAtPlayhead();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        if (s.selection.kind === 'main') {
+          e.preventDefault();
+          s.duplicateMainClip(s.selection.id);
+        }
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        s.setPxPerSecond(s.pxPerSecond * 1.25);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+        e.preventDefault();
+        s.setPxPerSecond(s.pxPerSecond / 1.25);
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (s.selection.kind === 'main') {
           s.deleteMainClip(s.selection.id);

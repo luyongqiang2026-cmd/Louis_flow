@@ -58,5 +58,11 @@ body,
 
 /* 细腻滑块样式 */
 input[type="range"] {
-  accent-color: #7c5cff;
+  accent-color: #8b5cf6;
+  cursor: pointer;
+}
+
+/* 面板精致微光底色 */
+.studio-panel {
+  background: linear-gradient(180deg, #151922 0%, #11141c 100%);
 }

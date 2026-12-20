@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 pub enum AspectRatio {
     #[serde(rename = "16:9")]
     Widescreen,
+    #[serde(rename = "4:3")]
+    Standard4x3,
+    #[serde(rename = "3:4")]
+    Portrait3x4,
     #[serde(rename = "9:16")]
     Vertical,
     #[serde(rename = "custom")]

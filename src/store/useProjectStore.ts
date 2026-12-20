@@ -6,7 +6,7 @@ import {
   repackLinkedAudio,
   splitAudioClipAt,
 } from '../lib/alignment';
-import { computeTotalDurationMs, uid } from '../lib/time';
+import { buildMainSpans, computeTotalDurationMs, uid } from '../lib/time';
 import type {
   AspectRatio,
   Asset,
@@ -19,6 +19,7 @@ import type {
   Selection,
   SlideAlignmentResult,
   SubtitleItem,
+  TransitionConfig,
 } from '../types/project';
 
 /**
@@ -120,9 +121,12 @@ interface EditorState {
   // 主轨道操作
   appendAssetToMainTrack: (assetId: string) => void;
   updateMainClip: (id: string, patch: Partial<MainClip>, recordHistory?: boolean) => void;
+  applyTransitionToAllMainClips: (transition: TransitionConfig) => void;
   moveMainClip: (fromIndex: number, toIndex: number) => void;
   deleteMainClip: (id: string) => void;
   duplicateMainClip: (id: string) => void;
+  /** 通用分割：在播放指针处分割当前选中的主画面/音频/覆盖轨/字幕片段 */
+  splitSelectedAtPlayhead: () => void;
 
   // 音频轨道操作
   appendAudioToTrack: (assetId: string, track: 'voice' | 'bgm') => void;
@@ -238,9 +242,13 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         const size =
           ratio === '9:16'
             ? { width: 1080, height: 1920 }
-            : ratio === '16:9'
-              ? { width: 1920, height: 1080 }
-              : { width: p.meta.width, height: p.meta.height };
+            : ratio === '3:4'
+              ? { width: 1080, height: 1440 }
+              : ratio === '4:3'
+                ? { width: 1440, height: 1080 }
+                : ratio === '16:9'
+                  ? { width: 1920, height: 1080 }
+                  : { width: p.meta.width, height: p.meta.height };
         return {
           ...p,
           meta: { ...p.meta, aspectRatio: ratio, ...size },
@@ -274,7 +282,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
 
   setPlayheadMs: (ms) => set({ playheadMs: Math.max(0, ms) }),
   setIsPlaying: (playing) => set({ isPlaying: playing }),
-  setPxPerSecond: (px) => set({ pxPerSecond: Math.max(12, Math.min(200, px)) }),
+  setPxPerSecond: (px) => set({ pxPerSecond: Math.max(8, Math.min(240, Math.round(px))) }),
   setSelection: (sel) => set({ selection: sel }),
 
   addAssetsAndSlides: (slideAssets, autoAppendToTimeline = true) =>
@@ -552,6 +560,22 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       return commitProject(s, updater);
     }),
 
+  applyTransitionToAllMainClips: (transition) => {
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          mainTrack: p.timeline.mainTrack.map((c) => ({
+            ...c,
+            transitionOut: { ...transition },
+          })),
+        },
+      }))
+    );
+    get().showToast('success', '已将该页面转场应用到全部主轨道页面');
+  },
+
   moveMainClip: (fromIndex, toIndex) =>
     set((s) =>
       commitProject(s, (p) => {
@@ -673,6 +697,121 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       }
       return commitProject(s, updater);
     }),
+
+  splitSelectedAtPlayhead: () => {
+    const s = get();
+    const { selection, playheadMs, project } = s;
+
+    // 1. 音频片段分割
+    if (selection.kind === 'voice' || selection.kind === 'bgm') {
+      s.splitSelectedAudioAtPlayhead();
+      return;
+    }
+
+    // 2. 覆盖轨分割
+    if (selection.kind === 'overlay') {
+      const idx = project.timeline.overlayTrack.findIndex((c) => c.id === selection.id);
+      if (idx === -1) return;
+      const target = project.timeline.overlayTrack[idx];
+      const offset = Math.round(playheadMs - target.startMs);
+      if (offset < 200 || target.durationMs - offset < 200) {
+        s.showToast('info', '请将播放指针移至覆盖轨片段中间（距首尾至少 0.2 秒）后再分割');
+        return;
+      }
+      const first: OverlayClip = { ...target, durationMs: offset };
+      const second: OverlayClip = {
+        ...target,
+        id: uid('ov'),
+        label: `${target.label} (2)`,
+        startMs: target.startMs + offset,
+        durationMs: target.durationMs - offset,
+      };
+      set((st) =>
+        commitProject(st, (p) => {
+          const next = [...p.timeline.overlayTrack];
+          next.splice(idx, 1, first, second);
+          return { ...p, timeline: { ...p.timeline, overlayTrack: next } };
+        })
+      );
+      set({ selection: { kind: 'overlay', id: second.id } });
+      s.showToast('success', '已分割覆盖轨片段');
+      return;
+    }
+
+    // 3. 字幕条目分割
+    if (selection.kind === 'subtitle') {
+      const idx = project.timeline.subtitleTrack.findIndex((c) => c.id === selection.id);
+      if (idx === -1) return;
+      const target = project.timeline.subtitleTrack[idx];
+      const splitAt = Math.round(playheadMs);
+      if (splitAt - target.startMs < 200 || target.endMs - splitAt < 200) {
+        s.showToast('info', '请将播放指针移至字幕中间（距首尾至少 0.2 秒）后再分割');
+        return;
+      }
+      const first: SubtitleItem = { ...target, endMs: splitAt };
+      const second: SubtitleItem = { ...target, id: uid('sub'), startMs: splitAt };
+      set((st) =>
+        commitProject(st, (p) => {
+          const next = [...p.timeline.subtitleTrack];
+          next.splice(idx, 1, first, second);
+          return { ...p, timeline: { ...p.timeline, subtitleTrack: next } };
+        })
+      );
+      set({ selection: { kind: 'subtitle', id: second.id } });
+      s.showToast('success', '已分割字幕条目');
+      return;
+    }
+
+    // 4. 主轨道片段分割（若未选中任何片段，则自动定位当前播放头下的主画面片段）
+    const spans = buildMainSpans(project.cover, project.timeline.mainTrack);
+    const targetSpan =
+      selection.kind === 'main'
+        ? spans.find((sp) => sp.kind === 'main' && sp.id === selection.id)
+        : spans.find((sp) => sp.kind === 'main' && playheadMs > sp.startMs && playheadMs < sp.endMs);
+    if (!targetSpan || !targetSpan.clip) {
+      s.showToast('info', '请选中要分割的片段，或将播放指针移至主画面片段中间');
+      return;
+    }
+    const leftDur = Math.round(playheadMs - targetSpan.startMs);
+    const rightDur = Math.round(targetSpan.endMs - playheadMs);
+    if (leftDur < 300 || rightDur < 300) {
+      s.showToast('info', '请将播放指针移至片段中间位置（距首尾至少 0.3 秒）后再分割');
+      return;
+    }
+    const mainIdx = project.timeline.mainTrack.findIndex((c) => c.id === targetSpan.id);
+    if (mainIdx === -1) return;
+    const src = project.timeline.mainTrack[mainIdx];
+    const first: MainClip = {
+      ...src,
+      durationMs: leftDur,
+      trimOutMs: src.trimInMs + leftDur,
+    };
+    const second: MainClip = {
+      ...src,
+      id: uid('clip'),
+      label: `${src.label} (2)`,
+      durationMs: rightDur,
+      trimInMs: src.trimInMs + leftDur,
+      trimOutMs: src.trimInMs + leftDur + rightDur,
+      linkedAudioClipId: null,
+    };
+    set((st) =>
+      commitProject(st, (p) => {
+        const nextMain = [...p.timeline.mainTrack];
+        nextMain.splice(mainIdx, 1, first, second);
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            mainTrack: nextMain,
+            voiceTrack: repackLinkedAudio(p.cover, nextMain, p.timeline.voiceTrack),
+          },
+        };
+      })
+    );
+    set({ selection: { kind: 'main', id: second.id } });
+    s.showToast('success', '已分割主画面片段');
+  },
 
   splitSelectedAudioAtPlayhead: () => {
     const s = get();

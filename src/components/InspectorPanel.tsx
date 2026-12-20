@@ -1,10 +1,12 @@
-import { Copy, Link2, Trash2, Volume2, VolumeX } from 'lucide-react';
+import { Copy, Image as ImageIcon, Layers, Link2, Trash2, Volume2, VolumeX } from 'lucide-react';
 
+import { backend, pickImageFiles, toMediaUrl } from '../lib/tauri';
 import { audioClipDuration, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 import {
   MOTION_LABELS,
   TRANSITION_LABELS,
+  type AspectRatio,
   type MotionPreset,
   type TransitionType,
 } from '../types/project';
@@ -21,9 +23,11 @@ export function InspectorPanel() {
   const selection = useProjectStore((s) => s.selection);
   const updateMeta = useProjectStore((s) => s.updateMeta);
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
+  const setCoverAsset = useProjectStore((s) => s.setCoverAsset);
   const updateCover = useProjectStore((s) => s.updateCover);
   const removeCover = useProjectStore((s) => s.removeCover);
   const updateMainClip = useProjectStore((s) => s.updateMainClip);
+  const applyTransitionToAllMainClips = useProjectStore((s) => s.applyTransitionToAllMainClips);
   const deleteMainClip = useProjectStore((s) => s.deleteMainClip);
   const duplicateMainClip = useProjectStore((s) => s.duplicateMainClip);
   const updateOverlayClip = useProjectStore((s) => s.updateOverlayClip);
@@ -67,6 +71,24 @@ export function InspectorPanel() {
     selection.kind === 'overlay'
       ? project.timeline.overlayTrack.find((item) => item.id === selection.id)
       : undefined;
+
+  const coverAsset = project.cover.assetId
+    ? project.assets.find((a) => a.id === project.cover.assetId)
+    : undefined;
+
+  const handlePickCoverImage = async () => {
+    try {
+      const paths = await pickImageFiles(false);
+      if (paths.length === 0) return;
+      const [asset] = await backend.importImages(paths);
+      if (asset) {
+        setCoverAsset(asset);
+        showToast('success', '已更新首页封面图片');
+      }
+    } catch (err) {
+      showToast('error', `设置封面失败：${String(err)}`);
+    }
+  };
 
   return (
     <aside className="w-[290px] shrink-0 bg-[#14171d] border-l border-[#252a35] flex flex-col min-h-0">
@@ -183,6 +205,13 @@ export function InspectorPanel() {
                   />
                 </div>
               )}
+              <button
+                onClick={() => applyTransitionToAllMainClips(selectedMain.transitionOut)}
+                className="w-full py-1.5 rounded-md bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-violet-200 text-[11px] flex items-center justify-center gap-1.5 transition"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>应用当前转场到全部页面</span>
+              </button>
             </div>
 
             <div className="space-y-1.5">
@@ -753,9 +782,27 @@ export function InspectorPanel() {
         {!selectedMain && !selectedAudio && !selectedSubtitle && !selectedOverlay && (
           <>
             <div className="space-y-2.5">
-              <div className="text-[11px] font-semibold text-zinc-300">封面片头设置</div>
-              {project.cover.assetId ? (
+              <div className="flex items-center justify-between">
+                <div className="text-[11px] font-semibold text-zinc-300">首页封面与片头</div>
+                <button
+                  onClick={handlePickCoverImage}
+                  className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 transition"
+                >
+                  {coverAsset ? '更换封面' : '选择图片'}
+                </button>
+              </div>
+              {coverAsset ? (
                 <>
+                  <div className="rounded-lg overflow-hidden border border-amber-500/35 bg-[#0b0d11]">
+                    <img
+                      src={toMediaUrl(coverAsset.path)}
+                      alt="首页封面预览"
+                      className="w-full aspect-video object-contain bg-[#090b10]"
+                    />
+                    <div className="px-2 py-1 text-[10px] text-zinc-400 truncate border-t border-[#222733] bg-[#11141c]">
+                      {coverAsset.name}
+                    </div>
+                  </div>
                   <div className="space-y-1">
                     <div className="flex justify-between text-[11px] text-zinc-400">
                       <span>片头停留时长</span>
@@ -817,9 +864,14 @@ export function InspectorPanel() {
                   </button>
                 </>
               ) : (
-                <p className="text-[11px] text-zinc-500 leading-relaxed">
-                  尚未设置封面图片，可在左侧「封面图」标签页导入。
-                </p>
+                <button
+                  onClick={handlePickCoverImage}
+                  className="w-full py-4 px-3 rounded-lg border border-dashed border-[#31384a] hover:border-amber-400/50 bg-[#0e1117] hover:bg-amber-500/5 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:text-amber-200 transition"
+                >
+                  <ImageIcon className="w-5 h-5 text-amber-300/80" />
+                  <span className="text-[11px] font-medium">点击设置首页封面图片</span>
+                  <span className="text-[10px] text-zinc-500">可作片头展示并嵌入 MP4 缩略图</span>
+                </button>
               )}
             </div>
 
@@ -828,17 +880,23 @@ export function InspectorPanel() {
             <div className="space-y-2.5">
               <div className="text-[11px] font-semibold text-zinc-300">视频画幅规格</div>
               <div className="grid grid-cols-3 gap-1.5">
-                {(['16:9', '9:16', 'custom'] as const).map((r) => (
+                {([
+                  { key: '16:9' as AspectRatio, label: '16:9 横屏' },
+                  { key: '4:3' as AspectRatio, label: '4:3 课件' },
+                  { key: '3:4' as AspectRatio, label: '3:4 竖图' },
+                  { key: '9:16' as AspectRatio, label: '9:16 竖屏' },
+                  { key: 'custom' as AspectRatio, label: '自定义' },
+                ]).map((r) => (
                   <button
-                    key={r}
-                    onClick={() => setAspectRatioPreset(r)}
-                    className={`py-1.5 rounded-md text-[11px] border transition ${
-                      project.meta.aspectRatio === r
-                        ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
+                    key={r.key}
+                    onClick={() => setAspectRatioPreset(r.key)}
+                    className={`py-1.5 px-1 rounded-md text-[11px] border transition ${
+                      project.meta.aspectRatio === r.key
+                        ? 'bg-violet-500/20 border-violet-500/50 text-violet-200 font-medium'
                         : 'bg-[#0e1014] border-[#2a303d] text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
-                    {r === 'custom' ? '自定义' : r}
+                    {r.label}
                   </button>
                 ))}
               </div>

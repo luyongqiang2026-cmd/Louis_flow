@@ -6,7 +6,7 @@
  * @date 2026-12-19
  */
 
-export type AspectRatio = '16:9' | '9:16' | 'custom';
+export type AspectRatio = '16:9' | '4:3' | '3:4' | '9:16' | 'custom';
 
 export interface ProjectMeta {
   name: string;
