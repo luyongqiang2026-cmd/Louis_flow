@@ -1,25 +1,44 @@
-import { Copy, Image as ImageIcon, Layers, Link2, Trash2, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Copy,
+  Image as ImageIcon,
+  Layers,
+  Link2,
+  Loader2,
+  ScanFace,
+  Settings2,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 
 import { MOTION_LABELS_I18N, TRANSITION_LABELS_I18N, useI18n } from '../lib/i18n';
-import { backend, pickImageFiles, toMediaUrl } from '../lib/tauri';
+import { backend, isTauriRuntime, onProgress, pickImageFiles, toMediaUrl } from '../lib/tauri';
 import { audioClipDuration, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 import {
   MOTION_LABELS,
   TRANSITION_LABELS,
   type AspectRatio,
+  type FaceSwapHardwareReport,
   type MotionPreset,
+  type ProgressEvent,
   type TransitionType,
 } from '../types/project';
 
+interface InspectorPanelProps {
+  onOpenFaceSwapSettings?: () => void;
+}
+
 /**
  * 右侧上下文属性检查器面板
- * 根据当前选中的对象（主轨片段 / 音频片段 / 封面片头 / 全局工程规格）动态展示对应的精细编辑参数。
+ * 根据当前选中的对象（主轨片段 / 音频片段 / 封面片头 / 全局工程规格）动态展示对应的精细编辑参数，
+ * 并支持对选中视频片段执行一键离线照片换脸。
  *
  * @author luyongqiang
  * @date 2026-12-19
  */
-export function InspectorPanel() {
+export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps = {}) {
   const { bi, locale } = useI18n();
   const project = useProjectStore((s) => s.project);
   const selection = useProjectStore((s) => s.selection);
@@ -44,7 +63,21 @@ export function InspectorPanel() {
   const applySubtitleStyleToAll = useProjectStore((s) => s.applySubtitleStyleToAll);
   const deleteSubtitle = useProjectStore((s) => s.deleteSubtitle);
   const clearSubtitles = useProjectStore((s) => s.clearSubtitles);
+  const replaceClipAsset = useProjectStore((s) => s.replaceClipAsset);
   const showToast = useProjectStore((s) => s.showToast);
+
+  const [facePhotoPath, setFacePhotoPath] = useState<string | null>(null);
+  const [hwReport, setHwReport] = useState<FaceSwapHardwareReport | null>(null);
+  const [swapping, setSwapping] = useState(false);
+  const [swapProgress, setSwapProgress] = useState<ProgressEvent | null>(null);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    backend
+      .detectFaceSwapHardware()
+      .then(setHwReport)
+      .catch(() => {});
+  }, []);
 
   const selectedMain =
     selection.kind === 'main'
@@ -74,9 +107,130 @@ export function InspectorPanel() {
       ? project.timeline.overlayTrack.find((item) => item.id === selection.id)
       : undefined;
 
+  const selectedMainAsset = selectedMain
+    ? project.assets.find((a) => a.id === selectedMain.assetId)
+    : undefined;
+  const selectedOverlayAsset = selectedOverlay
+    ? project.assets.find((a) => a.id === selectedOverlay.assetId)
+    : undefined;
+
   const coverAsset = project.cover.assetId
     ? project.assets.find((a) => a.id === project.cover.assetId)
     : undefined;
+
+  const handleRunOfflineFaceSwap = async (kind: 'main' | 'overlay', clipId: string, videoPath: string) => {
+    if (!facePhotoPath) {
+      showToast('info', bi('请先上传一张目标人脸照片', 'Please pick a target face photo first'));
+      return;
+    }
+    setSwapping(true);
+    setSwapProgress({ task: 'faceswap', percent: 3, message: bi('正在启动离线换脸...', 'Starting offline face swap...'), done: false });
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await onProgress('faceswap-progress', (evt) => setSwapProgress(evt));
+      const newAsset = await backend.runOfflineFaceSwap({
+        sourceFacePath: facePhotoPath,
+        targetVideoPath: videoPath,
+      });
+      replaceClipAsset(kind, clipId, newAsset);
+      showToast('success', bi('照片换脸完成，已原地替换当前片段！', 'Face swap complete! Clip replaced in place.'));
+    } catch (err) {
+      showToast('error', `${bi('离线换脸失败：', 'Offline face swap failed: ')}${String(err)}`);
+    } finally {
+      unlisten?.();
+      setSwapping(false);
+    }
+  };
+
+  const renderOfflineFaceSwapCard = (kind: 'main' | 'overlay', clipId: string, videoPath: string) => {
+    const activeProv = hwReport
+      ? hwReport.config.executionProvider === 'auto'
+        ? hwReport.recommendedProvider
+        : hwReport.config.executionProvider
+      : 'auto';
+    return (
+      <div className="p-2.5 rounded-lg bg-[#131315] border border-[#252529] space-y-2">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[11px] font-medium text-zinc-200 flex items-center gap-1.5">
+            <ScanFace className="w-3.5 h-3.5 text-zinc-400" />
+            <span>{bi('离线照片换脸', 'Offline Photo Face Swap')}</span>
+          </span>
+          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#1f1f23] border border-[#2e2e34] text-zinc-300 uppercase">
+            {activeProv}
+          </span>
+        </div>
+        {hwReport && (
+          <div className="text-[10px] text-zinc-500 leading-snug truncate" title={hwReport.gpuName}>
+            {hwReport.gpuName}
+            {hwReport.vramMb > 0 ? ` · ${(hwReport.vramMb / 1024).toFixed(0)}GB` : ''}
+          </div>
+        )}
+        <div className="flex items-center gap-2">
+          {facePhotoPath ? (
+            <img
+              src={toMediaUrl(facePhotoPath)}
+              alt="Face"
+              className="w-9 h-9 rounded-full object-cover border border-[#36363e] shrink-0"
+            />
+          ) : (
+            <div className="w-9 h-9 rounded-full bg-[#1a1a1e] border border-dashed border-[#36363e] flex items-center justify-center text-zinc-500 shrink-0">
+              <ScanFace className="w-4 h-4" />
+            </div>
+          )}
+          <button
+            disabled={swapping}
+            onClick={async () => {
+              const paths = await pickImageFiles(false);
+              if (paths[0]) setFacePhotoPath(paths[0]);
+            }}
+            className="flex-1 py-1.5 px-2 rounded bg-[#1f1f23] hover:bg-[#2a2a30] border border-[#2e2e34] text-[11px] text-zinc-200 truncate transition"
+          >
+            {facePhotoPath
+              ? bi('更换目标人脸照片', 'Change Face Photo')
+              : bi('上传 1 张目标人脸照', 'Upload Face Photo')}
+          </button>
+        </div>
+        <button
+          disabled={swapping || !facePhotoPath}
+          onClick={() => handleRunOfflineFaceSwap(kind, clipId, videoPath)}
+          className="w-full py-1.5 rounded-md bg-zinc-100 hover:bg-white disabled:opacity-45 text-[#09090b] font-medium text-[11px] flex items-center justify-center gap-1.5 transition"
+        >
+          {swapping ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ScanFace className="w-3.5 h-3.5" />}
+          <span>
+            {swapping
+              ? bi('正在逐帧换脸...', 'Swapping faces...')
+              : bi('一键离线换脸并替换片段', 'Run Offline Face Swap')}
+          </span>
+        </button>
+        {swapping && swapProgress && (
+          <div className="space-y-1">
+            <div className="flex justify-between text-[10px] text-zinc-400">
+              <span className="truncate">{swapProgress.message}</span>
+              <span className="tabular-nums">{Math.round(swapProgress.percent)}%</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-[#222226] overflow-hidden">
+              <div
+                className="h-full bg-zinc-200 transition-all"
+                style={{ width: `${Math.max(4, Math.min(100, swapProgress.percent))}%` }}
+              />
+            </div>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
+          <span>{bi('请使用 AI 生成或已授权人像', 'Use AI or authorized portraits')}</span>
+          {onOpenFaceSwapSettings && (
+            <button
+              onClick={onOpenFaceSwapSettings}
+              className="text-zinc-300 hover:text-white flex items-center gap-0.5 shrink-0"
+            >
+              <Settings2 className="w-3 h-3" />
+              <span>{bi('硬件/引擎', 'Engine')}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const handlePickCoverImage = async () => {
     try {
@@ -238,6 +392,9 @@ export function InspectorPanel() {
                 ))}
               </select>
             </div>
+
+            {selectedMainAsset?.kind === 'video' &&
+              renderOfflineFaceSwapCard('main', selectedMain.id, selectedMainAsset.path)}
 
             {selectedMain.notes && (
               <div className="space-y-1.5">
@@ -904,6 +1061,9 @@ export function InspectorPanel() {
                 />
               </div>
             </div>
+
+            {selectedOverlayAsset?.kind === 'video' &&
+              renderOfflineFaceSwapCard('overlay', selectedOverlay.id, selectedOverlayAsset.path)}
 
             <button
               onClick={() => fitOverlayToFullTimeline(selectedOverlay.id)}

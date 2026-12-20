@@ -1,50 +1,190 @@
-# LouisFlow — PPT 语音视频自动制作与多轨剪辑软件
+# LouisFlow
 
-基于 **Tauri v2（Rust）+ React 19 + TypeScript + Tailwind v4** 构建的本地桌面非线性视频剪辑工具，专为将 **PPT + 语音 + 封面图** 快速制作并精修为高清 MP4 视频而设计。
+**English** | [简体中文](README.zh-CN.md)
 
-## 核心功能
+**v0.1.0** · A local, offline-first desktop video editor and multi-track recording studio built with **Tauri v2 (Rust) + React 19 + TypeScript + Tailwind CSS v4**.
 
-- **PPT 双模式导入**
-  - **静态高清快剪**：调用 Windows PowerPoint COM 无窗口导出高清 PNG，同时纯 Rust 解析 `.pptx` 正文与演讲者备注（无 PowerPoint 时支持 PDF 兜底或直接导入图片序列）。
-  - **原生动画 PPT**：逐页保留母版与全部原生动画/切换效果，导出为独立 MP4 片段；播完后在时间轴和导出的 MP4 中自动通过 `tpad=stop_mode=clone` 无缝定格末帧对齐语音时长。
-- **听音按空格卡点录制台**
-  - 支持「内置画面快录」与「联动 PowerPoint 窗口放映」双模式，边听配音边按 `Space` 实时推进动画/翻页，一键将实测停留时长写入主轨道。
-- **语音自动对齐与中英离线字幕**
-  - 支持多段配音按自然顺序 1 对 1 自动贴合各页 PPT。
-  - 内置 **`whisper.cpp`** 运行时与双档中英混合量化模型预设（`Large V3 Turbo Q5_0` 高精主力、`Small Q5_1` 极速轻量）一键下载。
-  - **纯本地中英双语 TF-IDF + 单调动态规划（DP）** 自动估算长音频翻页点，零本地大模型算力负担；同时支持选填 **Google Cloud Vertex AI (API Key)** / **Gemini AI Studio** / **OpenAI 兼容接口** 做语义对齐增强与一键连通测试。
-- **多轨非线性剪辑与实时预览**
-  - **主画面轨**：拖拽排序、右边缘调时长、6 种页间转场（无音画漂移）、4 种柔和 **Ken Burns 运镜**（缓慢推进/拉远/左移/右移）。
-  - **覆盖轨**：叠加 Logo 水印或外部视频画中画，支持九宫格位置预设、缩放、透明度、起止时长与一键铺满整片。
-  - **字幕轨**：实时叠加预览、拖动平移、双击/右侧面板改字调样式、导出时自动生成 UTF-8 BOM `.ass` 硬烧录。
-  - **配音轨 & BGM 轨**：纯 Rust（`symphonia`）波形峰值显示、指针处分割、入出点裁切、淡入淡出、**BGM 人声自动闪避**（`sidechaincompress`）。
-- **封面与高质量导出**
-  - 封面支持片头停留展示（0~5s 可调 + 转场）或仅写入 MP4 封面元数据缩略图（`attached_pic`）。
-  - 支持 16:9 横屏 / 9:16 竖屏 / 自定义分辨率、硬件编码器自动优选（NVENC / QuickSync QSV / AMF）并在失败时自动回退 `libx264`。
-- **无损工程文件（`.lflow`）**：保存/打开完整时间轴与编辑参数，不破坏原始素材。
+Designed for educational talking-head videos, software demos, and **PPT + Voiceover + Cover** workflows, featuring a Neutral Graphite Pro NLE interface with one-click **English / 中文** UI switching.
 
-## 开发与打包
+![LouisFlow Main Workspace (English UI)](docs/screenshots/workspace-en.png)
+
+---
+
+## Interface Screenshots
+
+### Main Multi-Track Editing Workspace
+Four-pane Pro NLE layout: left Media Bin (Slides / Voiceover & BGM / Cover), center real-time composite Preview Canvas, right context-aware Inspector (PiP frame, stroke, offline face-swap), and bottom five-track Timeline.
+
+![Main Workspace](docs/screenshots/workspace-en.png)
+
+### Multi-Track Record Studio
+Supports Screen + Webcam + Mic, Webcam-only talking head (`9:16` / `3:4` / `1:1` / `16:9`), and Screen + Mic modes, with live Canvas beauty presets, offline face-centering, hardware-recommended real-time face/persona modes (`Real Cam` / `Live Avatar` / `Live VCam`), and a 3-second auto-minimize countdown.
+
+![Multi-Track Record Studio](docs/screenshots/record-studio-en.png)
+
+### Hardware-Aware Face Swap & GPU Diagnostics
+Automatically probes GPU model, VRAM, NVIDIA CUDA support, local Python/FaceFusion CLI, and installed virtual camera software (Deep-Live-Cam / OBS / NVIDIA Broadcast / VTube Studio), recommending the optimal tier (`High / Mid / Low`) for your machine.
+
+![Face Swap and GPU Settings](docs/screenshots/settings-faceswap-en.png)
+
+---
+
+## Core Features
+
+### 1. Multi-Track Recording Studio (`Record Studio`)
+- **Driverless Capture**: Uses native Windows WebView2 `getDisplayMedia` + `getUserMedia` — no manual DirectShow device names required; works with physical webcams and virtual cameras (OBS, NVIDIA Broadcast, Deep-Live-Cam, VTube Studio, etc.).
+- **Three Recording Modes**:
+  - `Screen + Webcam + Mic` (screen onto Main track, webcam onto PiP Overlay track, mic onto dedicated Voiceover track)
+  - `Webcam Talking Head` (crops landscape webcams directly into `9:16` / `3:4` / `1:1` vertical formats)
+  - `Screen + Mic` (clean software demos and coding tutorials)
+- **Live Lightweight Beauty**: Local Canvas real-time pipeline (applied identically to live preview and recorded MP4) with `Off / Natural / Soft Glow` presets and fine-grained `Smooth / Brighten / Warmth` sliders.
+- **Offline Auto Face-Centering**: Uses WebView2 `FaceDetector` when available, falling back to local YCbCr skin-tone clustering + dead-zone stabilization + EMA smoothing so the speaker stays centered.
+- **3-Second Countdown & Auto-Minimize**: Automatically minimizes the editor window when screen recording starts so you can interact directly with the target window; after stopping, local FFmpeg transcodes recordings into CFR MP4 + 48 kHz WAV and drops them onto synced tracks.
+
+### 2. Hardware-Aware Offline Photo Face-Swap & Real-Time Modes
+- **Automatic Hardware Tiering (`faceswap_engine.rs`)**: Detects GPU name, VRAM, and CUDA availability (`nvidia-smi` / PowerShell CIM) to recommend:
+  - **High-End (NVIDIA ≥ 8 GB VRAM)**: Real-time virtual camera face-swap (`Live VCam` via Deep-Live-Cam / OBS Virtual Camera) + GPU-accelerated offline photo face-swap.
+  - **Mid-Range (4–8 GB VRAM)**: Fast offline GPU photo face-swap + live beauty or lightweight virtual avatar (`Live Avatar`).
+  - **Integrated GPU / CPU-Only**: Lightweight live beauty / animated 2D avatar during recording + optional CPU offline face-swap for short clips.
+- **One-Click Offline Photo Face-Swap**: In the right-hand Inspector for any video or webcam overlay clip, pick a portrait photo and run local FaceFusion / InsightFace (`CUDAExecutionProvider` / `DmlExecutionProvider` / `CPUExecutionProvider`) with automatic non-destructive track asset replacement.
+
+### 3. Circular / Rounded Speaker PiP Frame (Preview-to-Export Parity)
+- Overlay clips support `Rectangle`, `Rounded`, and `Circle` frames, corner radius, colored border width, and a one-click **Speaker Circle Preset**.
+- During export, the Rust backend generates anti-aliased `.pgm` alpha masks and `.pam` RGBA border rings composited via FFmpeg `alphamerge` + `overlay`, matching the live preview pixel-for-pixel.
+
+### 4. Dual-Mode PPT Import & Audio-Synced Cue Studio
+- **High-Res Static Slides**: Uses Windows PowerPoint COM headless export to render crisp PNG slides while pure Rust parses `.pptx` slide text and speaker notes (supports image sequences when PowerPoint is not installed).
+- **Native Animated PPT**: Exports per-slide MP4s preserving master layouts, animations, and transitions, automatically holding the final frame via `tpad=stop_mode=clone` to match voiceover duration.
+- **Spacebar Cue Studio**: Supports both built-in fast cueing and live PowerPoint Slide Show sync — press `Space` while listening to voiceover to stamp slide timestamps directly onto the main track.
+
+### 5. Offline Whisper ASR & Multi-Track Nonlinear Editing
+- **Offline Subtitles & Auto-Alignment**: One-click download for `whisper.cpp` and quantized multilingual models, paired with local TF-IDF + monotonic Dynamic Programming (DP) slide alignment; optional Vertex AI / Gemini / OpenAI-compatible semantic enhancement.
+- **Five-Track Timeline**:
+  - **Main Track**: Drag reordering, edge trimming, 6 `xfade` transitions (zero A/V drift), and 4 Ken Burns camera motions.
+  - **Overlay Track**: Logos / webcam PiP with 9-point placement presets, scale, opacity, frame/stroke styling, and span-all-clips toggle.
+  - **Subtitle Track**: Live preview overlay, drag positioning, global styling, and UTF-8 BOM `.ass` burn-in on export.
+  - **Voiceover & BGM Tracks**: Pure Rust (`symphonia`) waveform peaks, playhead splitting, in/out trimming, fade in/out, and automatic **BGM sidechain ducking** (`sidechaincompress`).
+- **Flexible Aspect Ratios & Export**: Supports `16:9` / `4:3` / `3:4` / `9:16` / custom resolutions, cover intro + MP4 `attached_pic` thumbnail metadata, and auto hardware encoding (`NVENC` / `QSV` / `AMF`) with automatic `libx264` fallback.
+- **Bilingual UI & Non-Destructive `.lflow` Projects**: Instant `中文 / EN` switching persisted in `localStorage`; `.lflow` project files save the entire timeline without mutating source media.
+
+---
+
+## Environment & Dependencies
+
+### Runtime & Build Requirements
+
+| Component | Requirement / Verified Version | Notes |
+| :--- | :--- | :--- |
+| Operating System | Windows 10 / 11 (x64) | Requires Microsoft Edge WebView2 |
+| Node.js / pnpm | Node.js `20+` / pnpm `9+` | Frontend build and Tauri CLI orchestration |
+| Rust Toolchain | Rust stable (Edition `2021`) | Compiles the Tauri v2 native backend |
+| **FFmpeg** | **FFmpeg 6.x / 7.x / 8.x / 9.1** | Verified with **`ffmpeg-9.1-essentials_build`** (deprecated `-vsync` & `-filter_complex_script` removed) |
+| PowerPoint (Optional) | Microsoft PowerPoint (Windows) | Only required for native `.pptx/.ppt` export |
+| whisper.cpp (Optional) | One-click download in Settings | Offline ASR subtitles & slide timing alignment |
+| FaceFusion (Optional) | Local Python CLI (`facefusion`) | Offline photo face-swap engine (CUDA / DirectML / CPU) |
+
+### Core Package Versions
+
+- **Frontend (`package.json`)**
+  - `react` `^19.1.0` / `react-dom` `^19.1.0`
+  - `typescript` `^5.8.3` / `vite` `^6.3.5` / `tailwindcss` `^4.1.8`
+  - `zustand` `^5.0.5` / `lucide-react` `^0.511.0`
+  - `@tauri-apps/api` `^2.9.0` / `@tauri-apps/cli` `^2.9.0`
+  - `@tauri-apps/plugin-dialog` `^2.4.0` / `@tauri-apps/plugin-fs` `^2.4.0`
+- **Backend (`src-tauri/Cargo.toml`)**
+  - `tauri` `2` (`protocol-asset`) / `tauri-plugin-dialog` `2` / `tauri-plugin-fs` `2`
+  - `tokio` `1` / `serde` `1` / `serde_json` `1` / `thiserror` `2`
+  - `symphonia` `0.5` (MP3 / WAV / AAC / M4A / FLAC / OGG waveform decoding)
+  - `zip` `2` / `quick-xml` `0.37` (pure-Rust `.pptx` text & speaker notes parser)
+  - `reqwest` `0.12` (`rustls-tls`) / `ring` `0.17` / `tempfile` `3` / `dirs` `6` / `chrono` `0.4`
+
+---
+
+## Project Structure
+
+```text
+LouisFlow/
+├── README.md                          # English documentation (default)
+├── README.zh-CN.md                    # Simplified Chinese documentation
+├── docs/
+│   └── screenshots/                   # Bilingual UI screenshots (*-en.png / *-zh.png)
+├── package.json                       # Frontend dependencies & scripts
+├── src/
+│   ├── App.tsx                        # Four-pane layout, global shortcuts & modals
+│   ├── index.css                      # Neutral Graphite Pro NLE theme & precision sliders
+│   ├── types/project.ts               # .lflow schema, recording, overlay & face-swap types
+│   ├── store/useProjectStore.ts       # Zustand state, undo/redo & clip asset replacement
+│   ├── hooks/usePlaybackEngine.ts     # Real-time A/V synced playback engine
+│   ├── lib/
+│   │   ├── i18n.ts                    # English / Chinese localization store
+│   │   ├── faceTracker.ts             # Offline face-centering & smooth crop algorithm
+│   │   ├── alignment.ts               # Local TF-IDF + DP speech-to-slide alignment
+│   │   ├── tauri.ts                   # Typed Tauri command bridge
+│   │   └── time.ts                    # Timecode formatting & track range utilities
+│   └── components/
+│       ├── TopToolbar.tsx             # Header (New/Open/Save/Undo/Locale/Settings/Record/Export)
+│       ├── MediaBin.tsx               # Left media browser (Slides/Audio/Cover)
+│       ├── PreviewCanvas.tsx          # Center real-time composite preview & transport
+│       ├── InspectorPanel.tsx         # Right context inspector (PiP frame, stroke & offline face-swap)
+│       ├── Timeline.tsx               # Bottom five-track timeline & transition popover
+│       ├── WaveformView.tsx           # Audio waveform visualization
+│       ├── RecordStudioModal.tsx      # Multi-track recorder (Beauty/Avatar/VCam/Face-Centering)
+│       ├── CueStudioModal.tsx         # Audio-synced Spacebar cue studio
+│       ├── AiAlignModal.tsx           # Whisper ASR & intelligent slide alignment modal
+│       ├── ExportModal.tsx            # Video export settings & live progress modal
+│       └── SettingsModal.tsx          # FFmpeg / Whisper / Cloud AI / Face Swap & GPU settings
+└── src-tauri/
+    ├── Cargo.toml                     # Rust backend dependencies
+    ├── tauri.conf.json                # Tauri v2 window & Windows installer config
+    ├── capabilities/default.json      # Window minimize/restore, dialog & FS permissions
+    └── src/
+        ├── lib.rs                     # Tauri command registry
+        ├── models.rs                  # Shared serde models
+        ├── record_engine.rs           # Recording chunk I/O & FFmpeg CFR MP4 transcoding
+        ├── render_engine.rs           # FFmpeg filtergraph compiler, mask compositing & export
+        ├── faceswap_engine.rs         # GPU/VRAM probing, tiering & offline FaceFusion runner
+        ├── ppt_engine.rs              # PowerPoint COM export & PPTX XML parser
+        ├── audio_engine.rs            # Symphonia duration & waveform peak analysis
+        ├── asr_engine.rs              # whisper.cpp runner & cloud/local semantic alignment
+        ├── cue_engine.rs              # PowerPoint Slide Show sync controller
+        ├── deps_manager.rs            # FFmpeg / ffprobe / Whisper detection & downloader
+        ├── project_store.rs           # .lflow project persistence & media import
+        ├── gcp_auth.rs                # Google Cloud auth helper
+        └── error.rs                   # Unified error types
+```
+
+---
+
+## Development & Build
 
 ```powershell
-# 安装前端依赖
+# 1. Install frontend dependencies
 pnpm install
 
-# 启动桌面端开发模式
+# 2. Run desktop app in development mode (Vite HMR + Rust backend)
 pnpm tauri dev
 
-# 运行后端单元测试
+# 3. Type-check and build frontend only
+npm run build
+
+# 4. Run Rust backend unit tests
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 
-# 构建前端并生成 Windows 安装包（NSIS / MSI）
+# 5. Build Windows installer (NSIS / MSI)
 pnpm tauri build
 ```
 
-## 常用快捷键
+---
 
-| 快捷键 | 功能 |
+## Keyboard Shortcuts
+
+| Shortcut | Action |
 | :--- | :--- |
-| `Space` | 播放 / 暂停（卡点录制台内为推进下一页/动画） |
-| `Ctrl + S` | 保存 `.lflow` 工程 |
-| `Ctrl + Z` / `Ctrl + Y` | 撤销 / 重做 |
-| `Delete` / `Backspace` | 删除选中片段（主画面 / 水印画中画 / 音频 / 字幕） |
-| `Home` | 回到开头 |
+| `Space` | Play / Pause (advances to next slide/animation inside Cue Studio) |
+| `S` / `Ctrl + B` | Split selected clip at playhead (Main / Audio / Overlay / Subtitle) |
+| `Ctrl + D` | Duplicate selected Main track clip |
+| `Ctrl + S` | Save `.lflow` project |
+| `Ctrl + Z` / `Ctrl + Y` | Undo / Redo |
+| `Ctrl + =` / `Ctrl + -` | Zoom timeline in / out (`Ctrl + Scroll` also supported) |
+| `Delete` / `Backspace` | Delete selected clip |
+| `Home` | Jump playhead to start |

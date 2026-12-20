@@ -34,7 +34,7 @@ export default function App() {
   const { locale, bi } = useI18n();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'ffmpeg' | 'whisper' | 'cloud'>('ffmpeg');
+  const [settingsTab, setSettingsTab] = useState<'ffmpeg' | 'whisper' | 'cloud' | 'faceswap'>('ffmpeg');
   const [exportOpen, setExportOpen] = useState(false);
   const [recordOpen, setRecordOpen] = useState(false);
   const [aiAlignOpen, setAiAlignOpen] = useState(false);
@@ -179,7 +179,12 @@ export default function App() {
       <main className="flex-1 min-h-0 flex overflow-hidden">
         <MediaBin onOpenCueStudio={() => setCueStudioOpen(true)} />
         <PreviewCanvas />
-        <InspectorPanel />
+        <InspectorPanel
+          onOpenFaceSwapSettings={() => {
+            setSettingsTab('faceswap');
+            setSettingsOpen(true);
+          }}
+        />
       </main>
 
       <Timeline onOpenAiAlign={() => setAiAlignOpen(true)} />
@@ -206,6 +211,10 @@ export default function App() {
         onClose={() => setRecordOpen(false)}
         onOpenSettings={() => {
           setSettingsTab('ffmpeg');
+          setSettingsOpen(true);
+        }}
+        onOpenFaceSwapSettings={() => {
+          setSettingsTab('faceswap');
           setSettingsOpen(true);
         }}
       />

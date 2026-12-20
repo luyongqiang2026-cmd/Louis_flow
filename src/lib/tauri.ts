@@ -8,9 +8,12 @@ import type {
   CueSessionState,
   DepsStatus,
   ExportRequest,
+  FaceSwapConfig,
+  FaceSwapHardwareReport,
   FinalizeRecordingRequest,
   FinalizeRecordingResult,
   GcloudStatus,
+  OfflineFaceSwapRequest,
   PptImportResult,
   ProgressEvent,
   Project,
@@ -96,6 +99,20 @@ export async function pickExecutableFile(title = '选择 ffmpeg.exe 可执行文
     title,
     multiple: false,
     filters: [{ name: '可执行文件', extensions: ['exe'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
+/** 选择换脸模型 / 脚本 / 可执行文件 */
+export async function pickCustomFile(
+  title: string,
+  filterName: string,
+  extensions: string[]
+): Promise<string | null> {
+  const result = await open({
+    title,
+    multiple: false,
+    filters: [{ name: filterName, extensions }],
   });
   return typeof result === 'string' ? result : null;
 }
@@ -194,13 +211,26 @@ export const backend = {
     invoke<void>('cmd_record_discard_session', { sessionId }),
   recordFinalize: (request: FinalizeRecordingRequest) =>
     invoke<FinalizeRecordingResult>('cmd_record_finalize', { request }),
+  detectFaceSwapHardware: () =>
+    invoke<FaceSwapHardwareReport>('cmd_detect_faceswap_hardware'),
+  getFaceSwapConfig: () => invoke<FaceSwapConfig>('cmd_get_faceswap_config'),
+  saveFaceSwapConfig: (config: FaceSwapConfig) =>
+    invoke<FaceSwapConfig>('cmd_save_faceswap_config', { config }),
+  runOfflineFaceSwap: (request: OfflineFaceSwapRequest) =>
+    invoke<Asset>('cmd_run_offline_face_swap', { request }),
   exportVideo: (request: ExportRequest) =>
     invoke<string>('cmd_export_video', { request }),
 };
 
 /** 监听后端进度事件 */
 export async function onProgress(
-  eventName: 'deps-progress' | 'import-progress' | 'export-progress' | 'asr-progress' | 'record-progress',
+  eventName:
+    | 'deps-progress'
+    | 'import-progress'
+    | 'export-progress'
+    | 'asr-progress'
+    | 'record-progress'
+    | 'faceswap-progress',
   handler: (payload: ProgressEvent) => void
 ): Promise<UnlistenFn> {
   return listen<ProgressEvent>(eventName, (event) => handler(event.payload));

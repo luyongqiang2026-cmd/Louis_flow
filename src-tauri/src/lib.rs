@@ -3,6 +3,7 @@ mod audio_engine;
 mod cue_engine;
 mod deps_manager;
 mod error;
+mod faceswap_engine;
 mod gcp_auth;
 mod models;
 mod ppt_engine;
@@ -15,9 +16,10 @@ use tauri::{AppHandle, State};
 use cue_engine::CueManager;
 use error::AppResult;
 use models::{
-    Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest, FinalizeRecordingRequest,
-    FinalizeRecordingResult, GcloudStatus, PptImportResult, Project, RecordSessionInfo,
-    TranscribeRequest, TranscribeResult,
+    Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest, FaceSwapConfig,
+    FaceSwapHardwareReport, FinalizeRecordingRequest, FinalizeRecordingResult, GcloudStatus,
+    OfflineFaceSwapRequest, PptImportResult, Project, RecordSessionInfo, TranscribeRequest,
+    TranscribeResult,
 };
 
 /**
@@ -242,6 +244,39 @@ async fn cmd_record_finalize(
     record_engine::finalize_recording_session(app, request).await
 }
 
+/// 检测本机 GPU / 显存 / CPU 算力档位并返回换脸推荐配置
+#[tauri::command]
+async fn cmd_detect_faceswap_hardware() -> AppResult<FaceSwapHardwareReport> {
+    tokio::task::spawn_blocking(faceswap_engine::detect_faceswap_hardware)
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("硬件检测线程异常：{e}")))?
+}
+
+/// 读取换脸引擎配置
+#[tauri::command]
+async fn cmd_get_faceswap_config() -> AppResult<FaceSwapConfig> {
+    tokio::task::spawn_blocking(faceswap_engine::load_faceswap_config)
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("读取配置失败：{e}")))?
+}
+
+/// 保存换脸引擎配置
+#[tauri::command]
+async fn cmd_save_faceswap_config(config: FaceSwapConfig) -> AppResult<FaceSwapConfig> {
+    tokio::task::spawn_blocking(move || faceswap_engine::save_faceswap_config(config))
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("保存配置失败：{e}")))?
+}
+
+/// 执行离线照片换脸并返回替换后的视频素材
+#[tauri::command]
+async fn cmd_run_offline_face_swap(
+    app: AppHandle,
+    request: OfflineFaceSwapRequest,
+) -> AppResult<Asset> {
+    faceswap_engine::run_offline_face_swap(app, request).await
+}
+
 /// 执行时间轴到 MP4 视频的离线渲染导出
 #[tauri::command]
 async fn cmd_export_video(app: AppHandle, request: ExportRequest) -> AppResult<String> {
@@ -282,6 +317,10 @@ pub fn run() {
             cmd_record_append_chunk,
             cmd_record_discard_session,
             cmd_record_finalize,
+            cmd_detect_faceswap_hardware,
+            cmd_get_faceswap_config,
+            cmd_save_faceswap_config,
+            cmd_run_offline_face_swap,
             cmd_export_video,
         ])
         .run(tauri::generate_context!())

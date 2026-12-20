@@ -4,12 +4,16 @@ import {
   Camera,
   CheckCircle2,
   CircleDot,
+  Cpu,
   Focus,
+  Image as ImageIcon,
   Loader2,
   Mic,
   Minimize2,
   Monitor,
   RefreshCw,
+  ScanFace,
+  Settings2,
   Sparkles,
   Square,
   Video,
@@ -22,15 +26,19 @@ import {
   type CameraCropRatio,
 } from '../lib/faceTracker';
 import { useI18n } from '../lib/i18n';
-import { backend, isTauriRuntime, onProgress } from '../lib/tauri';
+import { backend, isTauriRuntime, onProgress, pickImageFiles, toMediaUrl } from '../lib/tauri';
 import { useProjectStore } from '../store/useProjectStore';
-import type { OverlayShape, ProgressEvent, RecordingMode } from '../types/project';
+import type {
+  FaceSwapHardwareReport,
+  OverlayShape,
+  ProgressEvent,
+  RecordingMode,
+} from '../types/project';
 
 /**
  * 多路同步录制工作台弹窗（RecordStudioModal）
- * 基于 Tauri WebView2 原生 getDisplayMedia + getUserMedia 实现免驱动配置录制，
- * 支持 3 种知识视频录制模式、实时离线人脸居中跟拍裁切、实时轻量美颜（磨皮/提亮/暖光）、
- * 3 秒倒计时自动最小化、按秒流式落盘与 FFmpeg 自动转码铺轨。
+ * 支持 3 种录制模式、硬件档位自动检测与推荐、实时轻量美颜、实时照片虚拟形象（零显卡 30fps 语音/头部联动）
+ * 与外部实时换脸虚拟摄像头直通（Deep-Live-Cam / FaceFusion / OBS）。
  *
  * @author luyongqiang
  * @date 2026-12-20
@@ -40,9 +48,13 @@ interface RecordStudioModalProps {
   open: boolean;
   onClose: () => void;
   onOpenSettings: () => void;
+  onOpenFaceSwapSettings?: () => void;
 }
 
 type BeautyPreset = 'off' | 'natural' | 'soft';
+type PersonaMode = 'camera' | 'avatar' | 'vcam';
+
+const VCAM_REGEX = /obs|deep|live|facefusion|broadcast|vtube|snap|manycam|virtual|camo|iriun/i;
 
 interface BeautySettings {
   smooth: number; // 0..100 磨皮柔化
@@ -126,6 +138,7 @@ export function RecordStudioModal({
   open,
   onClose,
   onOpenSettings,
+  onOpenFaceSwapSettings,
 }: RecordStudioModalProps) {
   const { bi } = useI18n();
   const project = useProjectStore((s) => s.project);
@@ -134,6 +147,12 @@ export function RecordStudioModal({
   const showToast = useProjectStore((s) => s.showToast);
 
   const [mode, setMode] = useState<RecordingMode>('screen_cam_mic');
+  const [personaMode, setPersonaMode] = useState<PersonaMode>('camera');
+  const [hwReport, setHwReport] = useState<FaceSwapHardwareReport | null>(null);
+  const [avatarPath, setAvatarPath] = useState<string | null>(null);
+  const [avatarReady, setAvatarReady] = useState(false);
+  const avatarImgRef = useRef<HTMLImageElement | null>(null);
+
   const [cameraShape, setCameraShape] = useState<OverlayShape>('circle');
   const [cropRatio, setCropRatio] = useState<CameraCropRatio>('1:1');
   const [autoFaceTrack, setAutoFaceTrack] = useState(true);
@@ -157,6 +176,11 @@ export function RecordStudioModal({
   const [camReady, setCamReady] = useState(false);
   const [micReady, setMicReady] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+  const micLevelRef = useRef(0);
+  const personaModeRef = useRef<PersonaMode>('camera');
+  useEffect(() => {
+    personaModeRef.current = personaMode;
+  }, [personaMode]);
   const [faceLocked, setFaceLocked] = useState(false);
   const [trackerEngine, setTrackerEngine] = useState('Offline Face Track');
 
@@ -364,7 +388,9 @@ export function RecordStudioModal({
             sumSq += v * v;
           }
           const rms = Math.sqrt(sumSq / data.length);
-          setMicLevel(Math.min(1, rms * 3.5));
+          const lvl = Math.min(1, rms * 3.5);
+          micLevelRef.current = lvl;
+          setMicLevel(lvl);
           micRafRef.current = requestAnimationFrame(tickLevel);
         };
         micRafRef.current = requestAnimationFrame(tickLevel);
@@ -432,6 +458,12 @@ export function RecordStudioModal({
     if (activeModeCfg.hasCam) {
       startCameraPreview(selectedCamId || undefined);
     }
+    if (isTauriRuntime()) {
+      backend
+        .detectFaceSwapHardware()
+        .then(setHwReport)
+        .catch(() => {});
+    }
 
     return () => {
       cleanupAllMedia();
@@ -451,9 +483,10 @@ export function RecordStudioModal({
     }
   }, [open, status, activeModeCfg.hasCam, selectedCamId, startCameraPreview]);
 
-  // 摄像头实时裁切 + 人脸居中 + 轻量美颜渲染循环（既驱动预览画布，又作为 captureStream 录制源）
+  // 摄像头 / 实时照片虚拟形象渲染循环（既驱动预览画布，又作为 captureStream 录制源）
   useEffect(() => {
-    if (!open || !camReady || !activeModeCfg.hasCam) {
+    const canRenderAvatar = personaMode === 'avatar' && avatarReady && !!avatarImgRef.current;
+    if (!open || !activeModeCfg.hasCam || (!camReady && !canRenderAvatar)) {
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -467,10 +500,69 @@ export function RecordStudioModal({
       const video = rawCamVideoRef.current;
       const canvas = camCanvasRef.current;
       const tracker = trackerRef.current;
+      const curPersona = personaModeRef.current;
 
-      if (video && canvas && tracker && video.readyState >= 2 && video.videoWidth > 0) {
+      if (canvas && curPersona === 'avatar' && avatarImgRef.current) {
+        const img = avatarImgRef.current;
+        const aspect = getCropAspectValue(cropRatio, img.naturalWidth || 720, img.naturalHeight || 720);
+        let outW: number;
+        let outH: number;
+        if (aspect >= 1) {
+          outH = 720;
+          outW = Math.round((outH * aspect) / 2) * 2;
+        } else {
+          outW = 720;
+          outH = Math.round((outW / aspect) / 2) * 2;
+        }
+        if (canvas.width !== outW || canvas.height !== outH) {
+          canvas.width = outW;
+          canvas.height = outH;
+        }
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const t = performance.now() / 1000;
+          const lvl = micLevelRef.current;
+          let swayX = Math.sin(t * 1.4) * 4;
+          let swayY = Math.cos(t * 1.1) * 3 - lvl * 14;
+          if (video && tracker && video.readyState >= 2 && video.videoWidth > 0 && autoFaceTrack) {
+            const crop = tracker.computeCrop(video, cropRatio, true, 1.14);
+            const cx = (crop.sx + crop.sw / 2) / video.videoWidth - 0.5;
+            const cy = (crop.sy + crop.sh / 2) / video.videoHeight - 0.5;
+            swayX = (mirrorCam ? -cx : cx) * 46;
+            swayY = cy * 30 - lvl * 14;
+          }
+          const bounceScale = 1.04 + lvl * 0.055;
+
+          ctx.save();
+          ctx.fillStyle = '#141418';
+          ctx.fillRect(0, 0, outW, outH);
+
+          const imgRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
+          const canvasRatio = outW / Math.max(1, outH);
+          let drawW = outW;
+          let drawH = outH;
+          if (imgRatio > canvasRatio) {
+            drawH = outH * bounceScale;
+            drawW = drawH * imgRatio;
+          } else {
+            drawW = outW * bounceScale;
+            drawH = drawW / imgRatio;
+          }
+          ctx.translate(outW / 2 + swayX, outH / 2 + swayY);
+          ctx.rotate((swayX / outW) * 0.08);
+          ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+          ctx.restore();
+
+          if (lvl > 0.06) {
+            ctx.save();
+            ctx.strokeStyle = `rgba(255, 255, 255, ${(0.22 + lvl * 0.55).toFixed(2)})`;
+            ctx.lineWidth = Math.max(4, Math.round(outW * 0.014));
+            ctx.strokeRect(4, 4, outW - 8, outH - 8);
+            ctx.restore();
+          }
+        }
+      } else if (video && canvas && tracker && video.readyState >= 2 && video.videoWidth > 0) {
         const aspect = getCropAspectValue(cropRatio, video.videoWidth, video.videoHeight);
-        // 计算标准偶数输出分辨率（兼顾清晰度与实时编码流畅度）
         let outW: number;
         let outH: number;
         if (aspect >= 1) {
@@ -512,7 +604,6 @@ export function RecordStudioModal({
           ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, outW, outH);
           ctx.restore();
 
-          // 轻量双层柔光磨皮（半分辨率模糊层叠加，兼顾 30fps 流畅度与五官清晰度）
           if (smoothNorm > 0.01) {
             if (!beautySoftCanvasRef.current) {
               beautySoftCanvasRef.current = document.createElement('canvas');
@@ -534,11 +625,9 @@ export function RecordStudioModal({
 
               ctx.save();
               ctx.filter = 'none';
-              // 柔焦平滑肤质层
               ctx.globalCompositeOperation = 'source-over';
               ctx.globalAlpha = smoothNorm * 0.34;
               ctx.drawImage(softCanvas, 0, 0, outW, outH);
-              // 轻微提亮柔光层（环形补光灯效果）
               ctx.globalCompositeOperation = 'screen';
               ctx.globalAlpha = smoothNorm * 0.15;
               ctx.drawImage(softCanvas, 0, 0, outW, outH);
@@ -564,7 +653,7 @@ export function RecordStudioModal({
         rafRef.current = null;
       }
     };
-  }, [open, camReady, activeModeCfg.hasCam, cropRatio, autoFaceTrack, mirrorCam]);
+  }, [open, camReady, avatarReady, personaMode, activeModeCfg.hasCam, cropRatio, autoFaceTrack, mirrorCam]);
 
   // 录制计时器
   useEffect(() => {
@@ -688,7 +777,16 @@ export function RecordStudioModal({
       );
       return;
     }
-    if (activeModeCfg.hasCam && (!camStreamRef.current || !camCanvasRef.current)) {
+    if (activeModeCfg.hasCam && personaMode === 'avatar' && (!avatarReady || !camCanvasRef.current)) {
+      setErrorMsg(
+        bi(
+          '请先上传 1 张照片作为实时虚拟形象。',
+          'Please upload a photo for the Live Avatar first.'
+        )
+      );
+      return;
+    }
+    if (activeModeCfg.hasCam && personaMode !== 'avatar' && (!camStreamRef.current || !camCanvasRef.current)) {
       setErrorMsg(
         bi(
           '摄像头尚未就绪，请检查摄像头权限或设备选择。',
@@ -910,6 +1008,41 @@ export function RecordStudioModal({
             </div>
           )}
 
+          {/* 硬件自动检测与换脸模式推荐条 */}
+          {hwReport && (
+            <div className="px-3 py-2 rounded-lg bg-[#111113] border border-[#252529] flex items-center justify-between gap-3 text-[11px]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Cpu className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
+                    hwReport.tier === 'high'
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : hwReport.tier === 'medium'
+                        ? 'bg-amber-500/15 text-amber-300'
+                        : 'bg-zinc-700/60 text-zinc-300'
+                  }`}
+                >
+                  {hwReport.gpuName}
+                  {hwReport.vramMb > 0 ? ` · ${(hwReport.vramMb / 1024).toFixed(0)}GB` : ''}
+                </span>
+                <span className="text-zinc-400 truncate">
+                  {hwReport.recommendedRealtimeMode === 'vcam'
+                    ? bi('推荐：高配可直连虚拟摄像头实时换脸，也可录完离线换脸', 'Tip: GPU ready for Live VCam or CUDA offline face swap')
+                    : bi('推荐：录制用「实时照片形象」(0负担)，录完可在右侧离线照片换脸', 'Tip: Use Live Avatar (0-GPU) now or offline photo swap after recording')}
+                </span>
+              </div>
+              {onOpenFaceSwapSettings && (
+                <button
+                  onClick={onOpenFaceSwapSettings}
+                  className="px-2 py-1 rounded bg-[#1f1f23] hover:bg-[#2a2a30] border border-[#2e2e34] text-zinc-200 text-[10px] flex items-center gap-1 shrink-0"
+                >
+                  <Settings2 className="w-3 h-3" />
+                  <span>{bi('换脸硬件配置', 'Face Swap Setup')}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* 1. 录制模式切换 */}
           <div className="grid grid-cols-3 gap-2.5">
             {MODE_OPTIONS.map((item) => {
@@ -1020,11 +1153,54 @@ export function RecordStudioModal({
             {/* 摄像头 + 人脸居中 + 实时美颜预览卡片 */}
             {activeModeCfg.hasCam && (
               <div className="bg-[#111113] border border-[#252529] rounded-lg p-3 flex flex-col gap-2.5">
+                {/* 实时出镜 / 照片虚拟形象 / 虚拟摄像头直通切换 */}
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'camera', zh: '真人出镜', en: 'Real Cam' },
+                      { id: 'avatar', zh: '实时照片形象', en: 'Live Avatar' },
+                      { id: 'vcam', zh: '换脸虚拟摄像头', en: 'Live VCam' },
+                    ] as Array<{ id: PersonaMode; zh: string; en: string }>
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      disabled={status !== 'idle'}
+                      onClick={() => {
+                        setPersonaMode(p.id);
+                        if (p.id === 'vcam') {
+                          const vcam = videoDevices.find((d) => VCAM_REGEX.test(d.label));
+                          if (vcam) {
+                            setSelectedCamId(vcam.deviceId);
+                            startCameraPreview(vcam.deviceId);
+                          }
+                        }
+                      }}
+                      className={`py-1 rounded border text-[10px] font-medium transition ${
+                        personaMode === p.id
+                          ? 'bg-zinc-100 border-zinc-100 text-[#09090b]'
+                          : 'bg-[#161618] border-[#2e2e34] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {bi(p.zh, p.en)}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
-                    <Camera className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>{bi('摄像头预览', 'Camera Preview')}</span>
-                    {autoFaceTrack && (
+                    {personaMode === 'avatar' ? (
+                      <ScanFace className="w-3.5 h-3.5 text-zinc-400" />
+                    ) : (
+                      <Camera className="w-3.5 h-3.5 text-zinc-400" />
+                    )}
+                    <span>
+                      {personaMode === 'avatar'
+                        ? bi('照片虚拟形象', 'Live Photo Avatar')
+                        : personaMode === 'vcam'
+                          ? bi('虚拟摄像头直通', 'Virtual Camera')
+                          : bi('摄像头预览', 'Camera Preview')}
+                    </span>
+                    {autoFaceTrack && personaMode !== 'avatar' && (
                       <span
                         className={`text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 ${
                           faceLocked
@@ -1037,25 +1213,60 @@ export function RecordStudioModal({
                       </span>
                     )}
                   </div>
-                  <select
-                    disabled={status !== 'idle'}
-                    value={selectedCamId}
-                    onChange={(e) => {
-                      setSelectedCamId(e.target.value);
-                      startCameraPreview(e.target.value);
-                    }}
-                    className="max-w-[165px] bg-[#161618] border border-[#2e2e34] rounded px-2 py-1 text-[11px] text-zinc-200 outline-none"
-                  >
-                    {videoDevices.length === 0 && (
-                      <option value="">{bi('默认摄像头', 'Default Camera')}</option>
-                    )}
-                    {videoDevices.map((d, i) => (
-                      <option key={d.deviceId || i} value={d.deviceId}>
-                        {d.label || bi(`摄像头 ${i + 1}`, `Camera ${i + 1}`)}
-                      </option>
-                    ))}
-                  </select>
+                  {personaMode === 'avatar' ? (
+                    <button
+                      disabled={status !== 'idle'}
+                      onClick={async () => {
+                        const paths = await pickImageFiles(false);
+                        if (!paths[0]) return;
+                        const img = new Image();
+                        img.crossOrigin = 'anonymous';
+                        img.onload = () => {
+                          avatarImgRef.current = img;
+                          setAvatarPath(paths[0]);
+                          setAvatarReady(true);
+                        };
+                        img.src = toMediaUrl(paths[0]);
+                      }}
+                      className="px-2 py-1 rounded bg-[#222226] hover:bg-[#2c2c32] border border-[#36363e] text-[11px] text-zinc-100 flex items-center gap-1"
+                    >
+                      <ImageIcon className="w-3 h-3" />
+                      <span>{avatarPath ? bi('更换照片', 'Change Photo') : bi('上传形象照', 'Upload Photo')}</span>
+                    </button>
+                  ) : (
+                    <select
+                      disabled={status !== 'idle'}
+                      value={selectedCamId}
+                      onChange={(e) => {
+                        setSelectedCamId(e.target.value);
+                        startCameraPreview(e.target.value);
+                      }}
+                      className="max-w-[165px] bg-[#161618] border border-[#2e2e34] rounded px-2 py-1 text-[11px] text-zinc-200 outline-none"
+                    >
+                      {videoDevices.length === 0 && (
+                        <option value="">{bi('默认摄像头', 'Default Camera')}</option>
+                      )}
+                      {videoDevices.map((d, i) => {
+                        const isVcam = VCAM_REGEX.test(d.label);
+                        return (
+                          <option key={d.deviceId || i} value={d.deviceId}>
+                            {isVcam ? '[VCam] ' : ''}
+                            {d.label || bi(`摄像头 ${i + 1}`, `Camera ${i + 1}`)}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
                 </div>
+
+                {personaMode === 'vcam' && (
+                  <div className="text-[10px] text-zinc-400 bg-[#161618] border border-[#252529] rounded px-2 py-1.5 leading-relaxed">
+                    {bi(
+                      '启动 Deep-Live-Cam / FaceFusion Live / OBS 虚拟摄像头后，点击下方刷新图标并在下拉框选择对应 [VCam] 设备即可实时换脸录制。',
+                      'Start Deep-Live-Cam / FaceFusion Live / OBS Virtual Camera, click refresh below, and select the [VCam] device.'
+                    )}
+                  </div>
+                )}
 
                 {/* 隐藏原始摄像头 video 供 Canvas 裁切 */}
                 <video ref={rawCamVideoRef} muted playsInline className="hidden" />
@@ -1064,7 +1275,7 @@ export function RecordStudioModal({
                   <canvas
                     ref={camCanvasRef}
                     className={`max-h-full max-w-full object-contain transition-all ${
-                      camReady ? 'block' : 'hidden'
+                      (personaMode === 'avatar' ? avatarReady : camReady) ? 'block' : 'hidden'
                     } ${
                       mode === 'screen_cam_mic' && cameraShape === 'circle'
                         ? 'rounded-full ring-2 ring-white/85 aspect-square'
@@ -1073,12 +1284,23 @@ export function RecordStudioModal({
                           : 'rounded-md'
                     }`}
                   />
-                  {!camReady && (
-                    <div className="text-center space-y-1.5 text-zinc-500">
-                      <Camera className="w-7 h-7 mx-auto" />
-                      <div className="text-xs">
-                        {bi('正在初始化摄像头...', 'Initializing camera...')}
-                      </div>
+                  {!(personaMode === 'avatar' ? avatarReady : camReady) && (
+                    <div className="text-center space-y-1.5 text-zinc-500 px-3">
+                      {personaMode === 'avatar' ? (
+                        <>
+                          <ScanFace className="w-7 h-7 mx-auto" />
+                          <div className="text-xs">
+                            {bi('点击右上角「上传形象照」，0 显卡负担 30fps 语音/头部联动', 'Click "Upload Photo" for 0-GPU 30fps voice & head reactive avatar')}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <Camera className="w-7 h-7 mx-auto" />
+                          <div className="text-xs">
+                            {bi('正在初始化摄像头...', 'Initializing camera...')}
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
+  Copy,
   Cpu,
   Download,
   FolderSearch,
@@ -9,6 +10,7 @@ import {
   Mic,
   RefreshCw,
   Save,
+  ScanFace,
   X,
   XCircle,
 } from 'lucide-react';
@@ -17,19 +19,23 @@ import { useI18n } from '../lib/i18n';
 import {
   backend,
   onProgress,
+  pickCustomFile,
   pickExecutableFile,
   pickServiceAccountJsonFile,
   pickWhisperModelFile,
 } from '../lib/tauri';
 import { useProjectStore } from '../store/useProjectStore';
-import type { CloudApiConfig, GcloudStatus, ProgressEvent } from '../types/project';
+import type {
+  CloudApiConfig,
+  FaceSwapConfig,
+  FaceSwapHardwareReport,
+  FaceSwapProvider,
+  GcloudStatus,
+  ProgressEvent,
+} from '../types/project';
 
 /**
- * 外部引擎、离线语音模型与可选云端 API 设置弹窗
- * 分三标签管理：
- * 1. 基础引擎（FFmpeg / PowerPoint COM）
- * 2. 离线语音（whisper.cpp 运行时 + Large V3 Turbo / Small 双档中英量化模型）
- * 3. 云端增强（可选 Gemini / OpenAI 兼容 API，不配置完全不影响离线使用）
+ * 外部引擎、离线语音模型、换脸硬件与可选云端 API 设置弹窗
  *
  * @author luyongqiang
  * @date 2026-12-19
@@ -37,11 +43,11 @@ import type { CloudApiConfig, GcloudStatus, ProgressEvent } from '../types/proje
 
 interface SettingsModalProps {
   open: boolean;
-  initialTab?: 'ffmpeg' | 'whisper' | 'cloud';
+  initialTab?: 'ffmpeg' | 'whisper' | 'cloud' | 'faceswap';
   onClose: () => void;
 }
 
-type TabKey = 'ffmpeg' | 'whisper' | 'cloud';
+type TabKey = 'ffmpeg' | 'whisper' | 'cloud' | 'faceswap';
 
 export function SettingsModal({
   open,
@@ -78,6 +84,34 @@ export function SettingsModal({
   const [checkingGcloud, setCheckingGcloud] = useState(false);
   const [gcloudStatus, setGcloudStatus] = useState<GcloudStatus | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [hwReport, setHwReport] = useState<FaceSwapHardwareReport | null>(null);
+  const [detectingHw, setDetectingHw] = useState(false);
+  const [fsConfig, setFsConfig] = useState<FaceSwapConfig>({
+    executionProvider: 'auto',
+    facefusionPath: '',
+    pythonPath: '',
+    modelPath: '',
+    enhanceFace: false,
+  });
+
+  const loadHardwareReport = async () => {
+    setDetectingHw(true);
+    try {
+      const rep = await backend.detectFaceSwapHardware();
+      setHwReport(rep);
+      setFsConfig({
+        executionProvider: rep.config.executionProvider || 'auto',
+        facefusionPath: rep.config.facefusionPath ?? '',
+        pythonPath: rep.config.pythonPath ?? '',
+        modelPath: rep.config.modelPath ?? '',
+        enhanceFace: !!rep.config.enhanceFace,
+      });
+    } catch {
+      // ignore in non-tauri preview
+    } finally {
+      setDetectingHw(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -88,6 +122,7 @@ export function SettingsModal({
     if (depsStatus?.cloudApi) {
       setCloud(depsStatus.cloudApi);
     }
+    loadHardwareReport();
 
     let unlisten: (() => void) | undefined;
     onProgress('deps-progress', (evt) => setProgress(evt)).then((fn) => {
@@ -221,11 +256,12 @@ export function SettingsModal({
         </div>
 
         {/* 选项卡 */}
-        <div className="px-5 pt-3 border-b border-[#252529] flex gap-1.5 bg-[#131315]">
+        <div className="px-5 pt-3 border-b border-[#252529] flex gap-1.5 bg-[#131315] overflow-x-auto">
           {[
-            { key: 'ffmpeg' as const, label: bi('基础引擎 (FFmpeg)', 'Core Engine (FFmpeg)'), icon: Cpu },
-            { key: 'whisper' as const, label: bi('离线语音 (Whisper)', 'Offline Speech (Whisper)'), icon: Mic },
-            { key: 'cloud' as const, label: bi('可选云端 API', 'Optional Cloud API'), icon: Cloud },
+            { key: 'ffmpeg' as const, label: bi('基础引擎 (FFmpeg)', 'Core Engine'), icon: Cpu },
+            { key: 'whisper' as const, label: bi('离线语音 (Whisper)', 'Offline Speech'), icon: Mic },
+            { key: 'faceswap' as const, label: bi('换脸与硬件', 'Face Swap & GPU'), icon: ScanFace },
+            { key: 'cloud' as const, label: bi('可选云端 API', 'Cloud API'), icon: Cloud },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.key;
@@ -233,9 +269,9 @@ export function SettingsModal({
               <button
                 key={item.key}
                 onClick={() => setTab(item.key)}
-                className={`px-3 py-2 text-xs font-medium rounded-t-lg border-b-2 flex items-center gap-1.5 transition ${
+                className={`px-3 py-2 text-xs font-medium rounded-t-lg border-b-2 flex items-center gap-1.5 transition shrink-0 ${
                   active
-                    ? 'border-violet-400 text-white bg-[#161618]'
+                    ? 'border-zinc-100 text-white bg-[#161618]'
                     : 'border-transparent text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -791,6 +827,280 @@ export function SettingsModal({
                   <span>保存云端配置</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {tab === 'faceswap' && (
+            <div className="space-y-4">
+              <div className="p-3.5 rounded-lg bg-[#131315] border border-[#252529] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-zinc-100">
+                      {bi('本机硬件检测与自动推荐', 'Hardware Profile & Auto Recommendation')}
+                    </span>
+                    {hwReport && (
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
+                          hwReport.tier === 'high'
+                            ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                            : hwReport.tier === 'medium'
+                              ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                              : 'bg-zinc-700/50 border-zinc-600 text-zinc-300'
+                        }`}
+                      >
+                        {hwReport.tier === 'high'
+                          ? bi('高配显卡 · CUDA', 'High Tier · CUDA')
+                          : hwReport.tier === 'medium'
+                            ? bi('中端独显 · GPU 加速', 'Mid Tier · GPU')
+                            : bi('核显 / 纯 CPU', 'Entry / iGPU · CPU')}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    onClick={loadHardwareReport}
+                    disabled={detectingHw}
+                    className="px-2.5 py-1 rounded bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 text-[11px] flex items-center gap-1"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${detectingHw ? 'animate-spin' : ''}`} />
+                    <span>{bi('重新检测', 'Re-detect')}</span>
+                  </button>
+                </div>
+
+                {hwReport ? (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-3 gap-2 text-[11px]">
+                      <div className="p-2 rounded bg-[#111113] border border-[#252529]">
+                        <div className="text-[10px] text-zinc-500">GPU</div>
+                        <div className="text-zinc-200 font-medium truncate" title={hwReport.gpuName}>
+                          {hwReport.gpuName}
+                        </div>
+                      </div>
+                      <div className="p-2 rounded bg-[#111113] border border-[#252529]">
+                        <div className="text-[10px] text-zinc-500">{bi('显存 VRAM', 'VRAM')}</div>
+                        <div className="text-zinc-200 font-medium tabular-nums">
+                          {hwReport.vramMb > 0 ? `${(hwReport.vramMb / 1024).toFixed(1)} GB (${hwReport.vramMb} MB)` : bi('共享内存', 'Shared')}
+                        </div>
+                      </div>
+                      <div className="p-2 rounded bg-[#111113] border border-[#252529]">
+                        <div className="text-[10px] text-zinc-500">{bi('CPU 线程', 'CPU Threads')}</div>
+                        <div className="text-zinc-200 font-medium tabular-nums">
+                          {hwReport.cpuCores} {bi('核', 'cores')}
+                        </div>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-zinc-300 leading-relaxed bg-[#111113] border border-[#252529] rounded p-2.5">
+                      {bi(hwReport.summaryZh, hwReport.summaryEn)}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-zinc-500">
+                    {bi('正在检测显卡与算力档位...', 'Detecting GPU and hardware tier...')}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] text-zinc-400 block">
+                  {bi('离线换脸推理加速模式（默认按电脑配置自动选择）', 'Offline Face-Swap Acceleration Provider')}
+                </label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { id: 'auto', zh: '自动匹配', en: 'Auto' },
+                      { id: 'cuda', zh: 'NVIDIA CUDA', en: 'NVIDIA CUDA' },
+                      { id: 'dml', zh: 'DirectML', en: 'DirectML' },
+                      { id: 'cpu', zh: '纯 CPU', en: 'CPU Only' },
+                    ] as Array<{ id: FaceSwapProvider; zh: string; en: string }>
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={() => setFsConfig((prev) => ({ ...prev, executionProvider: item.id }))}
+                      className={`py-1.5 rounded-md border text-[11px] transition ${
+                        fsConfig.executionProvider === item.id
+                          ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-medium'
+                          : 'bg-[#111113] border-[#2e2e34] text-zinc-300 hover:border-zinc-500'
+                      }`}
+                    >
+                      {bi(item.zh, item.en)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {hwReport && (
+                <div className="p-3 rounded-lg bg-[#131315] border border-[#252529] space-y-2">
+                  <div className="text-[11px] font-medium text-zinc-200">
+                    {bi('离线照片换脸环境检查（实时虚拟形象免配置即可用）', 'Offline Engine Readiness (Live Avatar works with zero setup)')}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                    <div className="flex items-center gap-1.5">
+                      {hwReport.pythonAvailable ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      )}
+                      <span className="text-zinc-300 truncate">
+                        Python: {hwReport.pythonPath || bi('未检测到', 'Not found')}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {hwReport.onnxReady ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      )}
+                      <span className="text-zinc-300">InsightFace + ONNXRuntime</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {hwReport.modelReady ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      )}
+                      <span className="text-zinc-300 truncate">inswapper_128.onnx</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {hwReport.facefusionReady ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      )}
+                      <span className="text-zinc-300">
+                        FaceFusion ({bi('可选高画质', 'Optional HD')})
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-1 space-y-1">
+                    <div className="text-[10px] text-zinc-400">
+                      {bi('按本机显卡生成的依赖安装命令（复制到终端运行即可）：', 'Recommended pip command for your GPU:')}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <code className="flex-1 px-2.5 py-1.5 rounded bg-[#09090b] border border-[#252529] text-[11px] text-zinc-200 font-mono truncate">
+                        {hwReport.recommendedPipCmd}
+                      </code>
+                      <button
+                        onClick={() => {
+                          navigator.clipboard?.writeText(hwReport.recommendedPipCmd);
+                          showToast('success', bi('已复制安装命令', 'Copied install command'));
+                        }}
+                        className="px-2.5 py-1.5 rounded bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 text-[11px] flex items-center gap-1 shrink-0"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>{bi('复制', 'Copy')}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2.5">
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400 block">
+                    {bi('inswapper_128.onnx 模型路径（留空自动查找 %LOCALAPPDATA%\\LouisFlow\\models 或 ~/.insightface/models）', 'inswapper_128.onnx Model Path (Optional)')}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={fsConfig.modelPath ?? ''}
+                      onChange={(e) => setFsConfig((prev) => ({ ...prev, modelPath: e.target.value }))}
+                      placeholder={hwReport?.detectedModelPath || 'C:\\Users\\...\\.insightface\\models\\inswapper_128.onnx'}
+                      className="flex-1 bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
+                    />
+                    <button
+                      onClick={async () => {
+                        const p = await pickCustomFile('选择 inswapper_128.onnx 模型', 'ONNX 模型', ['onnx']);
+                        if (p) setFsConfig((prev) => ({ ...prev, modelPath: p }));
+                      }}
+                      className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"
+                    >
+                      <FolderSearch className="w-3.5 h-3.5" />
+                      <span>{bi('浏览', 'Browse')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400 block">
+                    {bi('可选：FaceFusion 入口路径（facefusion.py 或可执行文件；配置后优先使用 FaceFusion）', 'Optional: FaceFusion Path (facefusion.py or .exe)')}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={fsConfig.facefusionPath ?? ''}
+                      onChange={(e) => setFsConfig((prev) => ({ ...prev, facefusionPath: e.target.value }))}
+                      placeholder="D:\\AI\\facefusion\\facefusion.py"
+                      className="flex-1 bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
+                    />
+                    <button
+                      onClick={async () => {
+                        const p = await pickCustomFile('选择 FaceFusion 入口文件', 'FaceFusion', ['py', 'exe', 'bat']);
+                        if (p) setFsConfig((prev) => ({ ...prev, facefusionPath: p }));
+                      }}
+                      className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"
+                    >
+                      <FolderSearch className="w-3.5 h-3.5" />
+                      <span>{bi('浏览', 'Browse')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] text-zinc-400 block">
+                    {bi('可选：自定义 Python 路径（如 Conda / venv 中的 python.exe）', 'Optional: Custom Python Path (python.exe)')}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={fsConfig.pythonPath ?? ''}
+                      onChange={(e) => setFsConfig((prev) => ({ ...prev, pythonPath: e.target.value }))}
+                      placeholder={hwReport?.pythonPath || 'python'}
+                      className="flex-1 bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
+                    />
+                    <button
+                      onClick={async () => {
+                        const p = await pickExecutableFile('选择 python.exe');
+                        if (p) setFsConfig((prev) => ({ ...prev, pythonPath: p }));
+                      }}
+                      className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"
+                    >
+                      <FolderSearch className="w-3.5 h-3.5" />
+                      <span>{bi('浏览', 'Browse')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={fsConfig.enhanceFace}
+                    onChange={(e) => setFsConfig((prev) => ({ ...prev, enhanceFace: e.target.checked }))}
+                    className="rounded accent-zinc-200"
+                  />
+                  <span>
+                    {bi('FaceFusion 模式下同时开启面部画质增强（GFPGAN，建议 ≥6GB 显存）', 'Enable FaceFusion Face Enhancer (GFPGAN, 6GB+ VRAM recommended)')}
+                  </span>
+                </label>
+              </div>
+
+              <button
+                onClick={async () => {
+                  try {
+                    await backend.saveFaceSwapConfig({
+                      executionProvider: fsConfig.executionProvider,
+                      facefusionPath: fsConfig.facefusionPath?.trim() || null,
+                      pythonPath: fsConfig.pythonPath?.trim() || null,
+                      modelPath: fsConfig.modelPath?.trim() || null,
+                      enhanceFace: fsConfig.enhanceFace,
+                    });
+                    await loadHardwareReport();
+                    showToast('success', bi('换脸与硬件配置已保存', 'Face swap settings saved'));
+                  } catch (err) {
+                    showToast('error', `${bi('保存失败：', 'Save failed: ')}${String(err)}`);
+                  }
+                }}
+                className="w-full py-2 rounded-lg bg-zinc-100 hover:bg-white text-[#09090b] font-medium flex items-center justify-center gap-1.5 transition"
+              >
+                <Save className="w-4 h-4" />
+                <span>{bi('保存换脸与硬件配置', 'Save Face Swap Settings')}</span>
+              </button>
             </div>
           )}
 

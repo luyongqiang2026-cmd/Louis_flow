@@ -407,7 +407,7 @@ fn run_ffmpeg_export(
     let overlay_input_start_idx = video_segs.len();
     let mut next_input_idx = overlay_input_start_idx;
     let mut overlay_extras: Vec<OverlayExtraInputs> = Vec::with_capacity(overlay_clips.len());
-    let mut _overlay_temp_files: Vec<tempfile::NamedTempFile> = Vec::new();
+    let mut _overlay_temp_paths: Vec<tempfile::TempPath> = Vec::new();
 
     for (oc, asset) in &overlay_clips {
         if asset.kind == AssetKind::Video {
@@ -427,7 +427,7 @@ fn run_ffmpeg_export(
         next_input_idx += 1;
     }
 
-    // 1c. 为需要圆形/圆角裁切或描边的覆盖轨生成静态抗锯齿蒙版与边框环输入
+    // 1c. 为需要圆形/圆角裁切或描边的覆盖轨生成静态抗锯齿蒙版与边框环输入（循环帧流以与视频严格同步）
     for (oc, asset) in &overlay_clips {
         let ov_w = ((width as f32 * oc.scale.clamp(0.05, 1.0)).round() as u32).max(24) & !1;
         let ov_h = if oc.shape == OverlayShape::Circle {
@@ -437,12 +437,19 @@ fn run_ffmpeg_export(
         } else {
             ((ov_w as f64 * 9.0 / 16.0).round() as u32).max(24) & !1
         };
+        let dur_s = (oc.duration_ms as f64 / 1000.0).max(0.1);
 
         let mask_idx = if oc.shape != OverlayShape::Rect {
-            let mask_file = write_overlay_mask_pgm(ov_w, ov_h, oc.shape, oc.border_radius)?;
+            let mask_path = write_overlay_mask_pgm(ov_w, ov_h, oc.shape, oc.border_radius)?;
+            args.push("-loop".into());
+            args.push("1".into());
+            args.push("-framerate".into());
+            args.push(fps.to_string());
+            args.push("-t".into());
+            args.push(format!("{dur_s:.3}"));
             args.push("-i".into());
-            args.push(mask_file.path().to_string_lossy().to_string());
-            _overlay_temp_files.push(mask_file);
+            args.push(mask_path.to_string_lossy().to_string());
+            _overlay_temp_paths.push(mask_path);
             let idx = next_input_idx;
             next_input_idx += 1;
             Some(idx)
@@ -452,7 +459,7 @@ fn run_ffmpeg_export(
 
         let scaled_bw = ((oc.border_width as f32) * (width as f32 / 1920.0)).round() as u32;
         let border_idx = if oc.border_width > 0 && scaled_bw > 0 {
-            let border_file = write_overlay_border_pam(
+            let border_path = write_overlay_border_pam(
                 ov_w,
                 ov_h,
                 oc.shape,
@@ -460,9 +467,15 @@ fn run_ffmpeg_export(
                 scaled_bw.max(1),
                 &oc.border_color,
             )?;
+            args.push("-loop".into());
+            args.push("1".into());
+            args.push("-framerate".into());
+            args.push(fps.to_string());
+            args.push("-t".into());
+            args.push(format!("{dur_s:.3}"));
             args.push("-i".into());
-            args.push(border_file.path().to_string_lossy().to_string());
-            _overlay_temp_files.push(border_file);
+            args.push(border_path.to_string_lossy().to_string());
+            _overlay_temp_paths.push(border_path);
             let idx = next_input_idx;
             next_input_idx += 1;
             Some(idx)
@@ -643,10 +656,12 @@ fn run_ffmpeg_export(
             ));
         }
 
-        // 若启用圆形或圆角蒙版，使用高速静态灰度蒙版 alphamerge 裁切出抗锯齿透明通道
+        // 若启用圆形或圆角蒙版，使用与主覆层同时间戳的灰度蒙版 alphamerge 裁切出抗锯齿透明通道
         let masked_lbl = if let Some(m_idx) = extra.mask_idx {
             let m_lbl = format!("[ovm{k}]");
-            filters.push(format!("[{m_idx}:v]format=gray{m_lbl}"));
+            filters.push(format!(
+                "[{m_idx}:v]format=gray,setpts=PTS-STARTPTS+{start_s:.3}/TB{m_lbl}"
+            ));
             filters.push(format!(
                 "{ov_base_lbl}{m_lbl}alphamerge{ov_shaped_lbl}"
             ));
@@ -655,13 +670,15 @@ fn run_ffmpeg_export(
             ov_base_lbl
         };
 
-        // 若启用边框描边，将静态抗锯齿描边环叠加在裁切后的画面上，再统一应用不透明度
+        // 若启用边框描边，将同时间戳的描边环叠加在裁切后的画面上，再统一应用不透明度
         if let Some(b_idx) = extra.border_idx {
             let b_lbl = format!("[ovbd{k}]");
             let merged_lbl = format!("[ovmg{k}]");
-            filters.push(format!("[{b_idx}:v]format=rgba{b_lbl}"));
             filters.push(format!(
-                "{masked_lbl}{b_lbl}overlay=0:0:shortest=0{merged_lbl}"
+                "[{b_idx}:v]format=rgba,setpts=PTS-STARTPTS+{start_s:.3}/TB{b_lbl}"
+            ));
+            filters.push(format!(
+                "{masked_lbl}{b_lbl}overlay=0:0:eof_action=repeat{merged_lbl}"
             ));
             filters.push(format!(
                 "{merged_lbl}colorchannelmixer=aa={alpha:.3}{ov_lbl}"
@@ -679,20 +696,20 @@ fn run_ffmpeg_export(
         composed_v_label = out_lbl;
     }
 
-    // 5b-2. 若存在字幕轨道条目，则生成临时 ASS 文件并硬烧录到主视频画面
+    // 5b-2. 若存在字幕轨道条目，则生成临时 ASS 文件并关闭句柄后供 libass 硬烧录
     let _ass_temp_file = if !project.timeline.subtitle_track.is_empty() {
         let ass_file = tempfile::Builder::new()
             .suffix(".ass")
             .tempfile()
             .map_err(|e| AppError::Render(format!("创建临时字幕文件失败：{e}")))?;
         let ass_content = generate_ass_content(&project.timeline.subtitle_track, width, height);
-        // 写入 UTF-8 BOM 以确保 libass 在 Windows 下准确识别中文字体名
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend_from_slice(ass_content.as_bytes());
-        std::fs::write(ass_file.path(), bytes)?;
-        let escaped = escape_ffmpeg_filter_path(ass_file.path());
+        let ass_path = ass_file.into_temp_path();
+        std::fs::write(&ass_path, bytes)?;
+        let escaped = escape_ffmpeg_filter_path(&ass_path);
         filters.push(format!("{composed_v_label}ass='{escaped}'[vsub]"));
-        Some(ass_file)
+        Some(ass_path)
     } else {
         None
     };
@@ -797,13 +814,22 @@ fn run_ffmpeg_export(
         "[aout]".to_string()
     };
 
-    // 将超长 filter_complex 写入临时脚本文件，避免突破 Windows 命令行长度限制
-    let filter_script_path = tempfile::NamedTempFile::new()
-        .map_err(|e| AppError::Render(format!("创建临时滤镜脚本失败：{e}")))?;
-    std::fs::write(filter_script_path.path(), filters.join(";"))?;
-
-    args.push("-filter_complex_script".into());
-    args.push(filter_script_path.path().to_string_lossy().to_string());
+    // 兼容 FFmpeg 4/5/6/7/8：FFmpeg 8.0 已移除 -filter_complex_script（改为 -/filter_complex）；
+    // 常规滤镜图直接走通用的 -filter_complex，仅超长滤镜图时再落盘使用 -/filter_complex
+    let filter_graph = filters.join(";");
+    let _filter_script_path = if filter_graph.len() <= 24_000 {
+        args.push("-filter_complex".into());
+        args.push(filter_graph);
+        None
+    } else {
+        let f = tempfile::NamedTempFile::new()
+            .map_err(|e| AppError::Render(format!("创建临时滤镜脚本失败：{e}")))?;
+        let p = f.into_temp_path();
+        std::fs::write(&p, &filter_graph)?;
+        args.push("-/filter_complex".into());
+        args.push(p.to_string_lossy().to_string());
+        Some(p)
+    };
 
     // 映射视频与音频主输出
     args.push("-map".into());
@@ -867,8 +893,11 @@ fn run_ffmpeg_export(
                     buf.push_str(&line);
                     buf.push('\n');
                 } else {
-                    // 只保留最后一段错误信息，避免日志无限增长
-                    let tail_start = buf.len().saturating_sub(2048);
+                    // 只保留最后一段错误信息，按 UTF-8 字符边界切片避免中文路径触发 panic
+                    let mut tail_start = buf.len().saturating_sub(2048);
+                    while tail_start < buf.len() && !buf.is_char_boundary(tail_start) {
+                        tail_start += 1;
+                    }
                     buf = buf[tail_start..].to_string();
                     buf.push_str(&line);
                     buf.push('\n');
@@ -989,13 +1018,13 @@ fn shape_sdf(px: f32, py: f32, w: f32, h: f32, shape: OverlayShape, border_radiu
     }
 }
 
-/// 生成抗锯齿灰度 Alpha 蒙版（P5 PGM 格式，FFmpeg 原生高速解码）
+/// 生成抗锯齿灰度 Alpha 蒙版（P5 PGM 格式，写入后立即释放句柄避免 Windows 文件锁）
 fn write_overlay_mask_pgm(
     w: u32,
     h: u32,
     shape: OverlayShape,
     border_radius: f32,
-) -> AppResult<tempfile::NamedTempFile> {
+) -> AppResult<tempfile::TempPath> {
     let file = tempfile::Builder::new()
         .suffix(".pgm")
         .tempfile()
@@ -1015,11 +1044,12 @@ fn write_overlay_mask_pgm(
             buf.push((cov * 255.0).round() as u8);
         }
     }
-    std::fs::write(file.path(), buf)?;
-    Ok(file)
+    let path = file.into_temp_path();
+    std::fs::write(&path, buf)?;
+    Ok(path)
 }
 
-/// 生成抗锯齿 RGBA 描边环（P7 PAM RGB_ALPHA 格式，FFmpeg 原生支持透明通道）
+/// 生成抗锯齿 RGBA 描边环（P7 PAM RGB_ALPHA 格式，写入后立即释放句柄避免 Windows 文件锁）
 fn write_overlay_border_pam(
     w: u32,
     h: u32,
@@ -1027,7 +1057,7 @@ fn write_overlay_border_pam(
     border_radius: f32,
     border_width: u32,
     hex_color: &str,
-) -> AppResult<tempfile::NamedTempFile> {
+) -> AppResult<tempfile::TempPath> {
     let file = tempfile::Builder::new()
         .suffix(".pam")
         .tempfile()
@@ -1056,6 +1086,7 @@ fn write_overlay_border_pam(
             buf.push(a);
         }
     }
-    std::fs::write(file.path(), buf)?;
-    Ok(file)
+    let path = file.into_temp_path();
+    std::fs::write(&path, buf)?;
+    Ok(path)
 }

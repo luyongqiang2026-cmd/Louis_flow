@@ -497,3 +497,83 @@ pub struct PptImportResult {
     pub slide_assets: Vec<Asset>,
     pub used_engine: String,
 }
+
+/// 换脸引擎与硬件加速持久化配置
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceSwapConfig {
+    /// 执行后端："auto" | "cuda" | "dml" | "cpu"
+    #[serde(default = "default_faceswap_provider")]
+    pub execution_provider: String,
+    /// 可选 FaceFusion 入口路径（facefusion.py 或可执行文件）
+    #[serde(default)]
+    pub facefusion_path: Option<String>,
+    /// 可选 Python 可执行文件路径（留空自动探测 python / py）
+    #[serde(default)]
+    pub python_path: Option<String>,
+    /// 可选 inswapper_128.onnx 模型路径
+    #[serde(default)]
+    pub model_path: Option<String>,
+    /// 是否在 FaceFusion 模式下启用面部增强（GFPGAN）
+    #[serde(default)]
+    pub enhance_face: bool,
+}
+
+fn default_faceswap_provider() -> String {
+    "auto".to_string()
+}
+
+impl Default for FaceSwapConfig {
+    fn default() -> Self {
+        Self {
+            execution_provider: default_faceswap_provider(),
+            facefusion_path: None,
+            python_path: None,
+            model_path: None,
+            enhance_face: false,
+        }
+    }
+}
+
+/// 本机硬件检测与换脸配置推荐报告
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceSwapHardwareReport {
+    pub gpu_name: String,
+    pub gpu_vendor: String,
+    pub vram_mb: u64,
+    pub cpu_cores: usize,
+    /// 算力档位："high" | "medium" | "low"
+    pub tier: String,
+    /// 推荐推理后端："cuda" | "dml" | "cpu"
+    pub recommended_provider: String,
+    /// 推荐实时模式："vcam" | "avatar"
+    pub recommended_realtime_mode: String,
+    /// 中文推荐说明
+    pub summary_zh: String,
+    /// 英文推荐说明
+    pub summary_en: String,
+    /// 本地环境就绪状态
+    pub python_available: bool,
+    pub python_path: Option<String>,
+    pub onnx_ready: bool,
+    pub facefusion_ready: bool,
+    pub model_ready: bool,
+    pub detected_model_path: Option<String>,
+    /// 根据本机显卡生成的推荐 pip 安装命令
+    pub recommended_pip_cmd: String,
+    pub config: FaceSwapConfig,
+}
+
+/// 离线照片换脸任务请求
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineFaceSwapRequest {
+    /// 目标人脸照片路径（JPG/PNG/WEBP）
+    pub source_face_path: String,
+    /// 待替换人脸的原视频路径
+    pub target_video_path: String,
+    /// 可选覆写推理后端："auto" | "cuda" | "dml" | "cpu"
+    #[serde(default)]
+    pub execution_provider: Option<String>,
+}

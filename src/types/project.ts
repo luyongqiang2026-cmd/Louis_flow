@@ -275,6 +275,42 @@ export interface PptImportResult {
   usedEngine: string;
 }
 
+export type FaceSwapProvider = 'auto' | 'cuda' | 'dml' | 'cpu';
+
+export interface FaceSwapConfig {
+  executionProvider: FaceSwapProvider;
+  facefusionPath?: string | null;
+  pythonPath?: string | null;
+  modelPath?: string | null;
+  enhanceFace: boolean;
+}
+
+export interface FaceSwapHardwareReport {
+  gpuName: string;
+  gpuVendor: string;
+  vramMb: number;
+  cpuCores: number;
+  tier: 'high' | 'medium' | 'low';
+  recommendedProvider: 'cuda' | 'dml' | 'cpu';
+  recommendedRealtimeMode: 'vcam' | 'avatar';
+  summaryZh: string;
+  summaryEn: string;
+  pythonAvailable: boolean;
+  pythonPath?: string | null;
+  onnxReady: boolean;
+  facefusionReady: boolean;
+  modelReady: boolean;
+  detectedModelPath?: string | null;
+  recommendedPipCmd: string;
+  config: FaceSwapConfig;
+}
+
+export interface OfflineFaceSwapRequest {
+  sourceFacePath: string;
+  targetVideoPath: string;
+  executionProvider?: FaceSwapProvider | null;
+}
+
 /** 选中项类型（驱动右侧属性面板） */
 export type Selection =
   | { kind: 'none' }

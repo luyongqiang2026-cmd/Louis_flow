@@ -166,6 +166,9 @@ interface EditorState {
   // 多路同步录制一键铺轨
   applyRecordedSession: (result: FinalizeRecordingResult) => void;
 
+  // 离线照片换脸后原地替换片段素材（保留时间、位置、圆形边框等全部属性）
+  replaceClipAsset: (kind: 'main' | 'overlay', clipId: string, newAsset: Asset) => void;
+
   // 便捷计算
   getTotalDurationMs: () => number;
 }
@@ -1188,6 +1191,37 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         playheadMs: insertStartMs,
       };
     }),
+
+  replaceClipAsset: (kind, clipId, newAsset) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const assets = p.assets.some((a) => a.id === newAsset.id)
+          ? p.assets
+          : [...p.assets, newAsset];
+        if (kind === 'main') {
+          return {
+            ...p,
+            assets,
+            timeline: {
+              ...p.timeline,
+              mainTrack: p.timeline.mainTrack.map((c) =>
+                c.id === clipId ? { ...c, assetId: newAsset.id, label: `${c.label} (换脸)` } : c
+              ),
+            },
+          };
+        }
+        return {
+          ...p,
+          assets,
+          timeline: {
+            ...p.timeline,
+            overlayTrack: p.timeline.overlayTrack.map((c) =>
+              c.id === clipId ? { ...c, assetId: newAsset.id, label: `${c.label} (换脸)` } : c
+            ),
+          },
+        };
+      })
+    ),
 
   getTotalDurationMs: () => {
     const p = get().project;
