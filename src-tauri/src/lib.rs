@@ -10,6 +10,7 @@ mod ppt_engine;
 mod project_store;
 mod record_engine;
 mod render_engine;
+mod tts_engine;
 
 use tauri::{AppHandle, State};
 
@@ -18,8 +19,9 @@ use error::AppResult;
 use models::{
     Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest, FaceSwapConfig,
     FaceSwapHardwareReport, FinalizeRecordingRequest, FinalizeRecordingResult, GcloudStatus,
-    OfflineFaceSwapRequest, PptImportResult, Project, RecordSessionInfo, TranscribeRequest,
-    TranscribeResult,
+    OfflineFaceSwapRequest, PackageBundleResult, PptImportResult, Project, RecordSessionInfo,
+    SilenceRegion, SlidesTtsRequest, SlidesTtsResult, SubtitleItem, TranscribeRequest,
+    TranscribeResult, TtsEnvStatus,
 };
 
 /**
@@ -277,6 +279,89 @@ async fn cmd_run_offline_face_swap(
     faceswap_engine::run_offline_face_swap(app, request).await
 }
 
+/// 一键托管初始化离线换脸虚拟环境与模型下载
+#[tauri::command]
+async fn cmd_install_offline_faceswap_env(
+    app: AppHandle,
+    mirror: Option<String>,
+) -> AppResult<FaceSwapHardwareReport> {
+    faceswap_engine::install_offline_faceswap_env(app, mirror).await
+}
+
+/// 纯 Rust 检测音频静音气口区间（用于一键剪气口）
+#[tauri::command]
+async fn cmd_detect_audio_silences(
+    path: String,
+    threshold_db: f32,
+    min_duration_ms: u64,
+    padding_ms: u64,
+) -> AppResult<Vec<SilenceRegion>> {
+    tokio::task::spawn_blocking(move || {
+        audio_engine::detect_audio_silences(
+            std::path::Path::new(&path),
+            threshold_db,
+            min_duration_ms,
+            padding_ms,
+        )
+    })
+    .await
+    .map_err(|e| error::AppError::Audio(format!("静音检测线程异常：{e}")))?
+}
+
+/// 导入外部 SRT 字幕文件（支持双语两行）
+#[tauri::command]
+async fn cmd_import_srt(path: String) -> AppResult<Vec<SubtitleItem>> {
+    tokio::task::spawn_blocking(move || asr_engine::import_srt_file(path))
+        .await
+        .map_err(|e| error::AppError::Audio(format!("导入 SRT 线程异常：{e}")))?
+}
+
+/// 导出字幕轨为标准 UTF-8 SRT 文件
+#[tauri::command]
+async fn cmd_export_srt(path: String, subtitles: Vec<SubtitleItem>) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || asr_engine::export_srt_file(path, subtitles))
+        .await
+        .map_err(|e| error::AppError::Audio(format!("导出 SRT 线程异常：{e}")))?
+}
+
+/// 离线打包工程及其全部引用素材至目标目录
+#[tauri::command]
+async fn cmd_package_project_bundle(
+    project: Project,
+    target_dir: String,
+) -> AppResult<PackageBundleResult> {
+    tokio::task::spawn_blocking(move || project_store::package_project_bundle(project, target_dir))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 检查本地托管 TTS 神经语音环境与离线模型状态
+#[tauri::command]
+async fn cmd_check_tts_env() -> AppResult<TtsEnvStatus> {
+    tokio::task::spawn_blocking(tts_engine::check_tts_env)
+        .await
+        .map_err(|e| error::AppError::Audio(format!("检测 TTS 环境线程异常：{e}")))?
+}
+
+/// 一键托管安装 Sherpa-ONNX 离线神经模型或 Edge-TTS 运行环境
+#[tauri::command]
+async fn cmd_install_tts_runtime(
+    app: AppHandle,
+    target: String,
+    mirror: String,
+) -> AppResult<TtsEnvStatus> {
+    tts_engine::install_tts_runtime(app, target, mirror).await
+}
+
+/// 批量将 PPT 页面备注合成配音（Sherpa-ONNX / Edge-TTS / 本地克隆 API / Windows SAPI）
+#[tauri::command]
+async fn cmd_synthesize_slides_tts(
+    app: AppHandle,
+    request: SlidesTtsRequest,
+) -> AppResult<SlidesTtsResult> {
+    tts_engine::synthesize_slides_tts(app, request).await
+}
+
 /// 执行时间轴到 MP4 视频的离线渲染导出
 #[tauri::command]
 async fn cmd_export_video(app: AppHandle, request: ExportRequest) -> AppResult<String> {
@@ -321,6 +406,14 @@ pub fn run() {
             cmd_get_faceswap_config,
             cmd_save_faceswap_config,
             cmd_run_offline_face_swap,
+            cmd_install_offline_faceswap_env,
+            cmd_detect_audio_silences,
+            cmd_import_srt,
+            cmd_export_srt,
+            cmd_package_project_bundle,
+            cmd_check_tts_env,
+            cmd_install_tts_runtime,
+            cmd_synthesize_slides_tts,
             cmd_export_video,
         ])
         .run(tauri::generate_context!())

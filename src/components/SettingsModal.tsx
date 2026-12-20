@@ -113,6 +113,35 @@ export function SettingsModal({
     }
   };
 
+  const handleInstallFaceSwapEnv = async () => {
+    setBusyTask('faceswap-env');
+    setProgress({
+      task: 'faceswap',
+      percent: 5,
+      message: bi('正在创建隔离 Python 虚拟环境并按显卡安装依赖...', 'Setting up isolated venv & GPU packages...'),
+      done: false,
+    });
+    let unlisten: (() => void) | undefined;
+    try {
+      unlisten = await onProgress('faceswap-progress', (ev) => setProgress(ev));
+      const rep = await backend.installOfflineFaceSwapEnv(modelMirror);
+      setHwReport(rep);
+      setFsConfig({
+        executionProvider: rep.config.executionProvider || 'auto',
+        facefusionPath: rep.config.facefusionPath ?? '',
+        pythonPath: rep.config.pythonPath ?? '',
+        modelPath: rep.config.modelPath ?? '',
+        enhanceFace: !!rep.config.enhanceFace,
+      });
+      showToast('success', bi('离线换脸环境与 inswapper_128.onnx 模型已就绪！', 'Offline face-swap environment & model ready!'));
+    } catch (err) {
+      showToast('error', `${bi('离线换脸初始化失败', 'Face-swap setup failed')}: ${String(err)}`);
+    } finally {
+      unlisten?.();
+      setBusyTask(null);
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
@@ -971,9 +1000,43 @@ export function SettingsModal({
                     </div>
                   </div>
 
+                  <div className="pt-1.5 border-t border-[#222228] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-zinc-300 font-medium">
+                        {bi('一键托管初始化（自动建 venv + 装依赖 + 下载模型）', 'One-Click Managed Setup (venv + pip + model)')}
+                      </span>
+                      <select
+                        value={modelMirror}
+                        onChange={(e) => setModelMirror(e.target.value as 'auto' | 'hf-mirror' | 'huggingface')}
+                        disabled={busyTask !== null}
+                        className="bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-[10px] text-zinc-200 outline-none"
+                      >
+                        <option value="auto">{bi('镜像：自动优先国内', 'Mirror: Auto')}</option>
+                        <option value="hf-mirror">hf-mirror.com</option>
+                        <option value="huggingface">huggingface.co</option>
+                      </select>
+                    </div>
+                    <button
+                      onClick={handleInstallFaceSwapEnv}
+                      disabled={busyTask !== null || !hwReport.pythonAvailable}
+                      className="w-full py-2 rounded-md bg-zinc-100 hover:bg-white disabled:opacity-45 text-[#09090b] text-xs font-semibold flex items-center justify-center gap-1.5 transition"
+                    >
+                      {busyTask === 'faceswap-env' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {busyTask === 'faceswap-env'
+                          ? bi('正在初始化虚拟环境与下载模型...', 'Installing venv & downloading model...')
+                          : bi('一键安装离线换脸依赖并下载 inswapper_128.onnx', 'One-Click Install Dependencies & inswapper_128.onnx')}
+                      </span>
+                    </button>
+                  </div>
+
                   <div className="pt-1 space-y-1">
                     <div className="text-[10px] text-zinc-400">
-                      {bi('按本机显卡生成的依赖安装命令（复制到终端运行即可）：', 'Recommended pip command for your GPU:')}
+                      {bi('或手动在终端运行（按本机显卡生成）：', 'Or run manually in terminal:')}
                     </div>
                     <div className="flex items-center gap-1.5">
                       <code className="flex-1 px-2.5 py-1.5 rounded bg-[#09090b] border border-[#252529] text-[11px] text-zinc-200 font-mono truncate">

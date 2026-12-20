@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import {
+  ArrowUpRight,
+  EyeOff,
   Image as ImageIcon,
   Monitor,
   Pause,
@@ -9,6 +11,8 @@ import {
   SkipBack,
   SkipForward,
   Smartphone,
+  Square,
+  Type,
 } from 'lucide-react';
 
 import { useI18n } from '../lib/i18n';
@@ -20,7 +24,7 @@ import type { AspectRatio } from '../types/project';
 /**
  * 中央实时预览画布与播控条
  * 基于 HTML5 Canvas 根据 playheadMs 实时合成画面（支持封面片头、静态 PPT + Ken Burns 运镜、
- * 原生动画 PPT 视频片段 + 末帧无缝定格、Logo 水印/画中画覆盖轨与 ASS 同款字幕叠加）。
+ * 原生动画 PPT 视频片段 + 末帧无缝定格、局部聚焦放大关键帧、隐私打码与标注、Logo 水印/画中画覆盖轨与双语字幕叠加）。
  *
  * 防闪烁关键设计：
  * 1. 所有媒体事件回调（onload/onloadeddata/onseeked）一律通过 renderLatestRef 调用最新渲染函数，
@@ -42,6 +46,7 @@ export function PreviewCanvas() {
   const setIsPlaying = useProjectStore((s) => s.setIsPlaying);
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
   const setCoverAsset = useProjectStore((s) => s.setCoverAsset);
+  const addAnnotationClip = useProjectStore((s) => s.addAnnotationClip);
   const setSelection = useProjectStore((s) => s.setSelection);
   const showToast = useProjectStore((s) => s.showToast);
   const getTotalDurationMs = useProjectStore((s) => s.getTotalDurationMs);
@@ -231,11 +236,19 @@ export function PreviewCanvas() {
         }
       });
 
-      // 驱动当前主视频播放 / 定格 / 切页精准校准
+      // 驱动当前主视频播放 / 定格 / 切页精准校准（支持片段倍速）
       let videoReadyToDraw = false;
       if (currentVid && currentVid.readyState >= 1) {
         const trimOffsetMs = current.kind === 'main' ? (current.clip?.trimInMs ?? 0) : 0;
-        const relSec = Math.max(0, (playheadMs - current.startMs + trimOffsetMs) / 1000);
+        const clipSpeed =
+          current.kind === 'main' ? Math.max(0.25, Math.min(4, current.clip?.speed ?? 1)) : 1;
+        if (Math.abs(currentVid.playbackRate - clipSpeed) > 0.01) {
+          currentVid.playbackRate = clipSpeed;
+        }
+        const relSec = Math.max(
+          0,
+          (trimOffsetMs + (playheadMs - current.startMs) * clipSpeed) / 1000
+        );
         const vidDur =
           Number.isFinite(currentVid.duration) && currentVid.duration > 0
             ? currentVid.duration
@@ -326,6 +339,30 @@ export function PreviewCanvas() {
         }
       }
 
+      // 计算局部聚焦放大关键帧（Focus Zoom Keyframes）实时变换
+      let focusScale = 1;
+      let focusX = 0.5;
+      let focusY = 0.5;
+      if (current.kind === 'main' && current.clip?.zoomKeyframes?.length) {
+        const localMs = playheadMs - current.startMs;
+        for (const kf of current.clip.zoomKeyframes) {
+          if (localMs >= kf.startMs && localMs <= kf.endMs && kf.zoom > 1.01) {
+            const ramp = Math.min(350, Math.max(80, (kf.endMs - kf.startMs) * 0.25));
+            let ease = 1;
+            if (localMs - kf.startMs < ramp) {
+              ease = (localMs - kf.startMs) / ramp;
+            } else if (kf.endMs - localMs < ramp) {
+              ease = (kf.endMs - localMs) / ramp;
+            }
+            const smooth = ease * ease * (3 - 2 * ease);
+            focusScale = 1 + (kf.zoom - 1) * smooth;
+            focusX = Math.max(0, Math.min(1, kf.centerX));
+            focusY = Math.max(0, Math.min(1, kf.centerY));
+            break;
+          }
+        }
+      }
+
       // 双缓冲防黑屏：只有主画面真实就绪才清屏绘制，否则稳定保留上一帧
       const hasReadyMain = Boolean(videoReadyToDraw || currentImg);
       if (hasReadyMain) {
@@ -333,12 +370,21 @@ export function PreviewCanvas() {
         ctx.fillRect(0, 0, cw, ch);
 
         const outSlideX = inTransition && transCfg?.type === 'slideLeft' ? -cw * transProgress : 0;
+        const applyFocusTransform = () => {
+          if (focusScale > 1.001) {
+            const tx = Math.max(cw - cw * focusScale, Math.min(0, cw / 2 - focusX * cw * focusScale));
+            const ty = Math.max(ch - ch * focusScale, Math.min(0, ch / 2 - focusY * ch * focusScale));
+            ctx.translate(tx, ty);
+            ctx.scale(focusScale, focusScale);
+          }
+        };
         if (videoReadyToDraw && currentVid) {
           ctx.save();
           if (inTransition && transCfg?.type === 'fade') {
             ctx.globalAlpha = Math.max(0, 1 - transProgress * 2);
           }
           if (outSlideX !== 0) ctx.translate(outSlideX, 0);
+          applyFocusTransform();
           drawVideoFit(ctx, currentVid, cw, ch);
           ctx.restore();
         } else if (currentImg) {
@@ -346,6 +392,7 @@ export function PreviewCanvas() {
           if (inTransition && transCfg?.type === 'fade') {
             ctx.globalAlpha = Math.max(0, 1 - transProgress * 2);
           }
+          applyFocusTransform();
           drawCoverFit(ctx, currentImg, cw, ch, mScale, mOffsetX + outSlideX, mOffsetY);
           ctx.restore();
         }
@@ -541,6 +588,68 @@ export function PreviewCanvas() {
         ctx.restore();
       }
 
+      // 实时渲染隐私打码与画面标注（blur / box / arrow / text）
+      for (const ann of project.timeline.annotationTrack ?? []) {
+        if (playheadMs < ann.startMs || playheadMs > ann.startMs + ann.durationMs) continue;
+        const ax = Math.max(0, Math.min(1, ann.x)) * cw;
+        const ay = Math.max(0, Math.min(1, ann.y)) * ch;
+        const aw = Math.max(0.02, Math.min(1, ann.width)) * cw;
+        const ah = Math.max(0.02, Math.min(1, ann.height)) * ch;
+        const color = ann.color || '#ef4444';
+        const strokeW = Math.max(2, (ann.strokeWidth || 4) * (cw / 1920));
+
+        if (ann.kind === 'blur') {
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(ax, ay, aw, ah, 6);
+          ctx.clip();
+          const blurPx = Math.max(6, Math.round((ann.blurStrength || 22) * (cw / 1280)));
+          ctx.filter = `blur(${blurPx}px)`;
+          ctx.drawImage(canvas, 0, 0);
+          ctx.filter = 'none';
+          ctx.fillStyle = 'rgba(24, 24, 27, 0.18)';
+          ctx.fillRect(ax, ay, aw, ah);
+          ctx.restore();
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 1;
+          ctx.strokeRect(ax, ay, aw, ah);
+          ctx.restore();
+        } else if (ann.kind === 'box') {
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = strokeW;
+          ctx.strokeRect(ax, ay, aw, ah);
+          ctx.restore();
+        } else {
+          const label =
+            ann.kind === 'arrow'
+              ? `➜ ${ann.text || ''}`.trim()
+              : ann.text || '标注';
+          const fontSize = Math.max(13, Math.round(34 * (cw / Math.max(1, project.meta.width))));
+          ctx.save();
+          ctx.font = `600 ${fontSize}px "Microsoft YaHei UI", "PingFang SC", sans-serif`;
+          const textW = ctx.measureText(label).width;
+          const padX = 12;
+          const padY = 6;
+          const pillW = textW + padX * 2;
+          const pillH = fontSize + padY * 2;
+          ctx.fillStyle = 'rgba(9, 9, 11, 0.78)';
+          ctx.strokeStyle = color;
+          ctx.lineWidth = Math.max(1.5, strokeW * 0.6);
+          ctx.beginPath();
+          ctx.roundRect(ax, ay, pillW, pillH, 8);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, ax + padX, ay + pillH / 2);
+          ctx.restore();
+        }
+      }
+
       // 右上角微标指示当前画面标签
       ctx.save();
       const badge = current.label;
@@ -555,7 +664,7 @@ export function PreviewCanvas() {
       ctx.fillText(badge, cw - 26, 35);
       ctx.restore();
 
-      // 实时叠加当前播放时刻命中的字幕（与导出的 ASS 样式对齐）
+      // 实时叠加当前播放时刻命中的字幕（与导出的 ASS 样式对齐，支持双语副字幕）
       const activeSub = project.timeline.subtitleTrack.find(
         (s) => playheadMs >= s.startMs && playheadMs <= s.endMs && s.text.trim().length > 0
       );
@@ -568,41 +677,72 @@ export function PreviewCanvas() {
         ctx.textBaseline = 'middle';
 
         const maxLineW = cw * 0.86;
-        const lines: string[] = [];
-        let buf = '';
-        for (const ch of activeSub.text) {
-          if (ch === '\n') {
-            lines.push(buf);
-            buf = '';
-            continue;
+        const wrapLines = (raw: string) => {
+          const out: string[] = [];
+          let buf = '';
+          for (const ch of raw) {
+            if (ch === '\n') {
+              out.push(buf);
+              buf = '';
+              continue;
+            }
+            const test = buf + ch;
+            if (ctx.measureText(test).width > maxLineW && buf.length > 0) {
+              out.push(buf);
+              buf = ch;
+            } else {
+              buf = test;
+            }
           }
-          const test = buf + ch;
-          if (ctx.measureText(test).width > maxLineW && buf.length > 0) {
-            lines.push(buf);
-            buf = ch;
-          } else {
-            buf = test;
-          }
+          if (buf) out.push(buf);
+          return out;
+        };
+
+        const primaryLines = wrapLines(activeSub.text);
+        const secondaryText = activeSub.secondaryText?.trim() || '';
+        const secFontSize = Math.max(12, Math.round(fontSize * 0.78));
+        let secondaryLines: string[] = [];
+        if (secondaryText) {
+          ctx.font = `500 ${secFontSize}px "Microsoft YaHei UI", "PingFang SC", sans-serif`;
+          secondaryLines = wrapLines(secondaryText);
         }
-        if (buf) lines.push(buf);
 
         const lineH = fontSize * 1.32;
-        const totalH = lines.length * lineH;
+        const secLineH = secFontSize * 1.28;
+        const totalH = primaryLines.length * lineH + secondaryLines.length * secLineH;
         const bottomMargin = ch > cw ? ch * 0.14 : ch * 0.065;
-        const startY = ch - bottomMargin - totalH + lineH / 2;
+        let curY = ch - bottomMargin - totalH + lineH / 2;
 
-        lines.forEach((line, i) => {
-          const y = startY + i * lineH;
+        ctx.font = `600 ${fontSize}px "Microsoft YaHei UI", "PingFang SC", sans-serif`;
+        primaryLines.forEach((line) => {
           const lw = ctx.measureText(line).width;
           if (activeSub.backgroundOpacity > 0.01) {
             ctx.fillStyle = `rgba(0, 0, 0, ${activeSub.backgroundOpacity.toFixed(2)})`;
             ctx.beginPath();
-            ctx.roundRect(cw / 2 - lw / 2 - 12, y - lineH / 2 + 1, lw + 24, lineH - 2, 5);
+            ctx.roundRect(cw / 2 - lw / 2 - 12, curY - lineH / 2 + 1, lw + 24, lineH - 2, 5);
             ctx.fill();
           }
           ctx.fillStyle = activeSub.color || '#ffffff';
-          ctx.fillText(line, cw / 2, y);
+          ctx.fillText(line, cw / 2, curY);
+          curY += lineH;
         });
+
+        if (secondaryLines.length > 0) {
+          curY = curY - lineH / 2 + secLineH / 2;
+          ctx.font = `500 ${secFontSize}px "Microsoft YaHei UI", "PingFang SC", sans-serif`;
+          secondaryLines.forEach((line) => {
+            const lw = ctx.measureText(line).width;
+            if (activeSub.backgroundOpacity > 0.01) {
+              ctx.fillStyle = `rgba(0, 0, 0, ${activeSub.backgroundOpacity.toFixed(2)})`;
+              ctx.beginPath();
+              ctx.roundRect(cw / 2 - lw / 2 - 10, curY - secLineH / 2 + 1, lw + 20, secLineH - 2, 5);
+              ctx.fill();
+            }
+            ctx.fillStyle = '#e4e4e7';
+            ctx.fillText(line, cw / 2, curY);
+            curY += secLineH;
+          });
+        }
         ctx.restore();
       }
     };
@@ -617,6 +757,7 @@ export function PreviewCanvas() {
     project.meta.width,
     project.meta.height,
     project.timeline.overlayTrack,
+    project.timeline.annotationTrack,
     project.timeline.subtitleTrack,
     assetMap,
   ]);
@@ -693,7 +834,32 @@ export function PreviewCanvas() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          {/* 隐私打码与画面标注快捷按钮 */}
+          <div className="hidden xl:flex items-center gap-1 mr-1">
+            {(
+              [
+                { kind: 'blur', zh: '打码', en: 'Blur', icon: EyeOff },
+                { kind: 'box', zh: '红框', en: 'Box', icon: Square },
+                { kind: 'arrow', zh: '箭头', en: 'Arrow', icon: ArrowUpRight },
+                { kind: 'text', zh: '标签', en: 'Text', icon: Type },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.kind}
+                  onClick={() => addAnnotationClip(item.kind)}
+                  className="px-1.5 py-0.5 rounded bg-[#1c1c20] hover:bg-[#27272d] border border-[#2c2c33] text-[10px] text-zinc-300 hover:text-white flex items-center gap-1 transition"
+                  title={bi(`在当前指针位置添加${item.zh}`, `Add ${item.en} at playhead`)}
+                >
+                  <Icon className="w-3 h-3 text-zinc-400" />
+                  <span>{bi(item.zh, item.en)}</span>
+                </button>
+              );
+            })}
+          </div>
+
           {coverAsset ? (
             <button
               onClick={() => {

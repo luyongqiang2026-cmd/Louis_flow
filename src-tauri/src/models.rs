@@ -115,6 +115,34 @@ pub enum MotionPreset {
     PanRight,
 }
 
+fn default_speed() -> f32 {
+    1.0
+}
+
+fn default_zoom_transition_ms() -> u64 {
+    350
+}
+
+/// 录屏/画面局部放大聚焦关键帧（类似 Screen Studio 局部平滑放大）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusZoomKeyframe {
+    pub id: String,
+    /// 相对当前片段起点的开始时间（毫秒）
+    pub start_ms: u64,
+    /// 相对当前片段起点的结束时间（毫秒）
+    pub end_ms: u64,
+    /// 聚焦中心归一化 X（0.0 ~ 1.0）
+    pub center_x: f32,
+    /// 聚焦中心归一化 Y（0.0 ~ 1.0）
+    pub center_y: f32,
+    /// 放大倍率（1.2 ~ 3.0）
+    pub zoom: f32,
+    /// 放大/缩回平滑过渡时长（毫秒）
+    #[serde(default = "default_zoom_transition_ms")]
+    pub transition_ms: u64,
+}
+
 /// 主轨道片段（PPT 页面、封面片头或外部视频）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +166,12 @@ pub struct MainClip {
     pub linked_audio_clip_id: Option<String>,
     /// 备注/演讲词摘要
     pub notes: Option<String>,
+    /// 播放倍速（0.25 ~ 4.0，默认 1.0）
+    #[serde(default = "default_speed")]
+    pub speed: f32,
+    /// 局部放大聚焦关键帧列表
+    #[serde(default)]
+    pub zoom_keyframes: Vec<FocusZoomKeyframe>,
 }
 
 /// 音频轨道片段（配音轨 / BGM 轨）
@@ -160,6 +194,15 @@ pub struct AudioClip {
     pub fade_out_ms: u64,
     pub loop_enabled: bool,
     pub ducking_enabled: bool,
+    /// 播放倍速（0.5 ~ 4.0，默认 1.0）
+    #[serde(default = "default_speed")]
+    pub speed: f32,
+    /// 是否启用 FFmpeg 人声降噪（highpass + afftdn）
+    #[serde(default)]
+    pub denoise_enabled: bool,
+    /// 目标响度归一化 LUFS（如 -14.0 / -16.0，None 表示关闭）
+    #[serde(default)]
+    pub normalize_lufs: Option<f32>,
 }
 
 /// 覆盖轨画面形状（矩形 / 圆角矩形 / 圆形讲师头像）
@@ -237,7 +280,7 @@ pub struct FinalizeRecordingResult {
     pub camera_shape: OverlayShape,
 }
 
-/// 字幕条目（为 Milestone 2 ASR 字幕轨预留）
+/// 字幕条目（支持双语副字幕）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleItem {
@@ -245,9 +288,63 @@ pub struct SubtitleItem {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
+    /// 可选双语副行字幕（如英文译文）
+    #[serde(default)]
+    pub secondary_text: Option<String>,
     pub font_size: u32,
     pub color: String,
     pub background_opacity: f32,
+}
+
+/// 画面标注 / 隐私遮罩类型
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AnnotationKind {
+    #[default]
+    Blur,
+    Box,
+    Arrow,
+    Text,
+}
+
+fn default_annotation_color() -> String {
+    "#ef4444".to_string()
+}
+
+fn default_annotation_stroke() -> u32 {
+    4
+}
+
+fn default_blur_strength() -> u32 {
+    20
+}
+
+/// 标注与隐私打码片段（高斯模糊遮罩 / 红框高亮 / 箭头 / 步骤标签）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationClip {
+    pub id: String,
+    #[serde(default)]
+    pub kind: AnnotationKind,
+    pub label: String,
+    pub start_ms: u64,
+    pub duration_ms: u64,
+    /// 归一化中心 X（0.0 ~ 1.0）
+    pub x: f32,
+    /// 归一化中心 Y（0.0 ~ 1.0）
+    pub y: f32,
+    /// 归一化宽度（0.02 ~ 1.0）
+    pub width: f32,
+    /// 归一化高度（0.02 ~ 1.0）
+    pub height: f32,
+    #[serde(default = "default_annotation_color")]
+    pub color: String,
+    #[serde(default = "default_annotation_stroke")]
+    pub stroke_width: u32,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default = "default_blur_strength")]
+    pub blur_strength: u32,
 }
 
 /// 多轨道时间轴集合
@@ -259,6 +356,8 @@ pub struct Timeline {
     pub bgm_track: Vec<AudioClip>,
     pub overlay_track: Vec<OverlayClip>,
     pub subtitle_track: Vec<SubtitleItem>,
+    #[serde(default)]
+    pub annotation_track: Vec<AnnotationClip>,
 }
 
 /// 完整工程文档（持久化为 .lflow JSON）
@@ -476,6 +575,9 @@ pub struct ExportRequest {
     pub encoder: String,
     /// 视频质量 CRF/CQ（18 高画质 / 23 均衡 / 28 小体积）
     pub quality: u32,
+    /// 是否同时导出 9:16 竖屏伴随版（*_9x16.mp4，用于视频号/抖音）
+    #[serde(default)]
+    pub export_vertical_companion: bool,
 }
 
 /// 导出进度事件载荷
@@ -576,4 +678,83 @@ pub struct OfflineFaceSwapRequest {
     /// 可选覆写推理后端："auto" | "cuda" | "dml" | "cpu"
     #[serde(default)]
     pub execution_provider: Option<String>,
+}
+
+/// 静音气口区间（相对于原音频起点，毫秒）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SilenceRegion {
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// 单页 PPT 备注配音输入
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideTtsItem {
+    pub clip_id: String,
+    pub label: String,
+    pub text: String,
+}
+
+/// 本地 TTS 运行环境与模型状态
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsEnvStatus {
+    pub venv_ready: bool,
+    pub edge_tts_ready: bool,
+    pub sherpa_ready: bool,
+    pub sherpa_model_ready: bool,
+    pub sherpa_model_name: String,
+    pub python_path: Option<String>,
+    pub model_dir: String,
+}
+
+/// 批量 PPT 备注 TTS 配音请求
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlidesTtsRequest {
+    /// "sherpa-onnx" | "edge-tts" | "openai-api" | "windows-sapi"
+    pub engine: String,
+    /// 例如 "zh-CN-XiaoxiaoNeural" | "0" (Sherpa speaker id) | 自定义克隆音色名
+    pub voice: String,
+    /// 语速倍率（0.75 ~ 1.5，默认 1.0）
+    #[serde(default = "default_speed")]
+    pub rate: f32,
+    /// 本地语音克隆 / OpenAI 兼容 API 地址（仅 openai-api 引擎使用）
+    #[serde(default)]
+    pub api_base_url: Option<String>,
+    /// 可选 API Key（本地服务通常可留空）
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// 可选 API 模型名（例如 "tts-1" / "cosyvoice" / "fish-speech"）
+    #[serde(default)]
+    pub api_model: Option<String>,
+    pub items: Vec<SlideTtsItem>,
+}
+
+/// 单页 TTS 合成输出
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideTtsOutput {
+    pub clip_id: String,
+    pub asset: Asset,
+    pub duration_ms: u64,
+}
+
+/// 批量 PPT 备注 TTS 合成结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlidesTtsResult {
+    pub outputs: Vec<SlideTtsOutput>,
+    pub used_engine: String,
+}
+
+/// 工程离线打包结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageBundleResult {
+    pub project_file: String,
+    pub media_dir: String,
+    pub copied_assets: usize,
 }

@@ -14,12 +14,18 @@ import type {
   FinalizeRecordingResult,
   GcloudStatus,
   OfflineFaceSwapRequest,
+  PackageBundleResult,
   PptImportResult,
   ProgressEvent,
   Project,
   RecordSessionInfo,
+  SilenceRegion,
+  SlidesTtsRequest,
+  SlidesTtsResult,
+  SubtitleItem,
   TranscribeRequest,
   TranscribeResult,
+  TtsEnvStatus,
 } from '../types/project';
 
 /**
@@ -167,6 +173,36 @@ export async function pickServiceAccountJsonFile(): Promise<string | null> {
   return typeof result === 'string' ? result : null;
 }
 
+/** 选择导入外部 SRT 字幕文件 */
+export async function pickSrtOpenPath(): Promise<string | null> {
+  const result = await open({
+    title: '导入 SRT 字幕文件',
+    multiple: false,
+    filters: [{ name: 'SRT 字幕 (*.srt)', extensions: ['srt'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
+/** 选择导出 SRT 字幕路径 */
+export async function pickSrtSavePath(defaultName: string): Promise<string | null> {
+  const result = await save({
+    title: '导出 SRT 字幕文件',
+    defaultPath: `${defaultName}.srt`,
+    filters: [{ name: 'SRT 字幕 (*.srt)', extensions: ['srt'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
+/** 选择离线工程打包目标文件夹 */
+export async function pickBundleTargetDir(): Promise<string | null> {
+  const result = await open({
+    title: '选择工程与素材离线打包目录',
+    directory: true,
+    multiple: false,
+  });
+  return typeof result === 'string' ? result : null;
+}
+
 /** 后端 IPC 命令封装 */
 export const backend = {
   checkDeps: () => invoke<DepsStatus>('cmd_check_deps'),
@@ -218,6 +254,30 @@ export const backend = {
     invoke<FaceSwapConfig>('cmd_save_faceswap_config', { config }),
   runOfflineFaceSwap: (request: OfflineFaceSwapRequest) =>
     invoke<Asset>('cmd_run_offline_face_swap', { request }),
+  installOfflineFaceSwapEnv: (mirror: 'auto' | 'hf-mirror' | 'huggingface' = 'auto') =>
+    invoke<FaceSwapHardwareReport>('cmd_install_offline_faceswap_env', { mirror }),
+  detectAudioSilences: (
+    path: string,
+    thresholdDb = -34,
+    minDurationMs = 450,
+    paddingMs = 80
+  ) =>
+    invoke<SilenceRegion[]>('cmd_detect_audio_silences', {
+      path,
+      thresholdDb,
+      minDurationMs,
+      paddingMs,
+    }),
+  importSrt: (path: string) => invoke<SubtitleItem[]>('cmd_import_srt', { path }),
+  exportSrt: (path: string, subtitles: SubtitleItem[]) =>
+    invoke<string>('cmd_export_srt', { path, subtitles }),
+  packageProjectBundle: (project: Project, targetDir: string) =>
+    invoke<PackageBundleResult>('cmd_package_project_bundle', { project, targetDir }),
+  checkTtsEnv: () => invoke<TtsEnvStatus>('cmd_check_tts_env'),
+  installTtsRuntime: (target: 'sherpa' | 'edge' | 'all', mirror = '') =>
+    invoke<TtsEnvStatus>('cmd_install_tts_runtime', { target, mirror }),
+  synthesizeSlidesTts: (request: SlidesTtsRequest) =>
+    invoke<SlidesTtsResult>('cmd_synthesize_slides_tts', { request }),
   exportVideo: (request: ExportRequest) =>
     invoke<string>('cmd_export_video', { request }),
 };
@@ -230,7 +290,9 @@ export async function onProgress(
     | 'export-progress'
     | 'asr-progress'
     | 'record-progress'
-    | 'faceswap-progress',
+    | 'faceswap-progress'
+    | 'tts-progress'
+    | 'tts-install-progress',
   handler: (payload: ProgressEvent) => void
 ): Promise<UnlistenFn> {
   return listen<ProgressEvent>(eventName, (event) => handler(event.payload));

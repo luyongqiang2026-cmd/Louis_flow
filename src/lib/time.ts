@@ -36,10 +36,11 @@ export function formatRulerTick(ms: number): string {
 }
 
 /**
- * 生成音频片段在时间轴上的有效时长（毫秒）
+ * 生成音频片段在时间轴上的有效时长（毫秒，已按倍速折算）
  */
 export function audioClipDuration(clip: AudioClip): number {
-  return Math.max(0, clip.trimOutMs - clip.trimInMs);
+  const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+  return Math.max(0, Math.round((clip.trimOutMs - clip.trimInMs) / speed));
 }
 
 /** 主轨道片段展开后的时间区间 */

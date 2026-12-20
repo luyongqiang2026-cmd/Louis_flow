@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
   FileAudio,
+  FileDown,
+  FileUp,
   Film,
   Image as ImageIcon,
   Layers,
@@ -12,6 +14,7 @@ import {
   Radio,
   Trash2,
   Video,
+  Volume2,
   Wand2,
 } from 'lucide-react';
 
@@ -20,6 +23,8 @@ import {
   pickAudioFiles,
   pickImageFiles,
   pickPresentationFile,
+  pickSrtOpenPath,
+  pickSrtSavePath,
   pickVideoFiles,
   toMediaUrl,
 } from '../lib/tauri';
@@ -30,19 +35,20 @@ import { useProjectStore } from '../store/useProjectStore';
 /**
  * 左侧素材库组件
  * 按“PPT / 画面”、“语音 / 音乐”、“封面图”三类管理导入素材，
- * 支持一键调用 PowerPoint COM 导出高清页面、导入波形音频与自动 1 对 1 语音对齐。
+ * 支持一键调用 PowerPoint COM 导出高清页面、导入波形音频、PPT 备注 AI 配音、SRT 字幕导入导出与自动 1 对 1 语音对齐。
  *
  * @author luyongqiang
- * @date 2026-12-19
+ * @date 2026-12-20
  */
 
 type MediaTab = 'slides' | 'audio' | 'cover';
 
 interface MediaBinProps {
   onOpenCueStudio: () => void;
+  onOpenTtsStudio: () => void;
 }
 
-export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
+export function MediaBin({ onOpenCueStudio, onOpenTtsStudio }: MediaBinProps) {
   const { bi } = useI18n();
   const [activeTab, setActiveTab] = useState<MediaTab>('slides');
   const [busyText, setBusyText] = useState<string | null>(null);
@@ -57,6 +63,7 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
   const addOverlayClip = useProjectStore((s) => s.addOverlayClip);
   const appendAudioToTrack = useProjectStore((s) => s.appendAudioToTrack);
   const autoMatchAllVoiceToSlides = useProjectStore((s) => s.autoMatchAllVoiceToSlides);
+  const replaceSubtitles = useProjectStore((s) => s.replaceSubtitles);
   const setSelection = useProjectStore((s) => s.setSelection);
   const showToast = useProjectStore((s) => s.showToast);
 
@@ -313,6 +320,18 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
               </button>
             </div>
             <button
+              onClick={onOpenTtsStudio}
+              disabled={!!busyText}
+              className="w-full py-1.5 px-2 rounded bg-[#222226] hover:bg-[#2c2c32] border border-[#34343c] text-[11px] text-zinc-100 font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              title={bi(
+                '读取 PPT 各页演讲者备注，一键离线/神经语音合成配音并自动对齐页面时长',
+                'Synthesize narration from PPT speaker notes and auto-sync slide durations'
+              )}
+            >
+              <Volume2 className="w-3.5 h-3.5 text-zinc-300" />
+              <span>{bi('PPT 备注 AI 配音 (TTS)', 'PPT Notes AI Voice (TTS)')}</span>
+            </button>
+            <button
               onClick={autoMatchAllVoiceToSlides}
               className="w-full py-1.5 px-2 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-[11px] text-zinc-200 font-medium flex items-center justify-center gap-1.5 transition"
               title={bi('按文件名自然顺序将配音与各页 PPT 1 对 1 贴合时长', 'Auto-match voice clips 1:1 to slides in natural filename order')}
@@ -320,6 +339,50 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
               <Wand2 className="w-3.5 h-3.5 text-zinc-400" />
               <span>{bi('一键对齐语音与 PPT', 'Auto-Match Voice & Slides')}</span>
             </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={async () => {
+                  try {
+                    const path = await pickSrtOpenPath();
+                    if (!path) return;
+                    const items = await backend.importSrt(path);
+                    replaceSubtitles(items);
+                    showToast(
+                      'success',
+                      bi(`已导入 ${items.length} 条 SRT 字幕`, `Imported ${items.length} SRT subtitle(s)`)
+                    );
+                  } catch (err) {
+                    showToast('error', bi(`导入 SRT 失败：${String(err)}`, `SRT import failed: ${String(err)}`));
+                  }
+                }}
+                disabled={!!busyText}
+                className="py-1.5 px-2 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-[10px] text-zinc-300 font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+              >
+                <FileUp className="w-3 h-3 text-zinc-400" />
+                <span>{bi('导入 SRT', 'Import SRT')}</span>
+              </button>
+              <button
+                onClick={async () => {
+                  if (project.timeline.subtitleTrack.length === 0) {
+                    showToast('info', bi('当前字幕轨为空，无法导出 SRT', 'No subtitles to export'));
+                    return;
+                  }
+                  try {
+                    const path = await pickSrtSavePath(project.meta.name);
+                    if (!path) return;
+                    await backend.exportSrt(path, project.timeline.subtitleTrack);
+                    showToast('success', bi(`已导出 SRT 字幕：${path}`, `Exported SRT: ${path}`));
+                  } catch (err) {
+                    showToast('error', bi(`导出 SRT 失败：${String(err)}`, `SRT export failed: ${String(err)}`));
+                  }
+                }}
+                disabled={!!busyText}
+                className="py-1.5 px-2 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-[10px] text-zinc-300 font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+              >
+                <FileDown className="w-3 h-3 text-zinc-400" />
+                <span>{bi('导出 SRT', 'Export SRT')}</span>
+              </button>
+            </div>
           </div>
         )}
 

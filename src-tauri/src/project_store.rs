@@ -154,3 +154,61 @@ pub fn load_project(path: String) -> AppResult<Project> {
     let project: Project = serde_json::from_str(&content)?;
     Ok(project)
 }
+
+/// 将工程及其全部引用素材离线打包到指定目录（防移动/换机断链）
+pub fn package_project_bundle(
+    mut project: Project,
+    target_dir: String,
+) -> AppResult<crate::models::PackageBundleResult> {
+    let root = PathBuf::from(&target_dir);
+    let media_dir = root.join("media");
+    fs::create_dir_all(&media_dir)?;
+
+    let mut copied_assets = 0usize;
+    let mut path_map = std::collections::HashMap::<String, String>::new();
+
+    for (idx, asset) in project.assets.iter_mut().enumerate() {
+        let src = PathBuf::from(&asset.path);
+        if !src.is_file() {
+            continue;
+        }
+        if let Some(existing) = path_map.get(&asset.path) {
+            asset.path = existing.clone();
+            continue;
+        }
+        let raw_name = src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("media.bin");
+        let safe_name: String = raw_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let dest = media_dir.join(format!("{:03}_{safe_name}", idx + 1));
+        fs::copy(&src, &dest)?;
+        let dest_str = dest.to_string_lossy().to_string();
+        path_map.insert(asset.path.clone(), dest_str.clone());
+        asset.path = dest_str;
+        copied_assets += 1;
+    }
+
+    let safe_proj: String = project
+        .meta
+        .name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let proj_file_name = if safe_proj.trim_matches('_').is_empty() {
+        "project.lflow".to_string()
+    } else {
+        format!("{}.lflow", safe_proj.trim_matches('_'))
+    };
+    let proj_path = root.join(proj_file_name);
+    let saved = save_project(project, proj_path.to_string_lossy().to_string())?;
+
+    Ok(crate::models::PackageBundleResult {
+        project_file: saved,
+        media_dir: media_dir.to_string_lossy().to_string(),
+        copied_assets,
+    })
+}

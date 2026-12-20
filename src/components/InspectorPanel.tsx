@@ -1,26 +1,42 @@
 import { useEffect, useState } from 'react';
 import {
   Copy,
+  FileDown,
+  FileUp,
+  Focus,
+  Gauge,
   Image as ImageIcon,
   Layers,
   Link2,
   Loader2,
+  Plus,
   ScanFace,
+  Scissors,
   Settings2,
+  Sparkles,
   Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 
 import { MOTION_LABELS_I18N, TRANSITION_LABELS_I18N, useI18n } from '../lib/i18n';
-import { backend, isTauriRuntime, onProgress, pickImageFiles, toMediaUrl } from '../lib/tauri';
-import { audioClipDuration, formatTimecode } from '../lib/time';
+import {
+  backend,
+  isTauriRuntime,
+  onProgress,
+  pickImageFiles,
+  pickSrtOpenPath,
+  pickSrtSavePath,
+  toMediaUrl,
+} from '../lib/tauri';
+import { audioClipDuration, buildMainSpans, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 import {
   MOTION_LABELS,
   TRANSITION_LABELS,
   type AspectRatio,
   type FaceSwapHardwareReport,
+  type FocusZoomKeyframe,
   type MotionPreset,
   type ProgressEvent,
   type TransitionType,
@@ -32,16 +48,17 @@ interface InspectorPanelProps {
 
 /**
  * 右侧上下文属性检查器面板
- * 根据当前选中的对象（主轨片段 / 音频片段 / 封面片头 / 全局工程规格）动态展示对应的精细编辑参数，
- * 并支持对选中视频片段执行一键离线照片换脸。
+ * 根据当前选中的对象（主轨片段 / 音频片段 / 标注打码 / 字幕 / 封面片头 / 全局工程规格）动态展示对应的精细编辑参数，
+ * 支持片段倍速、录屏局部放大聚焦关键帧、人声降噪与响度标准化、一键剪气口、双语字幕与离线照片换脸。
  *
  * @author luyongqiang
- * @date 2026-12-19
+ * @date 2026-12-20
  */
 export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps = {}) {
   const { bi, locale } = useI18n();
   const project = useProjectStore((s) => s.project);
   const selection = useProjectStore((s) => s.selection);
+  const playheadMs = useProjectStore((s) => s.playheadMs);
   const updateMeta = useProjectStore((s) => s.updateMeta);
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
   const setCoverAsset = useProjectStore((s) => s.setCoverAsset);
@@ -59,10 +76,14 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
   );
   const updateAudioClip = useProjectStore((s) => s.updateAudioClip);
   const deleteAudioClip = useProjectStore((s) => s.deleteAudioClip);
+  const removeVoiceSilences = useProjectStore((s) => s.removeVoiceSilences);
   const updateSubtitle = useProjectStore((s) => s.updateSubtitle);
+  const replaceSubtitles = useProjectStore((s) => s.replaceSubtitles);
   const applySubtitleStyleToAll = useProjectStore((s) => s.applySubtitleStyleToAll);
   const deleteSubtitle = useProjectStore((s) => s.deleteSubtitle);
   const clearSubtitles = useProjectStore((s) => s.clearSubtitles);
+  const updateAnnotationClip = useProjectStore((s) => s.updateAnnotationClip);
+  const deleteAnnotationClip = useProjectStore((s) => s.deleteAnnotationClip);
   const replaceClipAsset = useProjectStore((s) => s.replaceClipAsset);
   const showToast = useProjectStore((s) => s.showToast);
 
@@ -70,6 +91,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
   const [hwReport, setHwReport] = useState<FaceSwapHardwareReport | null>(null);
   const [swapping, setSwapping] = useState(false);
   const [swapProgress, setSwapProgress] = useState<ProgressEvent | null>(null);
+  const [detectingSilence, setDetectingSilence] = useState(false);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -105,6 +127,11 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
   const selectedOverlay =
     selection.kind === 'overlay'
       ? project.timeline.overlayTrack.find((item) => item.id === selection.id)
+      : undefined;
+
+  const selectedAnnotation =
+    selection.kind === 'annotation'
+      ? (project.timeline.annotationTrack ?? []).find((item) => item.id === selection.id)
       : undefined;
 
   const selectedMainAsset = selectedMain
@@ -254,15 +281,17 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
             ? bi('画面属性', 'Clip Properties')
             : selection.kind === 'overlay'
               ? bi('水印 / 画中画属性', 'Overlay / PiP Properties')
-              : selection.kind === 'voice'
-                ? bi('配音属性', 'Voiceover Properties')
-                : selection.kind === 'bgm'
-                  ? bi('BGM 属性', 'BGM Properties')
-                  : selection.kind === 'subtitle'
-                    ? bi('字幕属性与样式', 'Subtitle Style')
-                    : selection.kind === 'cover'
-                      ? bi('封面片头属性', 'Cover & Intro')
-                      : bi('工程属性', 'Project Settings')}
+              : selection.kind === 'annotation'
+                ? bi('隐私打码 / 标注属性', 'Blur & Annotation')
+                : selection.kind === 'voice'
+                  ? bi('配音属性', 'Voiceover Properties')
+                  : selection.kind === 'bgm'
+                    ? bi('BGM 属性', 'BGM Properties')
+                    : selection.kind === 'subtitle'
+                      ? bi('字幕属性与样式', 'Subtitle Style')
+                      : selection.kind === 'cover'
+                        ? bi('封面片头属性', 'Cover & Intro')
+                        : bi('工程属性', 'Project Settings')}
         </span>
       </div>
 
@@ -391,6 +420,188 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] text-zinc-400 flex items-center gap-1">
+                  <Gauge className="w-3 h-3" />
+                  <span>{bi('播放倍速', 'Playback Speed')}</span>
+                </label>
+                <span className="text-[11px] text-zinc-200 tabular-nums">
+                  {(selectedMain.speed ?? 1).toFixed(2).replace(/\.00$/, '')}x
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {[0.5, 1, 1.25, 1.5, 2].map((spd) => {
+                  const active = Math.abs((selectedMain.speed ?? 1) - spd) < 0.01;
+                  return (
+                    <button
+                      key={spd}
+                      onClick={() => updateMainClip(selectedMain.id, { speed: spd })}
+                      className={`py-1 rounded border text-[10px] tabular-nums transition ${
+                        active
+                          ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-semibold'
+                          : 'bg-[#1a1a1e] border-[#2c2c32] text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 录屏局部放大聚焦关键帧 */}
+            <div className="p-2.5 rounded-lg bg-[#131315] border border-[#252529] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-zinc-200 flex items-center gap-1">
+                  <Focus className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>{bi('局部放大聚焦', 'Focus Zoom')}</span>
+                </span>
+                <button
+                  onClick={() => {
+                    const span = buildMainSpans(project.cover, project.timeline.mainTrack).find(
+                      (sp) => sp.kind === 'main' && sp.id === selectedMain.id
+                    );
+                    const localStart = span
+                      ? Math.max(0, Math.min(selectedMain.durationMs - 600, Math.round(playheadMs - span.startMs)))
+                      : 0;
+                    const localEnd = Math.min(selectedMain.durationMs, localStart + 2200);
+                    const nextKf: FocusZoomKeyframe = {
+                      id: `zf_${Date.now().toString(36)}`,
+                      startMs: localStart,
+                      endMs: Math.max(localStart + 400, localEnd),
+                      zoom: 1.8,
+                      centerX: 0.5,
+                      centerY: 0.5,
+                      transitionMs: 320,
+                    };
+                    updateMainClip(selectedMain.id, {
+                      zoomKeyframes: [...(selectedMain.zoomKeyframes ?? []), nextKf],
+                    });
+                  }}
+                  className="px-2 py-0.5 rounded bg-[#222226] hover:bg-[#2d2d34] border border-[#34343c] text-[10px] text-zinc-200 flex items-center gap-1 transition"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{bi('加聚焦点', 'Add Zoom')}</span>
+                </button>
+              </div>
+              {(selectedMain.zoomKeyframes ?? []).length === 0 ? (
+                <div className="text-[10px] text-zinc-500">
+                  {bi(
+                    '可在演示操作/代码细节处添加局部平滑放大，支持实时预览与 FFmpeg 导出。',
+                    'Add smooth zoom-in callouts for screen demos & code details.'
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {(selectedMain.zoomKeyframes ?? []).map((kf, idx) => {
+                    const patchKf = (patch: Partial<FocusZoomKeyframe>, record = true) => {
+                      updateMainClip(
+                        selectedMain.id,
+                        {
+                          zoomKeyframes: (selectedMain.zoomKeyframes ?? []).map((item) =>
+                            item.id === kf.id ? { ...item, ...patch } : item
+                          ),
+                        },
+                        record
+                      );
+                    };
+                    return (
+                      <div
+                        key={kf.id}
+                        className="p-2 rounded bg-[#18181c] border border-[#2a2a31] space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between text-[10px] text-zinc-300">
+                          <span className="font-medium">
+                            {bi(`聚焦 #${idx + 1}`, `Zoom #${idx + 1}`)} · {kf.zoom.toFixed(1)}x
+                          </span>
+                          <button
+                            onClick={() =>
+                              updateMainClip(selectedMain.id, {
+                                zoomKeyframes: (selectedMain.zoomKeyframes ?? []).filter(
+                                  (item) => item.id !== kf.id
+                                ),
+                              })
+                            }
+                            className="text-zinc-500 hover:text-rose-400"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="number"
+                            min={0}
+                            step={0.1}
+                            value={(kf.startMs / 1000).toFixed(1)}
+                            onChange={(e) =>
+                              patchKf({ startMs: Math.max(0, Math.round((Number(e.target.value) || 0) * 1000)) })
+                            }
+                            title={bi('开始秒（相对本片段）', 'Start (s, relative)')}
+                            className="bg-[#111113] border border-[#2e2e34] rounded px-1.5 py-0.5 text-[10px] tabular-nums outline-none"
+                          />
+                          <input
+                            type="number"
+                            min={0.3}
+                            step={0.1}
+                            value={(kf.endMs / 1000).toFixed(1)}
+                            onChange={(e) =>
+                              patchKf({
+                                endMs: Math.max(
+                                  kf.startMs + 300,
+                                  Math.round((Number(e.target.value) || 0) * 1000)
+                                ),
+                              })
+                            }
+                            title={bi('结束秒（相对本片段）', 'End (s, relative)')}
+                            className="bg-[#111113] border border-[#2e2e34] rounded px-1.5 py-0.5 text-[10px] tabular-nums outline-none"
+                          />
+                        </div>
+                        <input
+                          type="range"
+                          min={1.2}
+                          max={3.0}
+                          step={0.1}
+                          value={kf.zoom}
+                          onChange={(e) => patchKf({ zoom: Number(e.target.value) }, false)}
+                          className="w-full"
+                        />
+                        <div className="grid grid-cols-3 gap-1">
+                          {[
+                            { x: 0.25, y: 0.25, l: '↖' },
+                            { x: 0.5, y: 0.25, l: '↑' },
+                            { x: 0.75, y: 0.25, l: '↗' },
+                            { x: 0.25, y: 0.5, l: '←' },
+                            { x: 0.5, y: 0.5, l: '•' },
+                            { x: 0.75, y: 0.5, l: '→' },
+                            { x: 0.25, y: 0.75, l: '↙' },
+                            { x: 0.5, y: 0.75, l: '↓' },
+                            { x: 0.75, y: 0.75, l: '↘' },
+                          ].map((pt) => {
+                            const active =
+                              Math.abs(kf.centerX - pt.x) < 0.06 && Math.abs(kf.centerY - pt.y) < 0.06;
+                            return (
+                              <button
+                                key={`${pt.x}_${pt.y}`}
+                                onClick={() => patchKf({ centerX: pt.x, centerY: pt.y })}
+                                className={`py-0.5 rounded text-[10px] border transition ${
+                                  active
+                                    ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-semibold'
+                                    : 'bg-[#131315] border-[#2c2c32] text-zinc-400 hover:text-white'
+                                }`}
+                              >
+                                {pt.l}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {selectedMainAsset?.kind === 'video' &&
@@ -572,6 +783,124 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
               />
             </div>
 
+            {/* 音频倍速 */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] text-zinc-400 flex items-center gap-1">
+                  <Gauge className="w-3 h-3" />
+                  <span>{bi('音频倍速', 'Audio Speed')}</span>
+                </label>
+                <span className="text-[11px] text-zinc-200 tabular-nums">
+                  {(selectedAudio.speed ?? 1).toFixed(2).replace(/\.00$/, '')}x
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {[0.5, 1, 1.25, 1.5, 2].map((spd) => {
+                  const active = Math.abs((selectedAudio.speed ?? 1) - spd) < 0.01;
+                  return (
+                    <button
+                      key={spd}
+                      onClick={() => updateAudioClip(selectedAudioTrack, selectedAudio.id, { speed: spd })}
+                      className={`py-1 rounded border text-[10px] tabular-nums transition ${
+                        active
+                          ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-semibold'
+                          : 'bg-[#1a1a1e] border-[#2c2c32] text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 人声降噪、响度标准化与一键剪气口 */}
+            <div className="p-2.5 rounded-lg bg-[#131315] border border-[#252529] space-y-2.5">
+              <div className="text-[11px] font-medium text-zinc-200 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-zinc-400" />
+                <span>{bi('音频后期增强（导出生效）', 'Audio Polish (Export)')}</span>
+              </div>
+
+              <label className="flex items-center justify-between gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                <span>{bi('人声智能降噪 (afftdn)', 'Voice Denoise (afftdn)')}</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(selectedAudio.denoiseEnabled)}
+                  onChange={(e) =>
+                    updateAudioClip(selectedAudioTrack, selectedAudio.id, {
+                      denoiseEnabled: e.target.checked,
+                    })
+                  }
+                  className="accent-zinc-200"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400 block">
+                  {bi('响度标准化 (LUFS)', 'Loudness Normalization')}
+                </label>
+                <select
+                  value={selectedAudio.normalizeLufs ?? 0}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    updateAudioClip(selectedAudioTrack, selectedAudio.id, {
+                      normalizeLufs: val === 0 ? null : val,
+                    });
+                  }}
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-[11px] text-zinc-200 outline-none"
+                >
+                  <option value={0}>{bi('关闭（保留原始音量）', 'Off (Original)')}</option>
+                  <option value={-16}>{bi('-16 LUFS（播客 / B站 / 课程推荐）', '-16 LUFS (Podcast / Course)')}</option>
+                  <option value={-14}>{bi('-14 LUFS（抖音 / YouTube 推荐）', '-14 LUFS (YouTube / Shorts)')}</option>
+                </select>
+              </div>
+
+              {selectedAudioTrack === 'voice' && selectedAudioAsset && (
+                <button
+                  disabled={detectingSilence}
+                  onClick={async () => {
+                    setDetectingSilence(true);
+                    try {
+                      const silences = await backend.detectAudioSilences(
+                        selectedAudioAsset.path,
+                        -38,
+                        450,
+                        120
+                      );
+                      if (silences.length === 0) {
+                        showToast('info', bi('未检测到超过 0.45 秒的明显气口/静音段', 'No silence gaps (>0.45s) detected'));
+                      } else {
+                        const kept = removeVoiceSilences(selectedAudio.id, silences);
+                        showToast(
+                          'success',
+                          bi(
+                            `已自动切除 ${silences.length} 处静音气口，保留 ${kept} 段紧凑人声！`,
+                            `Removed ${silences.length} silence gap(s), kept ${kept} tight clip(s)!`
+                          )
+                        );
+                      }
+                    } catch (err) {
+                      showToast('error', bi(`静音检测失败：${String(err)}`, `Silence detection failed: ${String(err)}`));
+                    } finally {
+                      setDetectingSilence(false);
+                    }
+                  }}
+                  className="w-full py-1.5 rounded-md bg-zinc-100 hover:bg-white disabled:opacity-50 text-[#09090b] font-medium text-[11px] flex items-center justify-center gap-1.5 transition"
+                >
+                  {detectingSilence ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Scissors className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {detectingSilence
+                      ? bi('正在分析波形气口...', 'Detecting silences...')
+                      : bi('一键剪气口 / 自动去静音', 'Auto-Cut Silences (Jump Cut)')}
+                  </span>
+                </button>
+              )}
+            </div>
+
             {selectedAudioTrack === 'bgm' && (
               <label className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-100 cursor-pointer">
                 <input
@@ -613,16 +942,67 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
           <>
             <div className="space-y-1.5">
               <label className="text-[11px] text-zinc-400">
-                {bi('字幕文本（支持换行）', 'Subtitle Text (Multi-line)')}
+                {bi('主字幕文本（支持换行）', 'Primary Subtitle Text')}
               </label>
               <textarea
-                rows={4}
+                rows={3}
                 value={selectedSubtitle.text}
                 onChange={(e) =>
                   updateSubtitle(selectedSubtitle.id, { text: e.target.value }, false)
                 }
                 className="w-full bg-[#111113] border border-[#2e2e34] focus:border-sky-400 rounded-md px-2.5 py-2 text-xs text-zinc-100 outline-none leading-relaxed resize-none"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-400">
+                {bi('双语副字幕（选填，第二行显示）', 'Secondary Bilingual Line (Optional)')}
+              </label>
+              <textarea
+                rows={2}
+                value={selectedSubtitle.secondaryText ?? ''}
+                placeholder={bi('例如输入英文翻译，预览与导出自动双行排版', 'e.g. English translation shown below')}
+                onChange={(e) =>
+                  updateSubtitle(selectedSubtitle.id, { secondaryText: e.target.value }, false)
+                }
+                className="w-full bg-[#111113] border border-[#2e2e34] focus:border-sky-400 rounded-md px-2.5 py-1.5 text-xs text-zinc-200 outline-none leading-relaxed resize-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={async () => {
+                  try {
+                    const path = await pickSrtOpenPath();
+                    if (!path) return;
+                    const items = await backend.importSrt(path);
+                    replaceSubtitles(items);
+                    showToast('success', bi(`已导入 ${items.length} 条 SRT 字幕`, `Imported ${items.length} SRT items`));
+                  } catch (err) {
+                    showToast('error', bi(`导入 SRT 失败：${String(err)}`, `SRT import failed: ${String(err)}`));
+                  }
+                }}
+                className="py-1.5 rounded bg-[#1f1f23] hover:bg-[#2a2a30] border border-[#2e2e34] text-[10px] text-zinc-300 flex items-center justify-center gap-1 transition"
+              >
+                <FileUp className="w-3 h-3" />
+                <span>{bi('导入 SRT', 'Import SRT')}</span>
+              </button>
+              <button
+                onClick={async () => {
+                  try {
+                    const path = await pickSrtSavePath(project.meta.name);
+                    if (!path) return;
+                    await backend.exportSrt(path, project.timeline.subtitleTrack);
+                    showToast('success', bi(`已导出 SRT：${path}`, `Exported SRT: ${path}`));
+                  } catch (err) {
+                    showToast('error', bi(`导出 SRT 失败：${String(err)}`, `SRT export failed: ${String(err)}`));
+                  }
+                }}
+                className="py-1.5 rounded bg-[#1f1f23] hover:bg-[#2a2a30] border border-[#2e2e34] text-[10px] text-zinc-300 flex items-center justify-center gap-1 transition"
+              >
+                <FileDown className="w-3 h-3" />
+                <span>{bi('导出 SRT', 'Export SRT')}</span>
+              </button>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -770,6 +1150,172 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                 清空全部
               </button>
             </div>
+          </>
+        )}
+
+        {/* 选中隐私打码或画面标注 */}
+        {selectedAnnotation && (
+          <>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-zinc-400">{bi('标注类型', 'Annotation Type')}</span>
+              <span className="px-2 py-0.5 rounded bg-[#222226] border border-[#32323a] text-[10px] text-zinc-200 uppercase">
+                {selectedAnnotation.kind}
+              </span>
+            </div>
+
+            {(selectedAnnotation.kind === 'arrow' || selectedAnnotation.kind === 'text') && (
+              <div className="space-y-1.5">
+                <label className="text-[11px] text-zinc-400">{bi('标注文字', 'Callout Text')}</label>
+                <input
+                  value={selectedAnnotation.text ?? ''}
+                  onChange={(e) =>
+                    updateAnnotationClip(selectedAnnotation.id, { text: e.target.value }, false)
+                  }
+                  className="w-full bg-[#111113] border border-[#2e2e34] focus:border-zinc-400 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">{bi('开始时间 (s)', 'Start (s)')}</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.1}
+                  value={(selectedAnnotation.startMs / 1000).toFixed(1)}
+                  onChange={(e) =>
+                    updateAnnotationClip(selectedAnnotation.id, {
+                      startMs: Math.max(0, Math.round((Number(e.target.value) || 0) * 1000)),
+                    })
+                  }
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400">{bi('持续时长 (s)', 'Duration (s)')}</label>
+                <input
+                  type="number"
+                  min={0.3}
+                  step={0.1}
+                  value={(selectedAnnotation.durationMs / 1000).toFixed(1)}
+                  onChange={(e) =>
+                    updateAnnotationClip(selectedAnnotation.id, {
+                      durationMs: Math.max(300, Math.round((Number(e.target.value) || 0.3) * 1000)),
+                    })
+                  }
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {(
+                [
+                  { key: 'x', zh: '水平位置 X', en: 'Pos X', min: 0, max: 0.95 },
+                  { key: 'y', zh: '垂直位置 Y', en: 'Pos Y', min: 0, max: 0.95 },
+                  { key: 'width', zh: '区域宽度', en: 'Width', min: 0.04, max: 1 },
+                  { key: 'height', zh: '区域高度', en: 'Height', min: 0.04, max: 1 },
+                ] as const
+              ).map((field) => (
+                <div key={field.key} className="space-y-1">
+                  <div className="flex justify-between text-[11px] text-zinc-400">
+                    <span>{bi(field.zh, field.en)}</span>
+                    <span className="tabular-nums text-zinc-200">
+                      {Math.round(selectedAnnotation[field.key] * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={field.min}
+                    max={field.max}
+                    step={0.01}
+                    value={selectedAnnotation[field.key]}
+                    onChange={(e) =>
+                      updateAnnotationClip(
+                        selectedAnnotation.id,
+                        { [field.key]: Number(e.target.value) },
+                        false
+                      )
+                    }
+                    className="w-full"
+                  />
+                </div>
+              ))}
+            </div>
+
+            {selectedAnnotation.kind === 'blur' ? (
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] text-zinc-400">
+                  <span>{bi('马赛克模糊强度', 'Blur Strength')}</span>
+                  <span className="tabular-nums text-zinc-200">{selectedAnnotation.blurStrength}</span>
+                </div>
+                <input
+                  type="range"
+                  min={6}
+                  max={50}
+                  step={2}
+                  value={selectedAnnotation.blurStrength}
+                  onChange={(e) =>
+                    updateAnnotationClip(
+                      selectedAnnotation.id,
+                      { blurStrength: Number(e.target.value) },
+                      false
+                    )
+                  }
+                  className="w-full"
+                />
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] text-zinc-400">{bi('标注颜色', 'Color')}</label>
+                  <div className="flex items-center gap-1.5">
+                    {['#ef4444', '#f59e0b', '#22c55e', '#38bdf8', '#ffffff'].map((hex) => (
+                      <button
+                        key={hex}
+                        onClick={() => updateAnnotationClip(selectedAnnotation.id, { color: hex })}
+                        style={{ backgroundColor: hex }}
+                        className={`w-5 h-5 rounded-full border ${
+                          selectedAnnotation.color.toLowerCase() === hex
+                            ? 'border-white scale-110'
+                            : 'border-white/20'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] text-zinc-400">
+                    <span>{bi('线框粗细', 'Stroke Width')}</span>
+                    <span className="tabular-nums text-zinc-200">{selectedAnnotation.strokeWidth}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={2}
+                    max={14}
+                    step={1}
+                    value={selectedAnnotation.strokeWidth}
+                    onChange={(e) =>
+                      updateAnnotationClip(
+                        selectedAnnotation.id,
+                        { strokeWidth: Number(e.target.value) },
+                        false
+                      )
+                    }
+                    className="w-full"
+                  />
+                </div>
+              </div>
+            )}
+
+            <button
+              onClick={() => deleteAnnotationClip(selectedAnnotation.id)}
+              className="w-full py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1 transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{bi('删除此标注 / 打码', 'Delete Annotation')}</span>
+            </button>
           </>
         )}
 

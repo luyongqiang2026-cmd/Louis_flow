@@ -3,6 +3,7 @@ import {
   CircleDot,
   Download,
   FilePlus2,
+  FolderArchive,
   FolderOpen,
   Languages,
   Redo2,
@@ -25,6 +26,7 @@ import { useProjectStore } from '../store/useProjectStore';
 interface TopToolbarProps {
   onOpenProject: () => void;
   onSaveProject: () => void;
+  onPackageProject: () => void;
   onOpenSettings: () => void;
   onOpenRecord: () => void;
   onOpenExport: () => void;
@@ -33,6 +35,7 @@ interface TopToolbarProps {
 export function TopToolbar({
   onOpenProject,
   onSaveProject,
+  onPackageProject,
   onOpenSettings,
   onOpenRecord,
   onOpenExport,
@@ -149,6 +152,14 @@ export function TopToolbar({
         >
           <Save className="w-3.5 h-3.5" />
           <span className="hidden md:inline">{bi('保存', 'Save')}</span>
+        </button>
+        <button
+          onClick={onPackageProject}
+          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          title={bi('离线打包工程与全部素材（防移动断链）', 'Consolidate & Package Project + Media')}
+        >
+          <FolderArchive className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">{bi('打包', 'Bundle')}</span>
         </button>
 
         <div className="h-3.5 w-px bg-[#28282d] mx-1.5" />

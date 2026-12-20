@@ -144,6 +144,7 @@ fn parse_whisper_json(
             start_ms: start_offset_ms + from_ms,
             end_ms: start_offset_ms + to_ms,
             text,
+            secondary_text: None,
             font_size,
             color: color.to_string(),
             background_opacity: bg_opacity.clamp(0.0, 1.0),
@@ -943,6 +944,118 @@ pub async fn transcribe_and_align(
     })
 }
 
+fn parse_srt_timestamp_ms(raw: &str) -> Option<u64> {
+    let clean = raw.trim().replace(',', ".");
+    let parts: Vec<&str> = clean.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let h: u64 = parts[0].trim().parse().ok()?;
+    let m: u64 = parts[1].trim().parse().ok()?;
+    let sec_parts: Vec<&str> = parts[2].split('.').collect();
+    let s: u64 = sec_parts[0].trim().parse().ok()?;
+    let ms: u64 = if sec_parts.len() > 1 {
+        let ms_str = format!("{:0<3}", sec_parts[1].trim());
+        ms_str[..3].parse().unwrap_or(0)
+    } else {
+        0
+    };
+    Some(((h * 3600 + m * 60 + s) * 1000) + ms)
+}
+
+fn format_srt_timestamp_ms(ms: u64) -> String {
+    let millis = ms % 1000;
+    let total_s = ms / 1000;
+    let s = total_s % 60;
+    let total_m = total_s / 60;
+    let m = total_m % 60;
+    let h = total_m / 60;
+    format!("{h:02}:{m:02}:{s:02},{millis:03}")
+}
+
+/// 导入外部 .srt 字幕文件（若单个时间块含两行文本，自动识别为双语主/副字幕）
+pub fn import_srt_file(path: String) -> AppResult<Vec<SubtitleItem>> {
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| AppError::InvalidInput(format!("读取 SRT 字幕失败：{e}")))?;
+    let normalized = raw.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let mut items = Vec::new();
+
+    for block in normalized.split("\n\n") {
+        let lines: Vec<&str> = block
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lines.len() < 2 {
+            continue;
+        }
+        let time_line_idx = lines.iter().position(|l| l.contains("-->"));
+        let Some(t_idx) = time_line_idx else {
+            continue;
+        };
+        let mut range_parts = lines[t_idx].split("-->");
+        let Some(start_ms) = range_parts.next().and_then(parse_srt_timestamp_ms) else {
+            continue;
+        };
+        let Some(end_ms) = range_parts.next().and_then(parse_srt_timestamp_ms) else {
+            continue;
+        };
+        let text_lines = &lines[t_idx + 1..];
+        if text_lines.is_empty() {
+            continue;
+        }
+        let primary = text_lines[0].to_string();
+        let secondary = if text_lines.len() >= 2 {
+            Some(text_lines[1..].join(" "))
+        } else {
+            None
+        };
+        items.push(SubtitleItem {
+            id: format!("sub_{}", &Uuid::new_v4().to_string()[..8]),
+            start_ms,
+            end_ms: end_ms.max(start_ms + 250),
+            text: primary,
+            secondary_text: secondary,
+            font_size: 42,
+            color: "#ffffff".to_string(),
+            background_opacity: 0.65,
+        });
+    }
+
+    if items.is_empty() {
+        return Err(AppError::InvalidInput("SRT 文件中未解析到有效字幕条目".to_string()));
+    }
+    Ok(items)
+}
+
+/// 导出工程字幕轨为标准 UTF-8 .srt 文件（自动输出双语副行）
+pub fn export_srt_file(path: String, mut subtitles: Vec<SubtitleItem>) -> AppResult<String> {
+    subtitles.sort_by_key(|s| s.start_ms);
+    let mut out = String::new();
+    let mut idx = 1usize;
+    for item in &subtitles {
+        if item.text.trim().is_empty() || item.end_ms <= item.start_ms {
+            continue;
+        }
+        out.push_str(&format!(
+            "{idx}\n{} --> {}\n{}",
+            format_srt_timestamp_ms(item.start_ms),
+            format_srt_timestamp_ms(item.end_ms),
+            item.text.trim()
+        ));
+        if let Some(sec) = &item.secondary_text {
+            if !sec.trim().is_empty() {
+                out.push('\n');
+                out.push_str(sec.trim());
+            }
+        }
+        out.push_str("\n\n");
+        idx += 1;
+    }
+    std::fs::write(&path, out)?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -953,6 +1066,7 @@ mod tests {
             start_ms,
             end_ms,
             text: text.to_string(),
+            secondary_text: None,
             font_size: 44,
             color: "#ffffff".to_string(),
             background_opacity: 0.55,

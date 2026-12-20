@@ -8,17 +8,18 @@ use tauri::{AppHandle, Emitter};
 use crate::deps_manager::{hidden_command, resolve_ffmpeg, resolve_ffprobe};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Asset, AssetKind, AudioClip, ExportRequest, MotionPreset, OverlayClip, OverlayShape,
-    ProgressEvent, Project, SubtitleItem, TransitionType,
+    AnnotationClip, AnnotationKind, Asset, AssetKind, AudioClip, ExportRequest, FocusZoomKeyframe,
+    MotionPreset, OverlayClip, OverlayShape, ProgressEvent, Project, SubtitleItem, TransitionType,
 };
 
 /**
  * FFmpeg 离线高质量渲染导出引擎
  * 将统一的 .lflow 多轨时间轴编译为确定的 FFmpeg filter_complex 计算图，
- * 精确处理封面片头、MP4 封面元数据、页间转场（无音画漂移）、配音裁切混音与 BGM 叠加。
+ * 精确处理封面片头、MP4 封面元数据、页间转场（无音画漂移）、变速、局部聚焦缩放、
+ * 隐私打码与标注、双语字幕、人声降噪与响度归一化、BGM 闪避以及一键横竖屏双出。
  *
  * @author luyongqiang
- * @date 2026-12-19
+ * @date 2026-12-20
  */
 
 /// 单个待渲染的视频段（已合并封面片头、静态 PPT 与原生动画视频片段）
@@ -30,6 +31,10 @@ struct RenderVideoSegment {
     trim_in_ms: u64,
     /// 静态画面运镜预设
     motion: MotionPreset,
+    /// 播放倍速（0.25 ~ 4.0）
+    speed: f32,
+    /// 局部放大聚焦关键帧
+    zoom_keyframes: Vec<FocusZoomKeyframe>,
     /// 逻辑持续时长（毫秒）
     duration_ms: u64,
     /// 退出转场类型
@@ -65,6 +70,8 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
                         is_video: asset.kind == AssetKind::Video,
                         trim_in_ms: 0,
                         motion: MotionPreset::None,
+                        speed: 1.0,
+                        zoom_keyframes: Vec::new(),
                         duration_ms: project.cover.intro_duration_ms.max(200),
                         transition_type: project.cover.transition.kind.clone(),
                         transition_ms: project.cover.transition.duration_ms,
@@ -90,6 +97,8 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
             is_video: asset.kind == AssetKind::Video,
             trim_in_ms: clip.trim_in_ms,
             motion: clip.motion.clone(),
+            speed: clip.speed.clamp(0.25, 4.0),
+            zoom_keyframes: clip.zoom_keyframes.clone(),
             duration_ms: clip.duration_ms.max(200),
             transition_type: clip.transition_out.kind.clone(),
             transition_ms: clip.transition_out.duration_ms,
@@ -156,8 +165,53 @@ fn escape_ffmpeg_filter_path(path: &Path) -> String {
         .replace('\'', "\\'")
 }
 
-/// 将工程字幕轨生成标准 ASS 字幕文件内容（支持每条独立字体大小、颜色与半透明底框）
-fn generate_ass_content(subtitles: &[SubtitleItem], width: u32, height: u32) -> String {
+/// 构造 FFmpeg 级联 atempo 滤镜链以支持 0.25x ~ 4.0x 全区间变速
+fn build_atempo_chain(speed: f32) -> String {
+    let mut rem = speed.clamp(0.25, 4.0);
+    if (rem - 1.0).abs() < 0.005 {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    while rem > 2.0 {
+        parts.push("atempo=2.0".to_string());
+        rem /= 2.0;
+    }
+    while rem < 0.5 {
+        parts.push("atempo=0.5".to_string());
+        rem /= 0.5;
+    }
+    if (rem - 1.0).abs() >= 0.005 {
+        parts.push(format!("atempo={rem:.4}"));
+    }
+    parts.join(",")
+}
+
+/// 构造局部放大聚焦关键帧滤镜（使用 FFmpeg 帧级 scale + crop 平滑聚焦）
+fn build_focus_zoom_filter(kfs: &[FocusZoomKeyframe], width: u32, height: u32) -> Option<String> {
+    let kf = kfs.iter().find(|k| k.end_ms > k.start_ms && k.zoom > 1.02)?;
+    let s = kf.start_ms as f64 / 1000.0;
+    let e = kf.end_ms as f64 / 1000.0;
+    let tr = (kf.transition_ms.max(80) as f64 / 1000.0)
+        .min((e - s) / 2.2)
+        .max(0.05);
+    let z_delta = (kf.zoom.clamp(1.1, 3.0) - 1.0) as f64;
+    let cx = kf.center_x.clamp(0.1, 0.9) as f64;
+    let cy = kf.center_y.clamp(0.1, 0.9) as f64;
+    let ramp = format!("min(max((t-{s:.3})/{tr:.3},0),1)*min(max(({e:.3}-t)/{tr:.3},0),1)");
+    let z_expr = format!("1+{z_delta:.4}*({ramp})");
+    Some(format!(
+        "scale=w='trunc({width}*({z_expr})/2)*2':h='trunc({height}*({z_expr})/2)*2':eval=frame,\
+         crop={width}:{height}:x='max(0,min(iw-{width},iw*{cx:.4}-{width}/2))':y='max(0,min(ih-{height},ih*{cy:.4}-{height}/2))'"
+    ))
+}
+
+/// 将工程字幕轨与文字/箭头标注生成标准 ASS 内容（支持双语副字幕与绝对坐标标签）
+fn generate_ass_content(
+    subtitles: &[SubtitleItem],
+    annotations: &[AnnotationClip],
+    width: u32,
+    height: u32,
+) -> String {
     let margin_v = if height > width {
         (height as f32 * 0.14).round() as u32
     } else {
@@ -177,7 +231,9 @@ fn generate_ass_content(subtitles: &[SubtitleItem], width: u32, height: u32) -> 
          Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, \
          Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
          Style: Default,Microsoft YaHei,{base_size},&H00FFFFFF,&H000000FF,&H80000000,&H80000000,\
-         0,0,0,0,100,100,0,0,3,10,0,2,48,48,{margin_v},1\n\n\
+         0,0,0,0,100,100,0,0,3,10,0,2,48,48,{margin_v},1\n\
+         Style: Callout,Microsoft YaHei,34,&H00FFFFFF,&H000000FF,&H20000000,&H20000000,\
+         -1,0,0,0,100,100,0,0,3,12,0,5,16,16,16,1\n\n\
          [Events]\n\
          Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     );
@@ -189,7 +245,6 @@ fn generate_ass_content(subtitles: &[SubtitleItem], width: u32, height: u32) -> 
         let start = format_ass_time(item.start_ms);
         let end = format_ass_time(item.end_ms);
         let primary = hex_to_ass_color(&item.color, 0.0);
-        // ASS 中 BackColour 与 OutlineColour 在 BorderStyle=3（底框模式）共同控制底框不透明度
         let bg_trans = 1.0 - item.background_opacity.clamp(0.0, 1.0);
         let bg_color = hex_to_ass_color("#000000", bg_trans);
         let font_sz = item.font_size.clamp(18, 96);
@@ -199,8 +254,60 @@ fn generate_ass_content(subtitles: &[SubtitleItem], width: u32, height: u32) -> 
             .replace('{', "\\{")
             .replace('}', "\\}")
             .replace('\n', "\\N");
+        let sec_part = if let Some(sec) = &item.secondary_text {
+            let trimmed = sec.trim();
+            if !trimmed.is_empty() {
+                let sub_sz = ((font_sz as f32 * 0.74).round() as u32).max(16);
+                let esc_sec = trimmed
+                    .replace('\\', "\\\\")
+                    .replace('{', "\\{")
+                    .replace('}', "\\}")
+                    .replace('\n', "\\N");
+                format!("\\N{{\\fs{sub_sz}\\c&H00E4E4E7&}}{esc_sec}")
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
         ass.push_str(&format!(
-            "Dialogue: 0,{start},{end},Default,,0,0,0,,{{\\fs{font_sz}\\c{primary}\\3c{bg_color}\\4c{bg_color}}}{escaped_text}\n"
+            "Dialogue: 0,{start},{end},Default,,0,0,0,,{{\\fs{font_sz}\\c{primary}\\3c{bg_color}\\4c{bg_color}}}{escaped_text}{sec_part}\n"
+        ));
+    }
+
+    for ann in annotations {
+        if ann.duration_ms < 50 {
+            continue;
+        }
+        if ann.kind != AnnotationKind::Text && ann.kind != AnnotationKind::Arrow {
+            continue;
+        }
+        let label_txt = match ann.kind {
+            AnnotationKind::Arrow => ann
+                .text
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or("➜"),
+            AnnotationKind::Text => ann
+                .text
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(&ann.label),
+            _ => continue,
+        };
+        let start = format_ass_time(ann.start_ms);
+        let end = format_ass_time(ann.start_ms + ann.duration_ms);
+        let px = (ann.x.clamp(0.05, 0.95) * width as f32).round() as u32;
+        let py = (ann.y.clamp(0.05, 0.95) * height as f32).round() as u32;
+        let bg = hex_to_ass_color(&ann.color, 0.12);
+        let fs = if ann.kind == AnnotationKind::Arrow { 56 } else { 32 };
+        let esc = label_txt
+            .replace('\\', "\\\\")
+            .replace('{', "\\{")
+            .replace('}', "\\}")
+            .replace('\n', "\\N");
+        ass.push_str(&format!(
+            "Dialogue: 1,{start},{end},Callout,,0,0,0,,{{\\an5\\pos({px},{py})\\fs{fs}\\c&H00FFFFFF&\\3c{bg}\\4c{bg}}}{esc}\n"
         ));
     }
 
@@ -282,9 +389,8 @@ pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResu
     let ffmpeg_clone = ffmpeg_path.clone();
 
     let result = tokio::task::spawn_blocking(move || -> AppResult<String> {
-        match run_ffmpeg_export(&app_clone, &ffmpeg_clone, &req_clone, &selected_encoder) {
-            Ok(out) => Ok(out),
-            // 如果硬件编码器因驱动不支持等原因失败，自动回退到通用软件编码 libx264
+        let (primary_out, final_enc) = match run_ffmpeg_export(&app_clone, &ffmpeg_clone, &req_clone, &selected_encoder) {
+            Ok(out) => (out, selected_encoder.clone()),
             Err(err) if selected_encoder != "libx264" && req_clone.encoder == "auto" => {
                 let _ = app_clone.emit(
                     "export-progress",
@@ -297,10 +403,77 @@ pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResu
                         done: false,
                     },
                 );
-                run_ffmpeg_export(&app_clone, &ffmpeg_clone, &req_clone, "libx264")
+                (
+                    run_ffmpeg_export(&app_clone, &ffmpeg_clone, &req_clone, "libx264")?,
+                    "libx264".to_string(),
+                )
             }
-            Err(err) => Err(err),
+            Err(err) => return Err(err),
+        };
+
+        if req_clone.export_vertical_companion
+            && req_clone.project.meta.width > req_clone.project.meta.height
+        {
+            let src = PathBuf::from(&primary_out);
+            let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+            let vert_path = src.with_file_name(format!("{stem}_9x16.mp4"));
+            let _ = app_clone.emit(
+                "export-progress",
+                ProgressEvent {
+                    task: "export".to_string(),
+                    percent: 96.0,
+                    message: "正在生成 9:16 竖屏伴随版（视频号/抖音）...".to_string(),
+                    done: false,
+                },
+            );
+            let v_filter = "[0:v]split[bg][fg];\
+                [bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=28:3[bgb];\
+                [fg]scale=1080:-2[fgm];\
+                [bgb][fgm]overlay=(W-w)/2:(H-h)/2,format=yuv420p[vout]";
+            let mut v_args: Vec<String> = vec![
+                "-y".into(),
+                "-hide_banner".into(),
+                "-i".into(),
+                primary_out.clone(),
+                "-filter_complex".into(),
+                v_filter.into(),
+                "-map".into(),
+                "[vout]".into(),
+                "-map".into(),
+                "0:a?".into(),
+                "-c:v".into(),
+                final_enc.clone(),
+            ];
+            v_args.extend(encoder_quality_args(&final_enc, req_clone.quality));
+            v_args.extend([
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-c:a".into(),
+                "copy".into(),
+                "-movflags".into(),
+                "+faststart".into(),
+                vert_path.to_string_lossy().to_string(),
+            ]);
+            let v_status = hidden_command(&ffmpeg_clone).args(&v_args).output()?;
+            if !v_status.status.success() {
+                let err_txt = String::from_utf8_lossy(&v_status.stderr);
+                return Err(AppError::Render(format!(
+                    "9:16 竖屏伴随版导出失败：{}",
+                    err_txt.chars().take(300).collect::<String>()
+                )));
+            }
+            let _ = app_clone.emit(
+                "export-progress",
+                ProgressEvent {
+                    task: "export".to_string(),
+                    percent: 100.0,
+                    message: "横竖屏双版本导出完成！".to_string(),
+                    done: true,
+                },
+            );
         }
+
+        Ok(primary_out)
     })
     .await
     .map_err(|e| AppError::Render(format!("导出线程异常中断：{e}")))??;
@@ -525,14 +698,22 @@ fn run_ffmpeg_export(
     // 5. 构建 filter_complex 计算图
     let mut filters: Vec<String> = Vec::new();
 
-    // 5a. 统一每个视频片段的分辨率、像素格式与帧率；支持原生动画末帧定格与 Ken Burns 运镜
+    // 5a. 统一每个视频片段的分辨率、像素格式与帧率；支持变速、局部聚焦、原生动画末帧定格与 Ken Burns 运镜
     for (i, seg) in video_segs.iter().enumerate() {
         let target_dur_s = (seg.duration_ms + seg.transition_ms) as f64 / 1000.0;
         let frames = ((target_dur_s * fps as f64).round() as u64).max(2);
+        let zoom_tail = build_focus_zoom_filter(&seg.zoom_keyframes, width, height)
+            .map(|f| format!(",{f},format=yuv420p"))
+            .unwrap_or_default();
         if seg.is_video {
             let trim_in_s = seg.trim_in_ms as f64 / 1000.0;
             let lead_trim = if trim_in_s > 0.001 {
                 format!("trim=start={trim_in_s:.3},setpts=PTS-STARTPTS,")
+            } else {
+                String::new()
+            };
+            let speed_filter = if (seg.speed - 1.0).abs() >= 0.01 {
+                format!("setpts=PTS/{:.4},", seg.speed.clamp(0.25, 4.0))
             } else {
                 String::new()
             };
@@ -541,11 +722,10 @@ fn run_ffmpeg_export(
                  pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,\
                  setsar=1,fps={fps},format=yuv420p,\
                  tpad=stop_mode=clone:stop_duration={:.3},\
-                 {lead_trim}trim=duration={target_dur_s:.3},setpts=PTS-STARTPTS[v{i}]",
-                target_dur_s + trim_in_s
+                 {lead_trim}{speed_filter}trim=duration={target_dur_s:.3},setpts=PTS-STARTPTS{zoom_tail}[v{i}]",
+                target_dur_s * (seg.speed as f64).max(1.0) + trim_in_s
             ));
         } else if seg.motion != MotionPreset::None {
-            // 先放大至 2 倍目标尺寸再执行 zoompan，显著消除像素阶梯抖动
             let up_w = width * 2;
             let up_h = height * 2;
             let f_denom = (frames.saturating_sub(1)).max(1);
@@ -568,13 +748,13 @@ fn run_ffmpeg_export(
                 "[{i}:v]scale={up_w}:{up_h}:force_original_aspect_ratio=decrease,\
                  pad={up_w}:{up_h}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,setsar=1,\
                  zoompan={zp}:d={frames}:s={width}x{height}:fps={fps},\
-                 format=yuv420p,setpts=PTS-STARTPTS[v{i}]"
+                 format=yuv420p,setpts=PTS-STARTPTS{zoom_tail}[v{i}]"
             ));
         } else {
             filters.push(format!(
                 "[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,\
                  pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,\
-                 setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[v{i}]"
+                 setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS{zoom_tail}[v{i}]"
             ));
         }
     }
@@ -696,13 +876,71 @@ fn run_ffmpeg_export(
         composed_v_label = out_lbl;
     }
 
-    // 5b-2. 若存在字幕轨道条目，则生成临时 ASS 文件并关闭句柄后供 libass 硬烧录
-    let _ass_temp_file = if !project.timeline.subtitle_track.is_empty() {
+    // 5b-1b. 叠加标注与隐私打码轨（Blur 模糊遮罩 / Box 高亮框）
+    for (ai, ann) in project.timeline.annotation_track.iter().enumerate() {
+        if ann.duration_ms < 50 {
+            continue;
+        }
+        let start_s = ann.start_ms as f64 / 1000.0;
+        let end_s = (ann.start_ms + ann.duration_ms) as f64 / 1000.0;
+        let bw = ((ann.width.clamp(0.02, 1.0) * width as f32).round() as u32).max(16) & !1;
+        let bh = ((ann.height.clamp(0.02, 1.0) * height as f32).round() as u32).max(16) & !1;
+        let bx = ((ann.x.clamp(0.0, 1.0) * width as f32 - bw as f32 / 2.0).round() as i32)
+            .clamp(0, (width.saturating_sub(bw)) as i32);
+        let by = ((ann.y.clamp(0.0, 1.0) * height as f32 - bh as f32 / 2.0).round() as i32)
+            .clamp(0, (height.saturating_sub(bh)) as i32);
+        let out_lbl = format!("[van{ai}]");
+
+        match ann.kind {
+            AnnotationKind::Blur => {
+                let radius = ann
+                    .blur_strength
+                    .clamp(4, 40)
+                    .min(bw / 4)
+                    .min(bh / 4)
+                    .max(2);
+                let bg_l = format!("[anbg{ai}]");
+                let src_l = format!("[ansrc{ai}]");
+                let bl_l = format!("[anbl{ai}]");
+                filters.push(format!("{composed_v_label}split{bg_l}{src_l}"));
+                filters.push(format!(
+                    "{src_l}crop={bw}:{bh}:{bx}:{by},boxblur={radius}:1{bl_l}"
+                ));
+                filters.push(format!(
+                    "{bg_l}{bl_l}overlay={bx}:{by}:enable='between(t,{start_s:.3},{end_s:.3})'{out_lbl}"
+                ));
+                composed_v_label = out_lbl;
+            }
+            AnnotationKind::Box => {
+                let hex = ann.color.trim().trim_start_matches('#');
+                let safe_hex = if hex.len() == 6 { hex } else { "ef4444" };
+                let stroke = ann.stroke_width.clamp(2, 24);
+                filters.push(format!(
+                    "{composed_v_label}drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=0x{safe_hex}@0.95:t={stroke}:enable='between(t,{start_s:.3},{end_s:.3})'{out_lbl}"
+                ));
+                composed_v_label = out_lbl;
+            }
+            AnnotationKind::Arrow | AnnotationKind::Text => {}
+        }
+    }
+
+    // 5b-2. 若存在字幕或文字/箭头标注，则生成临时 ASS 文件供 libass 硬烧录
+    let has_text_annotations = project
+        .timeline
+        .annotation_track
+        .iter()
+        .any(|a| a.kind == AnnotationKind::Text || a.kind == AnnotationKind::Arrow);
+    let _ass_temp_file = if !project.timeline.subtitle_track.is_empty() || has_text_annotations {
         let ass_file = tempfile::Builder::new()
             .suffix(".ass")
             .tempfile()
             .map_err(|e| AppError::Render(format!("创建临时字幕文件失败：{e}")))?;
-        let ass_content = generate_ass_content(&project.timeline.subtitle_track, width, height);
+        let ass_content = generate_ass_content(
+            &project.timeline.subtitle_track,
+            &project.timeline.annotation_track,
+            width,
+            height,
+        );
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend_from_slice(ass_content.as_bytes());
         let ass_path = ass_file.into_temp_path();
@@ -719,7 +957,7 @@ fn run_ffmpeg_export(
         composed_v_label
     };
 
-    // 5c. 音频轨道裁切、音量增益、淡入淡出、时间轴延迟定位、BGM 自动闪避与混音
+    // 5c. 音频轨道裁切、降噪、响度归一化、变速、音量增益、淡入淡出、时间轴延迟定位、BGM 自动闪避与混音
     let final_a_label = if audio_clips.is_empty() {
         format!("[{}:a]", dummy_silence_idx.unwrap())
     } else {
@@ -731,13 +969,26 @@ fn run_ffmpeg_export(
             let in_idx = audio_input_start_idx + idx;
             let trim_start = clip.trim_in_ms as f64 / 1000.0;
             let trim_end = clip.trim_out_ms as f64 / 1000.0;
-            let clip_dur = (clip.trim_out_ms - clip.trim_in_ms) as f64 / 1000.0;
+            let speed = clip.speed.clamp(0.25, 4.0);
+            let clip_dur = ((clip.trim_out_ms - clip.trim_in_ms) as f64 / 1000.0) / speed as f64;
             let vol = clip.volume.clamp(0.0, 2.5);
 
             let mut chain = format!(
                 "atrim=start={trim_start:.3}:end={trim_end:.3},asetpts=PTS-STARTPTS,\
-                 aformat=sample_rates=44100:channel_layouts=stereo,volume={vol:.3}"
+                 aformat=sample_rates=44100:channel_layouts=stereo"
             );
+            if clip.denoise_enabled {
+                chain.push_str(",highpass=f=80,afftdn=nf=-25");
+            }
+            if let Some(lufs) = clip.normalize_lufs {
+                chain.push_str(&format!(",loudnorm=I={:.1}:TP=-1.5:LRA=11", lufs.clamp(-24.0, -9.0)));
+            }
+            let atempo = build_atempo_chain(speed);
+            if !atempo.is_empty() {
+                chain.push(',');
+                chain.push_str(&atempo);
+            }
+            chain.push_str(&format!(",volume={vol:.3}"));
             if clip.fade_in_ms > 0 {
                 let fi = (clip.fade_in_ms as f64 / 1000.0).min(clip_dur / 2.0);
                 chain.push_str(&format!(",afade=t=in:st=0:d={fi:.3}"));

@@ -11,15 +11,20 @@ import { RecordStudioModal } from './components/RecordStudioModal';
 import { SettingsModal } from './components/SettingsModal';
 import { Timeline } from './components/Timeline';
 import { TopToolbar } from './components/TopToolbar';
+import { TtsStudioModal } from './components/TtsStudioModal';
 import { usePlaybackEngine } from './hooks/usePlaybackEngine';
 import { useI18n } from './lib/i18n';
 import {
   backend,
   isTauriRuntime,
+  pickBundleTargetDir,
   pickProjectOpenPath,
   pickProjectSavePath,
 } from './lib/tauri';
 import { useProjectStore } from './store/useProjectStore';
+import type { Project } from './types/project';
+
+const AUTOSAVE_KEY = 'louisflow_autosave_v1';
 
 /**
  * LouisFlow 桌面视频剪辑器主界面
@@ -39,6 +44,8 @@ export default function App() {
   const [recordOpen, setRecordOpen] = useState(false);
   const [aiAlignOpen, setAiAlignOpen] = useState(false);
   const [cueStudioOpen, setCueStudioOpen] = useState(false);
+  const [ttsOpen, setTtsOpen] = useState(false);
+  const [recoverableAutosave, setRecoverableAutosave] = useState<{ savedAt: string; project: Project } | null>(null);
 
   useEffect(() => {
     document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
@@ -55,16 +62,42 @@ export default function App() {
   const loadProject = useProjectStore((s) => s.loadProject);
   const markSaved = useProjectStore((s) => s.markSaved);
 
-  // 启动时自动检测一次 FFmpeg / PowerPoint 依赖状态
+  // 启动时自动检测依赖状态 + 检查是否存在未保存崩溃恢复快照
   useEffect(() => {
+    try {
+      const raw = localStorage.getItem(AUTOSAVE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { savedAt?: string; project?: Project };
+        if (parsed?.project?.timeline && (parsed.project.timeline.mainTrack.length > 0 || parsed.project.assets.length > 0)) {
+          setRecoverableAutosave({ savedAt: parsed.savedAt || '', project: parsed.project });
+        }
+      }
+    } catch {
+      // ignore invalid autosave
+    }
     if (!isTauriRuntime()) return;
     backend
       .checkDeps()
       .then(setDepsStatus)
-      .catch(() => {
-        // 忽略启动检测偶发失败，用户可在设置面板重新检测
-      });
+      .catch(() => {});
   }, [setDepsStatus]);
+
+  // 每 30 秒自动保存未保存工程快照至 localStorage（防崩溃丢稿）
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const st = useProjectStore.getState();
+      if (!st.dirty) return;
+      try {
+        localStorage.setItem(
+          AUTOSAVE_KEY,
+          JSON.stringify({ savedAt: new Date().toLocaleTimeString(), project: st.project })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // 自动关闭轻提示
   useEffect(() => {
@@ -94,9 +127,28 @@ export default function App() {
       if (!targetPath) return;
       const saved = await backend.saveProject(state.project, targetPath);
       markSaved(saved);
+      try { localStorage.removeItem(AUTOSAVE_KEY); } catch {}
       showToast('success', bi('工程已保存', 'Project saved'));
     } catch (err) {
       showToast('error', bi(`保存工程失败：${String(err)}`, `Failed to save project: ${String(err)}`));
+    }
+  };
+
+  const handlePackageProject = async () => {
+    try {
+      const targetDir = await pickBundleTargetDir();
+      if (!targetDir) return;
+      const state = useProjectStore.getState();
+      const res = await backend.packageProjectBundle(state.project, targetDir);
+      showToast(
+        'success',
+        bi(
+          `已离线打包工程与 ${res.copiedAssets} 个素材至：${res.projectFile}`,
+          `Bundled project + ${res.copiedAssets} assets to: ${res.projectFile}`
+        )
+      );
+    } catch (err) {
+      showToast('error', bi(`离线打包失败：${String(err)}`, `Bundle failed: ${String(err)}`));
     }
   };
 
@@ -149,6 +201,8 @@ export default function App() {
           s.deleteMainClip(s.selection.id);
         } else if (s.selection.kind === 'overlay') {
           s.deleteOverlayClip(s.selection.id);
+        } else if (s.selection.kind === 'annotation') {
+          s.deleteAnnotationClip(s.selection.id);
         } else if (s.selection.kind === 'voice' || s.selection.kind === 'bgm') {
           s.deleteAudioClip(s.selection.kind, s.selection.id);
         } else if (s.selection.kind === 'subtitle') {
@@ -168,6 +222,7 @@ export default function App() {
       <TopToolbar
         onOpenProject={handleOpenProject}
         onSaveProject={handleSaveProject}
+        onPackageProject={handlePackageProject}
         onOpenSettings={() => {
           setSettingsTab('ffmpeg');
           setSettingsOpen(true);
@@ -176,8 +231,43 @@ export default function App() {
         onOpenExport={() => setExportOpen(true)}
       />
 
+      {recoverableAutosave && (
+        <div className="px-3 py-1.5 bg-amber-500/15 border-b border-amber-500/30 flex items-center justify-between text-[11px] text-amber-200">
+          <span>
+            {bi(
+              `检测到上次未保存的自动快照「${recoverableAutosave.project.meta.name}」（${recoverableAutosave.savedAt}），是否恢复？`,
+              `Unsaved autosave snapshot found: "${recoverableAutosave.project.meta.name}" (${recoverableAutosave.savedAt}). Restore?`
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                loadProject(recoverableAutosave.project, null);
+                setRecoverableAutosave(null);
+                showToast('success', bi('已从自动快照恢复工程', 'Project restored from autosave'));
+              }}
+              className="px-2.5 py-0.5 rounded bg-amber-400 text-[#09090b] font-semibold hover:bg-amber-300"
+            >
+              {bi('立即恢复', 'Restore')}
+            </button>
+            <button
+              onClick={() => {
+                setRecoverableAutosave(null);
+                try { localStorage.removeItem(AUTOSAVE_KEY); } catch {}
+              }}
+              className="px-2 py-0.5 rounded bg-[#222226] text-zinc-300 hover:text-white"
+            >
+              {bi('忽略', 'Dismiss')}
+            </button>
+          </div>
+        </div>
+      )}
+
       <main className="flex-1 min-h-0 flex overflow-hidden">
-        <MediaBin onOpenCueStudio={() => setCueStudioOpen(true)} />
+        <MediaBin
+          onOpenCueStudio={() => setCueStudioOpen(true)}
+          onOpenTtsStudio={() => setTtsOpen(true)}
+        />
         <PreviewCanvas />
         <InspectorPanel
           onOpenFaceSwapSettings={() => {
@@ -205,6 +295,10 @@ export default function App() {
       <CueStudioModal
         open={cueStudioOpen}
         onClose={() => setCueStudioOpen(false)}
+      />
+      <TtsStudioModal
+        open={ttsOpen}
+        onClose={() => setTtsOpen(false)}
       />
       <RecordStudioModal
         open={recordOpen}

@@ -69,8 +69,13 @@ export function usePlaybackEngine(): void {
         el.src = toMediaUrl(asset.path);
       }
 
+      const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+      if (Math.abs(el.playbackRate - speed) > 0.01) {
+        el.playbackRate = speed;
+      }
+
       const relMs = playheadMs - clip.startMs;
-      const targetSec = (clip.trimInMs + relMs) / 1000;
+      const targetSec = (clip.trimInMs + relMs * speed) / 1000;
 
       // 简单计算淡入淡出包络音量
       let gain = Math.min(1, Math.max(0, clip.volume));
@@ -83,7 +88,7 @@ export function usePlaybackEngine(): void {
       el.volume = Math.max(0, Math.min(1, gain));
 
       // 漂移超过 180ms 时执行硬校准，防止频繁 seek 产生爆音
-      if (Math.abs(el.currentTime - targetSec) > 0.18) {
+      if (Math.abs(el.currentTime - targetSec) > 0.18 * speed) {
         try {
           el.currentTime = targetSec;
         } catch {

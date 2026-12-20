@@ -3,6 +3,7 @@ import {
   ArrowRightLeft,
   Captions,
   Copy,
+  EyeOff,
   Film,
   Layers,
   Maximize2,
@@ -36,7 +37,7 @@ import { WaveformView } from './WaveformView';
  * 1. Ctrl+滚轮以光标为中心平滑缩放、一键适配全片、自适应精细标尺
  * 2. 主轨道封面/PPT 页面拖拽调时长、拖拽排序、页间转场徽章与快捷转场弹窗
  * 3. 配音轨与 BGM 轨波形可视化、拖动定位、左右边缘拖拽裁剪、通用指针分割
- * 4. 字幕轨与覆盖轨拖拽移动、左右边缘调时长
+ * 4. 字幕轨、覆盖轨与隐私打码/标注轨拖拽移动、左右边缘调时长
  *
  * @author luyongqiang
  * @date 2026-12-20
@@ -72,6 +73,8 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const deleteMainClip = useProjectStore((s) => s.deleteMainClip);
   const updateOverlayClip = useProjectStore((s) => s.updateOverlayClip);
   const deleteOverlayClip = useProjectStore((s) => s.deleteOverlayClip);
+  const updateAnnotationClip = useProjectStore((s) => s.updateAnnotationClip);
+  const deleteAnnotationClip = useProjectStore((s) => s.deleteAnnotationClip);
   const updateAudioClip = useProjectStore((s) => s.updateAudioClip);
   const deleteAudioClip = useProjectStore((s) => s.deleteAudioClip);
   const addSubtitleAtPlayhead = useProjectStore((s) => s.addSubtitleAtPlayhead);
@@ -402,12 +405,56 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     window.addEventListener('pointerup', handleUp);
   };
 
+  // 标注/打码轨片段水平移动与右边缘调时长
+  const startDragAnnotationClip = (
+    e: React.PointerEvent,
+    clipId: string,
+    initialStartMs: number
+  ) => {
+    e.stopPropagation();
+    setSelection({ kind: 'annotation', id: clipId });
+    const startX = e.clientX;
+    const handleMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const nextStart = Math.max(0, Math.round(initialStartMs + pxToMs(dx)));
+      updateAnnotationClip(clipId, { startMs: nextStart }, false);
+    };
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
+
+  const startResizeAnnotationClip = (
+    e: React.PointerEvent,
+    clipId: string,
+    initialDurationMs: number
+  ) => {
+    e.stopPropagation();
+    const startX = e.clientX;
+    const handleMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const nextDur = Math.max(300, Math.round(initialDurationMs + pxToMs(dx)));
+      updateAnnotationClip(clipId, { durationMs: nextDur }, false);
+    };
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
+
   // 删除当前选中片段
   const handleDeleteSelected = () => {
     if (selection.kind === 'main') {
       deleteMainClip(selection.id);
     } else if (selection.kind === 'overlay') {
       deleteOverlayClip(selection.id);
+    } else if (selection.kind === 'annotation') {
+      deleteAnnotationClip(selection.id);
     } else if (selection.kind === 'voice' || selection.kind === 'bgm') {
       deleteAudioClip(selection.kind, selection.id);
     } else if (selection.kind === 'subtitle') {
@@ -444,7 +491,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   return (
     <section
       onClick={() => setTransPopover(null)}
-      className="h-[318px] shrink-0 bg-[#131315] border-t border-[#252529] flex flex-col select-none relative"
+      className="h-[346px] shrink-0 bg-[#131315] border-t border-[#252529] flex flex-col select-none relative"
     >
       {/* 时间轴工具栏 */}
       <div className="h-9 shrink-0 px-3 bg-[#161618] border-b border-[#252529] flex items-center justify-between gap-3">
@@ -676,6 +723,10 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             <PictureInPicture2 className="w-3.5 h-3.5 text-zinc-400" />
             <span>{bi('覆盖轨', 'Overlay')}</span>
           </div>
+          <div className="h-[28px] border-b border-[#222226] px-2.5 flex items-center gap-1.5 text-[11px] text-rose-200/90">
+            <EyeOff className="w-3.5 h-3.5 text-rose-400" />
+            <span>{bi('打码/标注', 'Annotate')}</span>
+          </div>
           <div className="h-[72px] border-b border-[#222226] px-2.5 flex items-center gap-1.5 text-[11px] text-zinc-200 font-medium">
             <Film className="w-3.5 h-3.5 text-zinc-400" />
             <span>{bi('主画面', 'Main')}</span>
@@ -809,6 +860,66 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                         }
                         title="拖动调整水印/画中画持续时长"
                         className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-fuchsia-300/70"
+                      />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* 隐私打码与画面标注轨道 */}
+            <div
+              onClick={() => setSelection({ kind: 'none' })}
+              className="h-[28px] border-b border-[#1d212b] relative bg-[#151114]"
+            >
+              {(project.timeline.annotationTrack ?? []).length === 0 ? (
+                <div className="h-full px-3 flex items-center text-[10px] text-zinc-600">
+                  {bi(
+                    '点击预览画布上方「打码 / 红框 / 箭头 / 标签」可在此添加隐私遮挡与演示标注',
+                    'Use Blur / Box / Arrow / Text above the preview canvas to add annotations'
+                  )}
+                </div>
+              ) : (
+                (project.timeline.annotationTrack ?? []).map((ann) => {
+                  const left = msToPx(ann.startMs);
+                  const width = Math.max(24, msToPx(ann.durationMs));
+                  const isSelected =
+                    selection.kind === 'annotation' && selection.id === ann.id;
+                  const kindTag =
+                    ann.kind === 'blur'
+                      ? bi('打码', 'Blur')
+                      : ann.kind === 'box'
+                        ? bi('红框', 'Box')
+                        : ann.kind === 'arrow'
+                          ? bi('箭头', 'Arrow')
+                          : bi('标签', 'Text');
+                  return (
+                    <div
+                      key={ann.id}
+                      onPointerDown={(e) =>
+                        startDragAnnotationClip(e, ann.id, ann.startMs)
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelection({ kind: 'annotation', id: ann.id });
+                        setPlayheadMs(ann.startMs);
+                      }}
+                      style={{ left, width }}
+                      className={`absolute top-1 bottom-1 rounded px-1.5 flex items-center text-[10px] truncate cursor-grab active:cursor-grabbing border transition ${
+                        isSelected
+                          ? 'bg-rose-500/35 border-rose-300 text-white ring-1 ring-rose-300/70'
+                          : 'bg-rose-950/60 border-rose-500/45 text-rose-100 hover:border-rose-300/70'
+                      }`}
+                    >
+                      <span className="truncate pr-2">
+                        [{kindTag}] {ann.text || ann.label}
+                      </span>
+                      <div
+                        onPointerDown={(e) =>
+                          startResizeAnnotationClip(e, ann.id, ann.durationMs)
+                        }
+                        title={bi('拖动调整标注持续时长', 'Drag to resize annotation duration')}
+                        className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-rose-300/70"
                       />
                     </div>
                   );

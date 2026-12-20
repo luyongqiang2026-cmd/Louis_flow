@@ -30,6 +30,7 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
 
   const [encoder, setEncoder] = useState('auto');
   const [quality, setQuality] = useState(21);
+  const [exportVerticalCompanion, setExportVerticalCompanion] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [donePath, setDonePath] = useState<string | null>(null);
@@ -79,10 +80,16 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
         outputPath,
         encoder,
         quality,
+        exportVerticalCompanion,
       });
 
       setDonePath(result);
-      showToast('success', bi('视频导出成功！', 'Video exported successfully!'));
+      showToast(
+        'success',
+        exportVerticalCompanion && project.meta.width > project.meta.height
+          ? bi('横竖屏双版本导出成功！', 'Landscape + 9:16 vertical videos exported!')
+          : bi('视频导出成功！', 'Video exported successfully!')
+      );
     } catch (err) {
       showToast('error', bi(`导出失败：${String(err)}`, `Export failed: ${String(err)}`));
     } finally {
@@ -185,6 +192,26 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
               ))}
             </div>
           </div>
+
+          {project.meta.width > project.meta.height && (
+            <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#131315] border border-[#252529] cursor-pointer select-none">
+              <div>
+                <div className="text-[11px] font-medium text-zinc-200">
+                  {bi('一键横竖屏双出（同时生成 9:16 竖屏伴随版）', 'Dual-Aspect Export (+ 9:16 Vertical Companion)')}
+                </div>
+                <div className="text-[10px] text-zinc-500 mt-0.5">
+                  {bi('自动以毛玻璃背景填充输出 *_9x16.mp4，适配视频号/抖音', 'Outputs *_9x16.mp4 with blurred backdrop for Shorts/Reels/WeChat')}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={exporting}
+                checked={exportVerticalCompanion}
+                onChange={(e) => setExportVerticalCompanion(e.target.checked)}
+                className="accent-zinc-100 w-3.5 h-3.5"
+              />
+            </label>
+          )}
 
           {!ffmpegReady && (
             <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">

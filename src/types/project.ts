@@ -63,6 +63,16 @@ export type MotionPreset =
   | 'panLeft'
   | 'panRight';
 
+export interface FocusZoomKeyframe {
+  id: string;
+  startMs: number;
+  endMs: number;
+  centerX: number;
+  centerY: number;
+  zoom: number;
+  transitionMs: number;
+}
+
 export interface MainClip {
   id: string;
   assetId: string;
@@ -75,6 +85,8 @@ export interface MainClip {
   motion: MotionPreset;
   linkedAudioClipId?: string | null;
   notes?: string | null;
+  speed?: number;
+  zoomKeyframes?: FocusZoomKeyframe[];
 }
 
 export interface AudioClip {
@@ -90,6 +102,9 @@ export interface AudioClip {
   fadeOutMs: number;
   loopEnabled: boolean;
   duckingEnabled: boolean;
+  speed?: number;
+  denoiseEnabled?: boolean;
+  normalizeLufs?: number | null;
 }
 
 export type OverlayShape = 'rect' | 'rounded' | 'circle';
@@ -140,9 +155,28 @@ export interface SubtitleItem {
   startMs: number;
   endMs: number;
   text: string;
+  secondaryText?: string | null;
   fontSize: number;
   color: string;
   backgroundOpacity: number;
+}
+
+export type AnnotationKind = 'blur' | 'box' | 'arrow' | 'text';
+
+export interface AnnotationClip {
+  id: string;
+  kind: AnnotationKind;
+  label: string;
+  startMs: number;
+  durationMs: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+  strokeWidth: number;
+  text?: string | null;
+  blurStrength: number;
 }
 
 export interface Timeline {
@@ -151,6 +185,7 @@ export interface Timeline {
   bgmTrack: AudioClip[];
   overlayTrack: OverlayClip[];
   subtitleTrack: SubtitleItem[];
+  annotationTrack?: AnnotationClip[];
 }
 
 export interface Project {
@@ -259,6 +294,7 @@ export interface ExportRequest {
   outputPath: string;
   encoder: string;
   quality: number;
+  exportVerticalCompanion?: boolean;
 }
 
 export interface ProgressEvent {
@@ -311,12 +347,63 @@ export interface OfflineFaceSwapRequest {
   executionProvider?: FaceSwapProvider | null;
 }
 
+export interface SilenceRegion {
+  startMs: number;
+  endMs: number;
+}
+
+export interface SlideTtsItem {
+  clipId: string;
+  label: string;
+  text: string;
+}
+
+export type TtsEngineType = 'sherpa-onnx' | 'edge-tts' | 'openai-api' | 'windows-sapi';
+
+export interface TtsEnvStatus {
+  venvReady: boolean;
+  edgeTtsReady: boolean;
+  sherpaReady: boolean;
+  sherpaModelReady: boolean;
+  sherpaModelName: string;
+  pythonPath?: string | null;
+  modelDir: string;
+}
+
+export interface SlidesTtsRequest {
+  engine: TtsEngineType;
+  voice: string;
+  rate: number;
+  apiBaseUrl?: string | null;
+  apiKey?: string | null;
+  apiModel?: string | null;
+  items: SlideTtsItem[];
+}
+
+export interface SlideTtsOutput {
+  clipId: string;
+  asset: Asset;
+  durationMs: number;
+}
+
+export interface SlidesTtsResult {
+  outputs: SlideTtsOutput[];
+  usedEngine: string;
+}
+
+export interface PackageBundleResult {
+  projectFile: string;
+  mediaDir: string;
+  copiedAssets: number;
+}
+
 /** 选中项类型（驱动右侧属性面板） */
 export type Selection =
   | { kind: 'none' }
   | { kind: 'cover' }
   | { kind: 'main'; id: string }
   | { kind: 'overlay'; id: string }
+  | { kind: 'annotation'; id: string }
   | { kind: 'voice'; id: string }
   | { kind: 'bgm'; id: string }
   | { kind: 'subtitle'; id: string };

@@ -5,13 +5,17 @@ import {
   CheckCircle2,
   CircleDot,
   Cpu,
+  FileText,
   Focus,
   Image as ImageIcon,
   Loader2,
   Mic,
   Minimize2,
   Monitor,
+  Pause,
+  Play,
   RefreshCw,
+  RotateCcw,
   ScanFace,
   Settings2,
   Sparkles,
@@ -189,6 +193,71 @@ export function RecordStudioModal({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // 口播提词器（Teleprompter）状态
+  const [prompterOpen, setPrompterOpen] = useState(false);
+  const [prompterEditing, setPrompterEditing] = useState(false);
+  const [prompterText, setPrompterText] = useState('');
+  const [prompterRunning, setPrompterRunning] = useState(false);
+  const [prompterSpeed, setPrompterSpeed] = useState(36);
+  const [prompterFontSize, setPrompterFontSize] = useState(22);
+  const prompterScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // 提词器自动平滑滚屏
+  useEffect(() => {
+    if (!prompterOpen || !prompterRunning || prompterEditing) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    let carry = 0;
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      const el = prompterScrollRef.current;
+      if (el) {
+        carry += prompterSpeed * dt;
+        const delta = Math.floor(carry);
+        if (delta >= 1) {
+          el.scrollTop += delta;
+          carry -= delta;
+        }
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 2) {
+          setPrompterRunning(false);
+          return;
+        }
+      }
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [prompterOpen, prompterRunning, prompterEditing, prompterSpeed]);
+
+  const handleImportPptNotesToPrompter = () => {
+    const assetMap = new Map(project.assets.map((a) => [a.id, a]));
+    const sections = project.timeline.mainTrack
+      .map((clip, idx) => {
+        const note = (clip.notes || assetMap.get(clip.assetId)?.slideNotes || '').trim();
+        return note ? `【${idx + 1}. ${clip.label}】\n${note}` : '';
+      })
+      .filter(Boolean);
+    if (sections.length === 0) {
+      showToast(
+        'info',
+        bi(
+          '当前工程的 PPT 页面暂未包含演讲者备注，可直接在提词器中粘贴讲稿',
+          'No PPT speaker notes found. Paste your script directly in the teleprompter.'
+        )
+      );
+      setPrompterEditing(true);
+      return;
+    }
+    setPrompterText(sections.join('\n\n'));
+    setPrompterEditing(false);
+    if (prompterScrollRef.current) prompterScrollRef.current.scrollTop = 0;
+    showToast(
+      'success',
+      bi(`已导入 ${sections.length} 页 PPT 演讲者备注到提词器`, `Loaded ${sections.length} slide note(s) into teleprompter`)
+    );
+  };
 
   // 媒体流与录制器引用
   const screenStreamRef = useRef<MediaStream | null>(null);
@@ -980,14 +1049,130 @@ export function RecordStudioModal({
             </div>
           </div>
 
-          <button
-            onClick={handleClose}
-            disabled={status === 'finalizing'}
-            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-40"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setPrompterOpen((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-md border text-[11px] font-medium flex items-center gap-1.5 transition ${
+                prompterOpen
+                  ? 'bg-zinc-100 border-zinc-100 text-[#09090b]'
+                  : 'bg-[#1f1f23] hover:bg-[#2a2a30] border-[#323238] text-zinc-200'
+              }`}
+              title={bi('打开/收起贴近摄像头的口播提词器', 'Toggle eye-level teleprompter')}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>{bi('口播提词器', 'Teleprompter')}</span>
+            </button>
+            <button
+              onClick={handleClose}
+              disabled={status === 'finalizing'}
+              className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-40"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
+
+        {/* 口播提词器悬浮区（位于顶部贴近摄像头，视线自然不飘移） */}
+        {prompterOpen && (
+          <div className="px-5 py-3 bg-[#0f0f12] border-b border-[#252529] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => {
+                    if (prompterEditing) setPrompterEditing(false);
+                    setPrompterRunning((r) => !r);
+                  }}
+                  className="px-2.5 py-1 rounded bg-zinc-100 hover:bg-white text-[#09090b] font-medium flex items-center gap-1 transition"
+                >
+                  {prompterRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  <span>{prompterRunning ? bi('暂停滚屏', 'Pause') : bi('开始滚屏', 'Scroll')}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    setPrompterRunning(false);
+                    if (prompterScrollRef.current) prompterScrollRef.current.scrollTop = 0;
+                  }}
+                  className="p-1 rounded bg-[#1f1f23] hover:bg-[#2a2a30] border border-[#2e2e34] text-zinc-300"
+                  title={bi('回到开头', 'Reset to top')}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => {
+                    setPrompterRunning(false);
+                    setPrompterEditing((e) => !e);
+                  }}
+                  className="px-2 py-1 rounded bg-[#1f1f23] hover:bg-[#2a2a30] border border-[#2e2e34] text-zinc-200"
+                >
+                  {prompterEditing ? bi('完成编辑', 'Done') : bi('编辑讲稿', 'Edit Script')}
+                </button>
+                <button
+                  onClick={handleImportPptNotesToPrompter}
+                  className="px-2 py-1 rounded bg-[#1f1f23] hover:bg-[#2a2a30] border border-[#2e2e34] text-zinc-200"
+                >
+                  {bi('导入 PPT 备注', 'Import PPT Notes')}
+                </button>
+              </div>
+              <div className="flex items-center gap-3 text-[10px] text-zinc-400">
+                <label className="flex items-center gap-1.5">
+                  <span>{bi('语速', 'Speed')}</span>
+                  <input
+                    type="range"
+                    min={15}
+                    max={95}
+                    step={3}
+                    value={prompterSpeed}
+                    onChange={(e) => setPrompterSpeed(Number(e.target.value))}
+                    className="w-16"
+                  />
+                  <span className="tabular-nums text-zinc-200 w-7">{prompterSpeed}</span>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <span>{bi('字号', 'Size')}</span>
+                  <input
+                    type="range"
+                    min={16}
+                    max={34}
+                    step={2}
+                    value={prompterFontSize}
+                    onChange={(e) => setPrompterFontSize(Number(e.target.value))}
+                    className="w-16"
+                  />
+                  <span className="tabular-nums text-zinc-200 w-7">{prompterFontSize}px</span>
+                </label>
+              </div>
+            </div>
+
+            {prompterEditing ? (
+              <textarea
+                rows={4}
+                value={prompterText}
+                onChange={(e) => setPrompterText(e.target.value)}
+                placeholder={bi(
+                  '在此输入或粘贴口播逐字稿，或点击上方「导入 PPT 备注」自动加载各页演讲备注…',
+                  'Paste your talking-head script here, or click "Import PPT Notes" above…'
+                )}
+                className="w-full bg-[#16161a] border border-[#32323a] rounded-lg p-2.5 text-xs text-zinc-100 outline-none leading-relaxed resize-none"
+              />
+            ) : (
+              <div className="relative rounded-lg bg-black/85 border border-[#2c2c34] overflow-hidden">
+                <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-9 border-y border-emerald-400/25 bg-emerald-500/[0.04]" />
+                <div
+                  ref={prompterScrollRef}
+                  style={{ fontSize: `${prompterFontSize}px` }}
+                  className="h-[120px] overflow-y-auto px-6 py-10 text-center font-medium text-zinc-100 leading-relaxed whitespace-pre-wrap select-text"
+                >
+                  {prompterText.trim()
+                    ? prompterText
+                    : bi(
+                        '点击上方「导入 PPT 备注」或「编辑讲稿」载入提词内容，开始录制时视线直视镜头自然跟读。',
+                        'Click "Import PPT Notes" or "Edit Script" above to load your teleprompter script.'
+                      )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 主体内容 */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">

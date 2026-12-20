@@ -8,6 +8,8 @@ import {
 } from '../lib/alignment';
 import { buildMainSpans, computeTotalDurationMs, uid } from '../lib/time';
 import type {
+  AnnotationClip,
+  AnnotationKind,
   AspectRatio,
   Asset,
   AudioClip,
@@ -18,7 +20,9 @@ import type {
   OverlayClip,
   Project,
   Selection,
+  SilenceRegion,
   SlideAlignmentResult,
+  SlideTtsOutput,
   SubtitleItem,
   TransitionConfig,
 } from '../types/project';
@@ -65,6 +69,7 @@ export function createEmptyProject(): Project {
       bgmTrack: [],
       overlayTrack: [],
       subtitleTrack: [],
+      annotationTrack: [],
     },
   };
 }
@@ -156,12 +161,24 @@ interface EditorState {
   }) => void;
   deleteSubtitle: (id: string) => void;
   clearSubtitles: () => void;
+  replaceSubtitles: (subtitles: SubtitleItem[]) => void;
 
   // 覆盖轨道（Logo 水印 / 图片叠加 / 外部视频画中画）
   addOverlayClip: (assetId: string) => void;
   updateOverlayClip: (id: string, patch: Partial<OverlayClip>, recordHistory?: boolean) => void;
   fitOverlayToFullTimeline: (id: string) => void;
   deleteOverlayClip: (id: string) => void;
+
+  // 画面标注与隐私打码轨（Blur / Box / Arrow / Text）
+  addAnnotationClip: (kind: AnnotationKind) => void;
+  updateAnnotationClip: (id: string, patch: Partial<AnnotationClip>, recordHistory?: boolean) => void;
+  deleteAnnotationClip: (id: string) => void;
+
+  // 一键剪气口（批量切除配音静音片段并自动前移拼接）
+  removeVoiceSilences: (clipId: string, silences: SilenceRegion[], rippleMain?: boolean) => number;
+
+  // PPT 备注一键 AI 配音铺轨并同步每页时长
+  applySlidesTts: (outputs: SlideTtsOutput[]) => void;
 
   // 多路同步录制一键铺轨
   applyRecordedSession: (result: FinalizeRecordingResult) => void;
@@ -1222,6 +1239,221 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         };
       })
     ),
+
+  replaceSubtitles: (subtitles) =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          subtitleTrack: [...subtitles].sort((a, b) => a.startMs - b.startMs),
+        },
+      }))
+    ),
+
+  addAnnotationClip: (kind) =>
+    set((s) => {
+      const id = uid('ann');
+      const labels: Record<AnnotationKind, string> = {
+        blur: '隐私打码',
+        box: '红框高亮',
+        arrow: '指引箭头',
+        text: '步骤标注',
+      };
+      const startMs = Math.max(0, Math.round(s.playheadMs));
+      const clip: AnnotationClip = {
+        id,
+        kind,
+        label: labels[kind],
+        startMs,
+        durationMs: 3500,
+        x: 0.5,
+        y: 0.5,
+        width: kind === 'blur' ? 0.24 : kind === 'box' ? 0.28 : 0.18,
+        height: kind === 'blur' ? 0.1 : kind === 'box' ? 0.18 : 0.1,
+        color: kind === 'text' ? '#2563eb' : '#ef4444',
+        strokeWidth: 4,
+        text: kind === 'arrow' ? '➜' : kind === 'text' ? '步骤 1' : null,
+        blurStrength: 22,
+      };
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            annotationTrack: [...(p.timeline.annotationTrack ?? []), clip],
+          },
+        })),
+        selection: { kind: 'annotation', id },
+      };
+    }),
+
+  updateAnnotationClip: (id, patch, recordHistory = true) =>
+    set((s) => {
+      const updater = (p: Project): Project => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          annotationTrack: (p.timeline.annotationTrack ?? []).map((a) =>
+            a.id === id ? { ...a, ...patch } : a
+          ),
+        },
+      });
+      if (!recordHistory) return { project: updater(s.project), dirty: true };
+      return commitProject(s, updater);
+    }),
+
+  deleteAnnotationClip: (id) =>
+    set((s) => {
+      const nextSelection: Selection =
+        s.selection.kind === 'annotation' && s.selection.id === id
+          ? { kind: 'none' }
+          : s.selection;
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            annotationTrack: (p.timeline.annotationTrack ?? []).filter((a) => a.id !== id),
+          },
+        })),
+        selection: nextSelection,
+      };
+    }),
+
+  removeVoiceSilences: (clipId, silences, rippleMain = false) => {
+    const s = get();
+    const target = s.project.timeline.voiceTrack.find((c) => c.id === clipId);
+    if (!target || silences.length === 0) return 0;
+
+    const valid = silences
+      .map((r) => ({
+        startMs: Math.max(r.startMs, target.trimInMs),
+        endMs: Math.min(r.endMs, target.trimOutMs),
+      }))
+      .filter((r) => r.endMs - r.startMs >= 80)
+      .sort((a, b) => a.startMs - b.startMs);
+
+    if (valid.length === 0) return 0;
+
+    const keptRanges: Array<{ inMs: number; outMs: number }> = [];
+    let cursor = target.trimInMs;
+    for (const r of valid) {
+      if (r.startMs > cursor + 80) {
+        keptRanges.push({ inMs: cursor, outMs: r.startMs });
+      }
+      cursor = Math.max(cursor, r.endMs);
+    }
+    if (target.trimOutMs > cursor + 80) {
+      keptRanges.push({ inMs: cursor, outMs: target.trimOutMs });
+    }
+    if (keptRanges.length === 0) return 0;
+
+    const origDur = target.trimOutMs - target.trimInMs;
+    const newDur = keptRanges.reduce((acc, r) => acc + (r.outMs - r.inMs), 0);
+    const removedMs = Math.max(0, origDur - newDur);
+    if (removedMs < 80) return 0;
+
+    let writeStart = target.startMs;
+    const replacements: AudioClip[] = keptRanges.map((r, i) => {
+      const segDur = r.outMs - r.inMs;
+      const clip: AudioClip = {
+        ...target,
+        id: i === 0 ? target.id : uid('voice'),
+        label: keptRanges.length > 1 ? `${target.label} #${i + 1}` : target.label,
+        startMs: writeStart,
+        trimInMs: r.inMs,
+        trimOutMs: r.outMs,
+      };
+      writeStart += segDur;
+      return clip;
+    });
+
+    const origEnd = target.startMs + origDur;
+    set((st) =>
+      commitProject(st, (p) => {
+        const nextVoice: AudioClip[] = [];
+        for (const vc of p.timeline.voiceTrack) {
+          if (vc.id === clipId) {
+            nextVoice.push(...replacements);
+          } else if (vc.startMs >= origEnd) {
+            nextVoice.push({
+              ...vc,
+              startMs: Math.max(0, vc.startMs - removedMs),
+            });
+          } else {
+            nextVoice.push(vc);
+          }
+        }
+        const nextMain = rippleMain
+          ? p.timeline.mainTrack.map((mc) =>
+              mc.linkedAudioClipId === clipId
+                ? { ...mc, durationMs: Math.max(500, mc.durationMs - removedMs) }
+                : mc
+            )
+          : p.timeline.mainTrack;
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            voiceTrack: nextVoice,
+            mainTrack: nextMain,
+          },
+        };
+      })
+    );
+    return removedMs;
+  },
+
+  applySlidesTts: (outputs) =>
+    set((s) => {
+      if (outputs.length === 0) return s;
+      const byClip = new Map(outputs.map((o) => [o.clipId, o]));
+      return commitProject(s, (p) => {
+        const newAssets = outputs.map((o) => o.asset);
+        let cursorMs =
+          p.cover.assetId && p.cover.introDurationMs > 0 ? p.cover.introDurationMs : 0;
+        const nextVoice: AudioClip[] = [...p.timeline.voiceTrack];
+        const nextMain: MainClip[] = p.timeline.mainTrack.map((mc) => {
+          const hit = byClip.get(mc.id);
+          if (!hit) {
+            cursorMs += mc.durationMs;
+            return mc;
+          }
+          const voiceId = uid('voice');
+          const dur = Math.max(800, hit.durationMs + 250);
+          nextVoice.push({
+            id: voiceId,
+            assetId: hit.asset.id,
+            label: hit.asset.name,
+            startMs: cursorMs,
+            trimInMs: 0,
+            trimOutMs: hit.durationMs,
+            volume: 1,
+            muted: false,
+            fadeInMs: 0,
+            fadeOutMs: 0,
+            loopEnabled: false,
+            duckingEnabled: false,
+          });
+          cursorMs += dur;
+          return {
+            ...mc,
+            durationMs: dur,
+            linkedAudioClipId: voiceId,
+          };
+        });
+        return {
+          ...p,
+          assets: [...p.assets, ...newAssets],
+          timeline: {
+            ...p.timeline,
+            mainTrack: nextMain,
+            voiceTrack: nextVoice,
+          },
+        };
+      });
+    }),
 
   getTotalDurationMs: () => {
     const p = get().project;

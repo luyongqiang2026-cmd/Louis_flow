@@ -197,3 +197,146 @@ pub async fn import_audio_files(paths: Vec<String>) -> AppResult<Vec<Asset>> {
     }
     Ok(assets)
 }
+
+/// 基于 symphonia 纯 Rust 检测音频中的静音气口区间（用于一键剪气口 / Jump Cut）
+pub fn detect_audio_silences(
+    path: &Path,
+    threshold_db: f32,
+    min_duration_ms: u64,
+    padding_ms: u64,
+) -> AppResult<Vec<crate::models::SilenceRegion>> {
+    let file = File::open(path)?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| AppError::Audio(format!("无法读取音频文件（{}）：{e}", path.display())))?;
+
+    let mut format = probed.format;
+    let track = format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or_else(|| AppError::Audio("音频文件中未找到有效音轨".to_string()))?;
+
+    let track_id = track.id;
+    let sample_rate = track.codec_params.sample_rate.unwrap_or(44_100).max(1);
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .map_err(|e| AppError::Audio(format!("初始化音频解码器失败：{e}")))?;
+
+    let threshold_amp = 10.0_f32.powf(threshold_db.clamp(-60.0, -5.0) / 20.0);
+    // 20ms 一帧 RMS 检测窗口
+    let window_frames = ((sample_rate as f64) * 0.02).round().max(128.0) as usize;
+    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+    let mut sum_sq: f64 = 0.0;
+    let mut acc_frames: usize = 0;
+    let mut window_rms: Vec<f32> = Vec::with_capacity(4096);
+
+    loop {
+        let packet = match format.next_packet() {
+            Ok(pkt) => pkt,
+            Err(SymphoniaError::IoError(err))
+                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(SymphoniaError::ResetRequired) => continue,
+            Err(_) => break,
+        };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(d) => d,
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(_) => break,
+        };
+        let spec = *decoded.spec();
+        let channels = spec.channels.count().max(1);
+        let frames = decoded.frames();
+        let buf = sample_buf.get_or_insert_with(|| {
+            SampleBuffer::<f32>::new(decoded.capacity() as u64, spec)
+        });
+        if buf.capacity() < frames * channels {
+            *buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+        }
+        buf.copy_interleaved_ref(decoded);
+        let samples = buf.samples();
+
+        for chunk in samples.chunks_exact(channels) {
+            let mut mono = 0.0f64;
+            for &s in chunk {
+                mono += s as f64;
+            }
+            mono /= channels as f64;
+            sum_sq += mono * mono;
+            acc_frames += 1;
+            if acc_frames >= window_frames {
+                let rms = (sum_sq / acc_frames as f64).sqrt() as f32;
+                window_rms.push(rms);
+                sum_sq = 0.0;
+                acc_frames = 0;
+            }
+        }
+    }
+    if acc_frames > 0 {
+        let rms = (sum_sq / acc_frames as f64).sqrt() as f32;
+        window_rms.push(rms);
+    }
+
+    let step_ms = 20u64;
+    let min_dur = min_duration_ms.max(180);
+    let pad = padding_ms.min(min_dur / 3);
+    let mut regions: Vec<crate::models::SilenceRegion> = Vec::new();
+    let mut in_silence = false;
+    let mut start_idx = 0usize;
+
+    for (i, &rms) in window_rms.iter().enumerate() {
+        let silent = rms < threshold_amp;
+        if silent && !in_silence {
+            in_silence = true;
+            start_idx = i;
+        } else if !silent && in_silence {
+            in_silence = false;
+            let raw_start = start_idx as u64 * step_ms;
+            let raw_end = i as u64 * step_ms;
+            if raw_end.saturating_sub(raw_start) >= min_dur {
+                let s = raw_start + pad;
+                let e = raw_end.saturating_sub(pad);
+                if e > s + 60 {
+                    regions.push(crate::models::SilenceRegion {
+                        start_ms: s,
+                        end_ms: e,
+                    });
+                }
+            }
+        }
+    }
+    if in_silence {
+        let raw_start = start_idx as u64 * step_ms;
+        let raw_end = window_rms.len() as u64 * step_ms;
+        if raw_end.saturating_sub(raw_start) >= min_dur {
+            let s = raw_start + pad;
+            let e = raw_end.saturating_sub(pad);
+            if e > s + 60 {
+                regions.push(crate::models::SilenceRegion {
+                    start_ms: s,
+                    end_ms: e,
+                });
+            }
+        }
+    }
+
+    Ok(regions)
+}

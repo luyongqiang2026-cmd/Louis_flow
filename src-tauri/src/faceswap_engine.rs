@@ -631,3 +631,176 @@ fn run_offline_face_swap_blocking(
     emit_progress(app, 100.0, "照片换脸完成！", true);
     Ok(asset)
 }
+
+/// 一键托管初始化离线换脸环境（创建隔离 venv、按显卡安装依赖并下载 inswapper_128.onnx 模型）
+pub async fn install_offline_faceswap_env(
+    app: AppHandle,
+    mirror: Option<String>,
+) -> AppResult<FaceSwapHardwareReport> {
+    let report = tokio::task::spawn_blocking(detect_faceswap_hardware)
+        .await
+        .map_err(|e| AppError::Dependency(format!("硬件检测异常：{e}")))??;
+
+    let base_python = report.python_path.clone().ok_or_else(|| {
+        AppError::Dependency(
+            "未检测到系统 Python 3（3.10~3.12）。请先从 python.org 安装 Python 并勾选 Add to PATH。"
+                .to_string(),
+        )
+    })?;
+
+    let app_dir = deps_manager::app_data_dir()?;
+    let venv_dir = app_dir.join("venv_faceswap");
+    let venv_python = venv_dir.join("Scripts").join("python.exe");
+    let models_dir = app_dir.join("models");
+    fs::create_dir_all(&models_dir)?;
+    let model_dest = models_dir.join("inswapper_128.onnx");
+
+    // 1. 创建隔离 venv（如尚未创建）
+    if !venv_python.is_file() {
+        emit_progress(&app, 8.0, "正在创建隔离 Python 虚拟环境（venv_faceswap）...", false);
+        let base_py_clone = base_python.clone();
+        let venv_dir_clone = venv_dir.clone();
+        tokio::task::spawn_blocking(move || -> AppResult<()> {
+            let mut cmd = quiet_cmd(&base_py_clone);
+            if base_py_clone == "py" {
+                cmd.arg("-3");
+            }
+            let out = cmd
+                .args(["-m", "venv", &venv_dir_clone.to_string_lossy()])
+                .output()?;
+            if !out.status.success() {
+                return Err(AppError::Dependency(format!(
+                    "创建虚拟环境失败：{}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| AppError::Dependency(format!("虚拟环境线程异常：{e}")))??;
+    }
+
+    // 2. 按本机显卡档位安装对应 onnxruntime 与 insightface / opencv-python
+    let ort_pkg = match report.recommended_provider.as_str() {
+        "cuda" => "onnxruntime-gpu",
+        "dml" => "onnxruntime-directml",
+        _ => "onnxruntime",
+    };
+    emit_progress(
+        &app,
+        24.0,
+        format!("正在安装 insightface / opencv-python / {ort_pkg}（首次约需 1~3 分钟）..."),
+        false,
+    );
+    let venv_py_clone = venv_python.clone();
+    let ort_pkg_owned = ort_pkg.to_string();
+    tokio::task::spawn_blocking(move || -> AppResult<()> {
+        let out = quiet_cmd(&venv_py_clone.to_string_lossy())
+            .args([
+                "-m",
+                "pip",
+                "install",
+                "--upgrade",
+                "insightface",
+                "opencv-python",
+                &ort_pkg_owned,
+            ])
+            .output()?;
+        if !out.status.success() {
+            return Err(AppError::Dependency(format!(
+                "pip 安装换脸依赖失败：{}",
+                String::from_utf8_lossy(&out.stderr)
+                    .chars()
+                    .take(360)
+                    .collect::<String>()
+            )));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| AppError::Dependency(format!("依赖安装线程异常：{e}")))??;
+
+    // 3. 下载 inswapper_128.onnx 模型（支持自动 / hf-mirror / huggingface）
+    if !model_dest.is_file() {
+        let mirror_mode = mirror.unwrap_or_else(|| "auto".to_string());
+        let urls: Vec<&str> = match mirror_mode.as_str() {
+            "huggingface" => vec![
+                "https://huggingface.co/ezioruan/inswapper_128.onnx/resolve/main/inswapper_128.onnx",
+            ],
+            "hf-mirror" => vec![
+                "https://hf-mirror.com/ezioruan/inswapper_128.onnx/resolve/main/inswapper_128.onnx",
+            ],
+            _ => vec![
+                "https://hf-mirror.com/ezioruan/inswapper_128.onnx/resolve/main/inswapper_128.onnx",
+                "https://huggingface.co/ezioruan/inswapper_128.onnx/resolve/main/inswapper_128.onnx",
+            ],
+        };
+
+        emit_progress(&app, 62.0, "正在下载 inswapper_128.onnx 模型（约 554 MB）...", false);
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(600))
+            .build()?;
+
+        let mut downloaded = false;
+        let mut last_err = String::new();
+        for url in urls {
+            match client.get(url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let total = resp.content_length().unwrap_or(554_000_000);
+                    let tmp_path = model_dest.with_extension("onnx.part");
+                    let mut file = fs::File::create(&tmp_path)?;
+                    let mut stream = resp.bytes_stream();
+                    let mut received: u64 = 0;
+                    let mut last_pct = 62.0f32;
+                    use futures_util::StreamExt;
+                    use std::io::Write;
+                    while let Some(chunk) = stream.next().await {
+                        let data = chunk?;
+                        file.write_all(&data)?;
+                        received += data.len() as u64;
+                        let pct = 62.0 + ((received as f64 / total.max(1) as f64) * 34.0) as f32;
+                        if pct - last_pct >= 1.5 {
+                            last_pct = pct.min(96.0);
+                            emit_progress(
+                                &app,
+                                last_pct,
+                                format!(
+                                    "正在下载 inswapper_128.onnx（{:.1} MB / {:.1} MB）...",
+                                    received as f64 / 1_048_576.0,
+                                    total as f64 / 1_048_576.0
+                                ),
+                                false,
+                            );
+                        }
+                    }
+                    drop(file);
+                    fs::rename(&tmp_path, &model_dest)?;
+                    downloaded = true;
+                    break;
+                }
+                Ok(resp) => {
+                    last_err = format!("HTTP {}", resp.status());
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
+        }
+        if !downloaded {
+            return Err(AppError::Dependency(format!(
+                "下载 inswapper_128.onnx 失败（{last_err}），可切换镜像源或手动下载后指定模型路径。"
+            )));
+        }
+    }
+
+    // 4. 自动写入配置并刷新硬件状态报告
+    let mut cfg = load_faceswap_config()?;
+    cfg.python_path = Some(venv_python.to_string_lossy().to_string());
+    cfg.model_path = Some(model_dest.to_string_lossy().to_string());
+    save_faceswap_config(cfg)?;
+
+    emit_progress(&app, 100.0, "离线换脸环境与模型已全部就绪！", true);
+    tokio::task::spawn_blocking(detect_faceswap_hardware)
+        .await
+        .map_err(|e| AppError::Dependency(format!("刷新状态异常：{e}")))?
+}
