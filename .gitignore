@@ -48,3 +48,4 @@ whisper-cli.exe
 .DS_Store
 Thumbs.db
 *.log
+Microsoft/Windows/PowerShell/ModuleAnalysisCache
