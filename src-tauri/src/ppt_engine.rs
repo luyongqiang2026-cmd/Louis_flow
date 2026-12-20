@@ -504,20 +504,27 @@ pub fn probe_video_duration_ms(video_path: &Path) -> u64 {
     5000
 }
 
+/// 双页垫片时长（秒）：导出第 i>1 页时保留上一页静止画面作为垫片，使原生翻页切换/Morph 在真实背景上完成，再用 FFmpeg 精准裁掉
+const ANIMATED_SLIDE_SHIM_SECS: f64 = 0.5;
+
 /// 通过 Windows PowerPoint COM 将每页原生动画独立导出为 MP4 视频片段
+/// 当 shim_secs > 0 且导出第 i > 1 页时，采用“双页垫片法”：保留第 i-1 页静止画面（清除动画、停留 shim_secs 秒）
+/// 与第 i 页原样组合导出，确保淡出/推入/平滑(Morph)等原生切换在真实上一页画面上完成，彻底消除切页黑屏。
 #[cfg(target_os = "windows")]
 fn export_animated_slides_via_com(
     ppt_path: &Path,
     out_dir: &Path,
     vert_res: u32,
     fps: u32,
+    shim_secs: f64,
 ) -> AppResult<(u32, u32, u32)> {
     let script = r#"
 param(
     [Parameter(Mandatory=$true)][string]$PptPath,
     [Parameter(Mandatory=$true)][string]$OutDir,
     [int]$VertRes = 1080,
-    [int]$Fps = 30
+    [int]$Fps = 30,
+    [double]$ShimSecs = 0.5
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -550,16 +557,59 @@ try {
 
         $single = $pp.Presentations.Open($tempPpt, $false, $false, $false)
         try {
-            # 从后往前删除非当前页，保留当前页的全部原生动画、切换与母版样式
-            for ($j = $single.Slides.Count; $j -ge 1; $j--) {
-                if ($j -ne $i) {
-                    $single.Slides.Item($j).Delete()
+            $useShim = ($i -gt 1) -and ($ShimSecs -gt 0.0)
+            if ($useShim) {
+                # 双页垫片法：保留上一页($i-1)与当前页($i)，删除其余所有页
+                for ($j = $single.Slides.Count; $j -ge 1; $j--) {
+                    if ($j -ne $i -and $j -ne ($i - 1)) {
+                        $single.Slides.Item($j).Delete()
+                    }
                 }
-            }
-            $single.Save()
 
-            # 调用 CreateVideo 导出带原生动画的视频（ppMediaTaskStatusDone = 3, Failed = 4）
-            $single.CreateVideo($outMp4, $false, 1, $VertRes, $Fps, 85)
+                # 第 1 页（垫片页）：清除入场切换与全部动画，仅静止停留 ShimSecs 秒作为真实上一页背景
+                $shimSlide = $single.Slides.Item(1)
+                $shimSlide.SlideShowTransition.EntryEffect = 0
+                $shimSlide.SlideShowTransition.Duration = 0
+                $shimSlide.SlideShowTransition.AdvanceOnTime = -1
+                $shimSlide.SlideShowTransition.AdvanceTime = $ShimSecs
+                try {
+                    while ($shimSlide.TimeLine.MainSequence.Count -gt 0) {
+                        $shimSlide.TimeLine.MainSequence.Item(1).Delete()
+                    }
+                } catch {}
+                try {
+                    while ($shimSlide.TimeLine.InteractiveSequences.Count -gt 0) {
+                        $seq = $shimSlide.TimeLine.InteractiveSequences.Item(1)
+                        while ($seq.Count -gt 0) {
+                            $seq.Item(1).Delete()
+                        }
+                    }
+                } catch {}
+
+                # 第 2 页（目标页）：完整保留原生翻页切换（含 Morph）与页内动画，关闭自动提前翻页以使用 1s 尾帧停留
+                $targetSlide = $single.Slides.Item(2)
+                $targetSlide.SlideShowTransition.AdvanceOnTime = 0
+                $single.Save()
+
+                # UseTimingsAndNarrations=$true 使垫片页精确停留 ShimSecs，目标页沿用 DefaultSlideDuration=1
+                $single.CreateVideo($outMp4, $true, 1, $VertRes, $Fps, 85)
+            } else {
+                # 第 1 页（或无 FFmpeg 回退模式）：只留当前页，并清除入场切换防止首帧从黑屏切入
+                for ($j = $single.Slides.Count; $j -ge 1; $j--) {
+                    if ($j -ne $i) {
+                        $single.Slides.Item($j).Delete()
+                    }
+                }
+                $firstSlide = $single.Slides.Item(1)
+                $firstSlide.SlideShowTransition.EntryEffect = 0
+                $firstSlide.SlideShowTransition.Duration = 0
+                $firstSlide.SlideShowTransition.AdvanceOnTime = 0
+                $single.Save()
+
+                # 调用 CreateVideo 导出带原生动画的视频（ppMediaTaskStatusDone = 3, Failed = 4）
+                $single.CreateVideo($outMp4, $false, 1, $VertRes, $Fps, 85)
+            }
+
             $elapsed = 0
             while ($single.CreateVideoStatus -eq 1 -or $single.CreateVideoStatus -eq 2) {
                 Start-Sleep -Milliseconds 300
@@ -615,6 +665,8 @@ try {
             &vert_res.clamp(480, 1080).to_string(),
             "-Fps",
             &fps.clamp(24, 60).to_string(),
+            "-ShimSecs",
+            &format!("{shim_secs:.3}"),
         ])
         .output()?;
 
@@ -655,10 +707,134 @@ fn export_animated_slides_via_com(
     _out_dir: &Path,
     _vert_res: u32,
     _fps: u32,
+    _shim_secs: f64,
 ) -> AppResult<(u32, u32, u32)> {
     Err(AppError::Ppt(
         "原生动画 PPT 自动导出目前仅支持 Windows + Microsoft PowerPoint 环境。".to_string(),
     ))
+}
+
+/// 使用 FFmpeg blackdetect 探测视频中的纯黑帧区间（返回 (start_s, end_s) 列表）
+/// 采用极严阈值（pix_th=0.02, pic_th=0.99），只匹配真正纯黑编码帧，避免误伤深色主题 PPT
+fn detect_pure_black_intervals(ffmpeg: &Path, video_path: &Path) -> Vec<(f64, f64)> {
+    let Ok(output) = hidden_command(ffmpeg)
+        .args([
+            "-hide_banner",
+            "-i",
+            &video_path.to_string_lossy(),
+            "-vf",
+            "blackdetect=d=0.02:pix_th=0.02:pic_th=0.99",
+            "-an",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+    else {
+        return Vec::new();
+    };
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut intervals = Vec::new();
+    for line in stderr.lines() {
+        if !line.contains("black_start:") {
+            continue;
+        }
+        let mut start_val: Option<f64> = None;
+        let mut end_val: Option<f64> = None;
+        for token in line.split_whitespace() {
+            if let Some(v) = token.strip_prefix("black_start:") {
+                start_val = v.parse::<f64>().ok();
+            } else if let Some(v) = token.strip_prefix("black_end:") {
+                end_val = v.parse::<f64>().ok();
+            }
+        }
+        if let (Some(s), Some(e)) = (start_val, end_val) {
+            if e > s {
+                intervals.push((s, e));
+            }
+        }
+    }
+    intervals
+}
+
+/// 裁掉双页垫片（第 i > 1 页的前 shim_secs 秒）以及 PowerPoint 导出可能附带的首尾纯黑帧，
+/// 并重新编码为帧精准、首帧为 IDR 关键帧的标准 yuv420p MP4，确保无缝衔接与 tpad 末帧定格不黑屏。
+fn postprocess_animated_slide_video(
+    ffmpeg: &Path,
+    mp4_path: &Path,
+    trim_lead_secs: f64,
+    fps: u32,
+) -> AppResult<()> {
+    let raw_dur_s = probe_video_duration_ms(mp4_path) as f64 / 1000.0;
+    if raw_dur_s <= 0.25 {
+        return Ok(());
+    }
+
+    let mut start_s = if trim_lead_secs > 0.0 && raw_dur_s > trim_lead_secs + 0.25 {
+        trim_lead_secs
+    } else {
+        0.0
+    };
+    // 尾部默认预留安全退让 0.06s（约 2 帧），避开 PowerPoint CreateVideo 末帧偶发黑帧；
+    // 因为目标页本身带 1s 静止尾帧，裁掉 2 帧不会损失任何动画内容。
+    let mut end_s = if raw_dur_s - start_s > 0.55 {
+        raw_dur_s - 0.06
+    } else {
+        raw_dur_s
+    };
+
+    // 结合纯黑帧检测进一步清除片头/片尾残留黑帧
+    let blacks = detect_pure_black_intervals(ffmpeg, mp4_path);
+    for (bs, be) in &blacks {
+        // 片头残留纯黑（紧贴切点且时长 < 0.4s，避免误切整页纯黑封面）
+        if *bs <= start_s + 0.05 && *be > start_s && (*be - start_s) < 0.40 {
+            start_s = (*be + 0.02).min(end_s - 0.20);
+        }
+        // 片尾残留纯黑（贴近结尾且时长 < 0.6s）
+        if *be >= raw_dur_s - 0.12 && *bs < end_s && (raw_dur_s - *bs) < 0.60 {
+            end_s = (*bs - 0.02).max(start_s + 0.20);
+        }
+    }
+
+    if end_s <= start_s + 0.15 {
+        return Ok(());
+    }
+
+    let tmp_path = mp4_path.with_extension("clean.mp4");
+    let vf = format!("trim=start={start_s:.3}:end={end_s:.3},setpts=PTS-STARTPTS");
+    let output = hidden_command(ffmpeg)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-i",
+            &mp4_path.to_string_lossy(),
+            "-vf",
+            &vf,
+            "-r",
+            &fps.clamp(24, 60).to_string(),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+            "-movflags",
+            "+faststart",
+            &tmp_path.to_string_lossy(),
+        ])
+        .output()?;
+
+    if output.status.success() && tmp_path.is_file() {
+        fs::rename(&tmp_path, mp4_path)?;
+    } else {
+        let _ = fs::remove_file(&tmp_path);
+    }
+
+    Ok(())
 }
 
 /// 收集目录内所有 MP4 文件并按文件名升序排列
@@ -723,9 +899,24 @@ pub async fn import_animated_presentation(
     let out_dir = create_slide_output_dir(&src)?;
     let deck_id = Uuid::new_v4().to_string();
     let vert = target_height.clamp(480, 1080);
+    let ffmpeg_opt = crate::deps_manager::resolve_ffmpeg().ok();
+    let shim_secs = if ffmpeg_opt.is_some() {
+        ANIMATED_SLIDE_SHIM_SECS
+    } else {
+        0.0
+    };
 
-    emit(10.0, "正在启动 PowerPoint 逐页渲染原生动画（页数较多时请稍候）...", false);
+    emit(
+        10.0,
+        if shim_secs > 0.0 {
+            "正在启动 PowerPoint 双页无缝模式渲染原生动画（页数较多时请稍候）..."
+        } else {
+            "正在启动 PowerPoint 逐页渲染原生动画（未检测到 FFmpeg，将跳过无缝垫片裁切）..."
+        },
+        false,
+    );
 
+    let app_for_post = app.clone();
     let (mp4_files, width, height, texts) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let texts = if ext == "pptx" || ext == "ppsx" {
@@ -733,17 +924,42 @@ pub async fn import_animated_presentation(
             } else {
                 HashMap::new()
             };
-            let (_cnt, w, h) = export_animated_slides_via_com(&src, &out_dir, vert, fps)?;
+            let (_cnt, w, h) =
+                export_animated_slides_via_com(&src, &out_dir, vert, fps, shim_secs)?;
             let files = collect_sorted_mp4s(&out_dir)?;
             if files.is_empty() {
                 return Err(AppError::Ppt("未导出任何动画 MP4 片段".to_string()));
             }
+
+            // 裁掉第 i>1 页的上一页垫片以及首尾纯黑编码帧，输出首帧为关键帧的无缝片段
+            if let Some(ffmpeg) = ffmpeg_opt {
+                let total = files.len().max(1);
+                for (idx, mp4_path) in files.iter().enumerate() {
+                    let pct = 72.0 + ((idx + 1) as f32 / total as f32) * 18.0;
+                    let _ = app_for_post.emit(
+                        "import-progress",
+                        ProgressEvent {
+                            task: "ppt-animated-import".to_string(),
+                            percent: pct,
+                            message: format!(
+                                "正在无缝裁剪第 {}/{} 页动画衔接帧...",
+                                idx + 1,
+                                total
+                            ),
+                            done: false,
+                        },
+                    );
+                    let lead = if idx > 0 { shim_secs } else { 0.0 };
+                    postprocess_animated_slide_video(&ffmpeg, mp4_path, lead, fps)?;
+                }
+            }
+
             Ok((files, w, h, texts))
         })
         .await
         .map_err(|e| AppError::Ppt(format!("动画 PPT 导出线程异常：{e}")))??;
 
-    emit(88.0, "正在探测每页动画视频时长并生成素材索引...", false);
+    emit(92.0, "正在探测每页动画视频时长并生成素材索引...", false);
 
     let mut slide_assets = Vec::with_capacity(mp4_files.len());
     for (idx, mp4_path) in mp4_files.into_iter().enumerate() {
