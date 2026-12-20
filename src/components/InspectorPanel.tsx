@@ -1,5 +1,6 @@
 import { Copy, Image as ImageIcon, Layers, Link2, Trash2, Volume2, VolumeX } from 'lucide-react';
 
+import { MOTION_LABELS_I18N, TRANSITION_LABELS_I18N, useI18n } from '../lib/i18n';
 import { backend, pickImageFiles, toMediaUrl } from '../lib/tauri';
 import { audioClipDuration, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
@@ -19,6 +20,7 @@ import {
  * @date 2026-12-19
  */
 export function InspectorPanel() {
+  const { bi, locale } = useI18n();
   const project = useProjectStore((s) => s.project);
   const selection = useProjectStore((s) => s.selection);
   const updateMeta = useProjectStore((s) => s.updateMeta);
@@ -83,30 +85,30 @@ export function InspectorPanel() {
       const [asset] = await backend.importImages(paths);
       if (asset) {
         setCoverAsset(asset);
-        showToast('success', '已更新首页封面图片');
+        showToast('success', bi('已更新首页封面图片', 'Cover image updated'));
       }
     } catch (err) {
-      showToast('error', `设置封面失败：${String(err)}`);
+      showToast('error', bi(`设置封面失败：${String(err)}`, `Failed to set cover: ${String(err)}`));
     }
   };
 
   return (
-    <aside className="w-[290px] shrink-0 bg-[#14171d] border-l border-[#252a35] flex flex-col min-h-0">
-      <div className="h-9 shrink-0 px-3 border-b border-[#252a35] flex items-center justify-between bg-[#111318]">
+    <aside className="w-[290px] shrink-0 bg-[#161618] border-l border-[#252529] flex flex-col min-h-0">
+      <div className="h-9 shrink-0 px-3 border-b border-[#252529] flex items-center justify-between bg-[#131315]">
         <span className="text-[11px] font-semibold tracking-wide text-zinc-300 uppercase">
           {selection.kind === 'main'
-            ? '画面属性'
+            ? bi('画面属性', 'Clip Properties')
             : selection.kind === 'overlay'
-              ? '水印 / 画中画属性'
+              ? bi('水印 / 画中画属性', 'Overlay / PiP Properties')
               : selection.kind === 'voice'
-                ? '配音属性'
+                ? bi('配音属性', 'Voiceover Properties')
                 : selection.kind === 'bgm'
-                  ? 'BGM 属性'
+                  ? bi('BGM 属性', 'BGM Properties')
                   : selection.kind === 'subtitle'
-                    ? '字幕属性与样式'
+                    ? bi('字幕属性与样式', 'Subtitle Style')
                     : selection.kind === 'cover'
-                      ? '封面片头属性'
-                      : '工程属性'}
+                      ? bi('封面片头属性', 'Cover & Intro')
+                      : bi('工程属性', 'Project Settings')}
         </span>
       </div>
 
@@ -115,18 +117,18 @@ export function InspectorPanel() {
         {selectedMain && (
           <>
             <div className="space-y-1.5">
-              <label className="text-[11px] text-zinc-400">片段名称</label>
+              <label className="text-[11px] text-zinc-400">{bi('片段名称', 'Clip Name')}</label>
               <input
                 value={selectedMain.label}
                 onChange={(e) => updateMainClip(selectedMain.id, { label: e.target.value }, false)}
-                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+                className="w-full bg-[#111113] border border-[#2e2e34] focus:border-zinc-400 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
               />
             </div>
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] text-zinc-400">停留时长（秒）</label>
-                <span className="text-[11px] text-violet-300 tabular-nums">
+                <label className="text-[11px] text-zinc-400">{bi('停留时长（秒）', 'Duration (s)')}</label>
+                <span className="text-[11px] text-zinc-300 tabular-nums">
                   {(selectedMain.durationMs / 1000).toFixed(1)}s
                 </span>
               </div>
@@ -140,23 +142,25 @@ export function InspectorPanel() {
                   const val = Math.max(0.5, Number(e.target.value) || 0.5);
                   updateMainClip(selectedMain.id, { durationMs: Math.round(val * 1000) });
                 }}
-                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none tabular-nums"
+                className="w-full bg-[#111113] border border-[#2e2e34] focus:border-zinc-400 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none tabular-nums"
               />
               {selectedMain.linkedAudioClipId && (
                 <button
                   onClick={() => syncSlideDurationToLinkedAudio(selectedMain.id)}
-                  className="w-full py-1.5 rounded-md bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-teal-200 text-[11px] flex items-center justify-center gap-1.5 transition"
+                  className="w-full py-1.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] border border-[#323238] text-zinc-200 text-[11px] flex items-center justify-center gap-1.5 transition"
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  <span>贴合关联语音时长</span>
+                  <span>{bi('贴合关联语音时长', 'Fit Linked Voiceover')}</span>
                 </button>
               )}
             </div>
 
-            <div className="h-px bg-[#252a35]" />
+            <div className="h-px bg-[#252529]" />
 
             <div className="space-y-2">
-              <label className="text-[11px] text-zinc-400 block">切至下一页转场</label>
+              <label className="text-[11px] text-zinc-400 block">
+                {bi('切至下一页转场', 'Transition Out')}
+              </label>
               <select
                 value={selectedMain.transitionOut.type}
                 onChange={(e) =>
@@ -167,18 +171,18 @@ export function InspectorPanel() {
                     },
                   })
                 }
-                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+                className="w-full bg-[#111113] border border-[#2e2e34] focus:border-zinc-400 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
               >
                 {(Object.keys(TRANSITION_LABELS) as TransitionType[]).map((k) => (
                   <option key={k} value={k}>
-                    {TRANSITION_LABELS[k]}
+                    {TRANSITION_LABELS_I18N[locale][k]}
                   </option>
                 ))}
               </select>
               {selectedMain.transitionOut.type !== 'none' && (
                 <div className="space-y-1">
                   <div className="flex justify-between text-[11px] text-zinc-400">
-                    <span>转场时长</span>
+                    <span>{bi('转场时长', 'Transition Duration')}</span>
                     <span className="tabular-nums text-zinc-200">
                       {(selectedMain.transitionOut.durationMs / 1000).toFixed(2)}s
                     </span>
@@ -207,16 +211,16 @@ export function InspectorPanel() {
               )}
               <button
                 onClick={() => applyTransitionToAllMainClips(selectedMain.transitionOut)}
-                className="w-full py-1.5 rounded-md bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-violet-200 text-[11px] flex items-center justify-center gap-1.5 transition"
+                className="w-full py-1.5 rounded-md bg-[#222226] hover:bg-[#2a2a30] border border-[#323238] text-zinc-200 text-[11px] flex items-center justify-center gap-1.5 transition"
               >
                 <Layers className="w-3.5 h-3.5" />
-                <span>应用当前转场到全部页面</span>
+                <span>{bi('应用当前转场到全部页面', 'Apply Transition to All')}</span>
               </button>
             </div>
 
             <div className="space-y-1.5">
               <label className="text-[11px] text-zinc-400 block">
-                运镜预设（实时预览 + 导出平滑渲染）
+                {bi('运镜预设（实时预览 + 导出平滑渲染）', 'Motion Preset (Live + Export)')}
               </label>
               <select
                 value={selectedMain.motion}
@@ -225,11 +229,11 @@ export function InspectorPanel() {
                     motion: e.target.value as MotionPreset,
                   })
                 }
-                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
+                className="w-full bg-[#111113] border border-[#2e2e34] focus:border-zinc-400 rounded-md px-2.5 py-1.5 text-xs text-zinc-100 outline-none"
               >
                 {(Object.keys(MOTION_LABELS) as MotionPreset[]).map((k) => (
                   <option key={k} value={k}>
-                    {MOTION_LABELS[k]}
+                    {MOTION_LABELS_I18N[locale][k]}
                   </option>
                 ))}
               </select>
@@ -237,8 +241,10 @@ export function InspectorPanel() {
 
             {selectedMain.notes && (
               <div className="space-y-1.5">
-                <label className="text-[11px] text-zinc-400 block">PPT 提取文本 / 备注</label>
-                <div className="bg-[#0e1014] border border-[#252a35] rounded-md p-2 text-[11px] text-zinc-400 max-h-28 overflow-y-auto leading-relaxed whitespace-pre-wrap">
+                <label className="text-[11px] text-zinc-400 block">
+                  {bi('PPT 提取文本 / 备注', 'Slide Text / Notes')}
+                </label>
+                <div className="bg-[#111113] border border-[#252529] rounded-md p-2 text-[11px] text-zinc-400 max-h-28 overflow-y-auto leading-relaxed whitespace-pre-wrap">
                   {selectedMain.notes}
                 </div>
               </div>
@@ -247,17 +253,17 @@ export function InspectorPanel() {
             <div className="pt-2 grid grid-cols-2 gap-1.5">
               <button
                 onClick={() => duplicateMainClip(selectedMain.id)}
-                className="py-1.5 rounded-md bg-[#1f2430] hover:bg-[#293040] text-zinc-200 text-[11px] flex items-center justify-center gap-1 transition"
+                className="py-1.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 text-[11px] flex items-center justify-center gap-1 transition"
               >
                 <Copy className="w-3.5 h-3.5" />
-                <span>复制页</span>
+                <span>{bi('复制页', 'Duplicate')}</span>
               </button>
               <button
                 onClick={() => deleteMainClip(selectedMain.id)}
                 className="py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1 transition"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>删除页</span>
+                <span>{bi('删除页', 'Delete')}</span>
               </button>
             </div>
           </>
@@ -267,20 +273,21 @@ export function InspectorPanel() {
         {selectedAudio && selectedAudioTrack && (
           <>
             <div className="space-y-1">
-              <div className="text-[11px] text-zinc-400">音频名称</div>
+              <div className="text-[11px] text-zinc-400">{bi('音频名称', 'Audio Name')}</div>
               <div className="text-xs font-medium text-zinc-100 break-all">
                 {selectedAudio.label}
               </div>
               <div className="text-[11px] text-zinc-500 tabular-nums">
-                有效时长：{formatTimecode(audioClipDuration(selectedAudio))}
+                {bi('有效时长：', 'Duration: ')}
+                {formatTimecode(audioClipDuration(selectedAudio))}
               </div>
             </div>
 
-            <div className="h-px bg-[#252a35]" />
+            <div className="h-px bg-[#252529]" />
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] text-zinc-400">音量增益</label>
+                <label className="text-[11px] text-zinc-400">{bi('音量增益', 'Volume')}</label>
                 <button
                   onClick={() =>
                     updateAudioClip(selectedAudioTrack, selectedAudio.id, {
@@ -295,7 +302,7 @@ export function InspectorPanel() {
                 >
                   {selectedAudio.muted ? (
                     <>
-                      <VolumeX className="w-3 h-3" /> 已静音
+                      <VolumeX className="w-3 h-3" /> {bi('已静音', 'Muted')}
                     </>
                   ) : (
                     <>
@@ -336,7 +343,7 @@ export function InspectorPanel() {
                     const next = Math.max(0, Math.min(maxMs, Math.round((Number(e.target.value) || 0) * 1000)));
                     updateAudioClip(selectedAudioTrack, selectedAudio.id, { trimInMs: next });
                   }}
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                 />
               </div>
               <div className="space-y-1">
@@ -352,7 +359,7 @@ export function InspectorPanel() {
                     const next = Math.max(minMs, Math.min(total, Math.round((Number(e.target.value) || 0) * 1000)));
                     updateAudioClip(selectedAudioTrack, selectedAudio.id, { trimOutMs: next });
                   }}
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                 />
               </div>
             </div>
@@ -371,7 +378,7 @@ export function InspectorPanel() {
                       fadeInMs: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                 />
               </div>
               <div className="space-y-1">
@@ -387,7 +394,7 @@ export function InspectorPanel() {
                       fadeOutMs: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                 />
               </div>
             </div>
@@ -404,7 +411,7 @@ export function InspectorPanel() {
                     startMs: Math.max(0, Math.round((Number(e.target.value) || 0) * 1000)),
                   })
                 }
-                className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
               />
             </div>
 
@@ -418,12 +425,17 @@ export function InspectorPanel() {
                       duckingEnabled: e.target.checked,
                     })
                   }
-                  className="rounded accent-amber-500 mt-0.5"
+                  className="rounded accent-zinc-200 mt-0.5"
                 />
                 <span>
-                  <strong className="block">人声自动闪避（导出生效）</strong>
+                  <strong className="block">
+                    {bi('人声自动闪避（导出生效）', 'Auto Voice Ducking (Export)')}
+                  </strong>
                   <span className="text-[10px] text-amber-200/75">
-                    检测到配音说话时自动温柔压低背景音乐，停顿时平滑回升
+                    {bi(
+                      '检测到配音说话时自动温柔压低背景音乐，停顿时平滑回升',
+                      'Gently lowers BGM during voiceover and fades back up during pauses'
+                    )}
                   </span>
                 </span>
               </label>
@@ -434,7 +446,7 @@ export function InspectorPanel() {
               className="w-full py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1 transition"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>移除音频片段</span>
+              <span>{bi('移除音频片段', 'Remove Audio Clip')}</span>
             </button>
           </>
         )}
@@ -443,14 +455,16 @@ export function InspectorPanel() {
         {selectedSubtitle && (
           <>
             <div className="space-y-1.5">
-              <label className="text-[11px] text-zinc-400">字幕文本（支持换行）</label>
+              <label className="text-[11px] text-zinc-400">
+                {bi('字幕文本（支持换行）', 'Subtitle Text (Multi-line)')}
+              </label>
               <textarea
                 rows={4}
                 value={selectedSubtitle.text}
                 onChange={(e) =>
                   updateSubtitle(selectedSubtitle.id, { text: e.target.value }, false)
                 }
-                className="w-full bg-[#0e1014] border border-[#2a303d] focus:border-sky-400 rounded-md px-2.5 py-2 text-xs text-zinc-100 outline-none leading-relaxed resize-none"
+                className="w-full bg-[#111113] border border-[#2e2e34] focus:border-sky-400 rounded-md px-2.5 py-2 text-xs text-zinc-100 outline-none leading-relaxed resize-none"
               />
             </div>
 
@@ -468,7 +482,7 @@ export function InspectorPanel() {
                       startMs: Math.min(nextStart, selectedSubtitle.endMs - 200),
                     });
                   }}
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                 />
               </div>
               <div className="space-y-1">
@@ -485,18 +499,18 @@ export function InspectorPanel() {
                     );
                     updateSubtitle(selectedSubtitle.id, { endMs: nextEnd });
                   }}
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                 />
               </div>
             </div>
 
-            <div className="h-px bg-[#252a35]" />
+            <div className="h-px bg-[#252529]" />
 
             <div className="space-y-2.5">
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px] text-zinc-400">
                   <span>字号大小</span>
-                  <span className="tabular-nums text-sky-300">{selectedSubtitle.fontSize}px</span>
+                  <span className="tabular-nums text-zinc-300">{selectedSubtitle.fontSize}px</span>
                 </div>
                 <input
                   type="range"
@@ -574,7 +588,7 @@ export function InspectorPanel() {
                   });
                   showToast('success', '已将当前字号/颜色/底框样式应用到全部字幕');
                 }}
-                className="w-full py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-200 text-[11px] transition"
+                className="w-full py-1.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] border border-[#323238] text-zinc-200 text-[11px] transition"
               >
                 应用样式到全部字幕
               </button>
@@ -594,7 +608,7 @@ export function InspectorPanel() {
                     clearSubtitles();
                   }
                 }}
-                className="py-1.5 rounded-md bg-[#1f2430] hover:bg-[#2a3140] text-zinc-300 text-[11px]"
+                className="py-1.5 rounded-md bg-[#222226] hover:bg-[#2e2e34] text-zinc-300 text-[11px]"
               >
                 清空全部
               </button>
@@ -606,34 +620,164 @@ export function InspectorPanel() {
         {selectedOverlay && (
           <>
             <div className="space-y-1">
-              <div className="text-[11px] text-zinc-400">素材名称</div>
+              <div className="text-[11px] text-zinc-400">{bi('素材名称', 'Asset Name')}</div>
               <div className="text-xs font-medium text-zinc-100 break-all">
                 {selectedOverlay.label}
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] text-zinc-400 block">快捷位置预设</label>
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] text-zinc-400 block">
+                  {bi('画面形状（人像框）', 'Frame Shape')}
+                </label>
+                <button
+                  onClick={() =>
+                    updateOverlayClip(selectedOverlay.id, {
+                      shape: 'circle',
+                      x: 0.86,
+                      y: 0.8,
+                      scale: 0.22,
+                      opacity: 1,
+                      borderWidth: 5,
+                      borderColor: '#ffffff',
+                    })
+                  }
+                  className="text-[10px] text-zinc-300 hover:text-zinc-300 underline underline-offset-2"
+                  title={bi('一键设为右下角圆形讲师出镜头像', 'Apply bottom-right speaker circle preset')}
+                >
+                  {bi('讲师圆形预设', 'Speaker Circle')}
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { value: 'rect', zh: '矩形', en: 'Rect' },
+                    { value: 'rounded', zh: '圆角框', en: 'Rounded' },
+                    { value: 'circle', zh: '圆形头像', en: 'Circle' },
+                  ] as const
+                ).map((item) => {
+                  const active = (selectedOverlay.shape ?? 'rect') === item.value;
+                  return (
+                    <button
+                      key={item.value}
+                      onClick={() =>
+                        updateOverlayClip(selectedOverlay.id, {
+                          shape: item.value,
+                          ...(item.value === 'circle' && !selectedOverlay.borderWidth
+                            ? { borderWidth: 4, borderColor: '#ffffff' }
+                            : {}),
+                          ...(item.value === 'rounded' && selectedOverlay.borderRadius == null
+                            ? { borderRadius: 0.14 }
+                            : {}),
+                        })
+                      }
+                      className={`py-1.5 rounded border text-[11px] transition ${
+                        active
+                          ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-medium'
+                          : 'bg-[#1f1f23] hover:bg-white/5 border-[#2e2e34] text-zinc-300'
+                      }`}
+                    >
+                      {bi(item.zh, item.en)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(selectedOverlay.shape ?? 'rect') === 'rounded' && (
+                <div className="space-y-1 pt-1">
+                  <div className="flex justify-between text-[11px] text-zinc-400">
+                    <span>{bi('圆角弧度', 'Corner Radius')}</span>
+                    <span className="tabular-nums text-zinc-200">
+                      {Math.round((selectedOverlay.borderRadius ?? 0.12) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.02}
+                    max={0.45}
+                    step={0.01}
+                    value={selectedOverlay.borderRadius ?? 0.12}
+                    onChange={(e) =>
+                      updateOverlayClip(
+                        selectedOverlay.id,
+                        { borderRadius: Number(e.target.value) },
+                        false
+                      )
+                    }
+                    className="w-full"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-[1fr_auto] gap-2 items-end pt-1">
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] text-zinc-400">
+                    <span>{bi('边框描边', 'Border Stroke')}</span>
+                    <span className="tabular-nums text-zinc-200">
+                      {selectedOverlay.borderWidth ?? 0}px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={14}
+                    step={1}
+                    value={selectedOverlay.borderWidth ?? 0}
+                    onChange={(e) =>
+                      updateOverlayClip(
+                        selectedOverlay.id,
+                        { borderWidth: Number(e.target.value) },
+                        false
+                      )
+                    }
+                    className="w-full"
+                  />
+                </div>
+                <div className="flex items-center gap-1 pb-0.5">
+                  {['#ffffff', '#818cf8', '#38bdf8', '#fbbf24'].map((c) => (
+                    <button
+                      key={c}
+                      onClick={() =>
+                        updateOverlayClip(selectedOverlay.id, { borderColor: c })
+                      }
+                      style={{ backgroundColor: c }}
+                      title={bi(`边框颜色 ${c}`, `Border color ${c}`)}
+                      className={`w-4 h-4 rounded-full border transition ${
+                        (selectedOverlay.borderColor || '#ffffff') === c
+                          ? 'border-zinc-200 scale-110'
+                          : 'border-white/25 opacity-75 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-400 block">
+                {bi('快捷位置预设', 'Position Presets')}
+              </label>
               <div className="grid grid-cols-3 gap-1">
                 {[
-                  { label: '左上', x: 0.12, y: 0.12 },
-                  { label: '中上', x: 0.5, y: 0.12 },
-                  { label: '右上', x: 0.88, y: 0.12 },
-                  { label: '左中', x: 0.12, y: 0.5 },
-                  { label: '居中', x: 0.5, y: 0.5 },
-                  { label: '右中', x: 0.88, y: 0.5 },
-                  { label: '左下', x: 0.12, y: 0.82 },
-                  { label: '中下', x: 0.5, y: 0.82 },
-                  { label: '右下', x: 0.88, y: 0.82 },
+                  { zh: '左上', en: 'Top L', x: 0.12, y: 0.12 },
+                  { zh: '中上', en: 'Top C', x: 0.5, y: 0.12 },
+                  { zh: '右上', en: 'Top R', x: 0.88, y: 0.12 },
+                  { zh: '左中', en: 'Mid L', x: 0.12, y: 0.5 },
+                  { zh: '居中', en: 'Center', x: 0.5, y: 0.5 },
+                  { zh: '右中', en: 'Mid R', x: 0.88, y: 0.5 },
+                  { zh: '左下', en: 'Bot L', x: 0.12, y: 0.82 },
+                  { zh: '中下', en: 'Bot C', x: 0.5, y: 0.82 },
+                  { zh: '右下', en: 'Bot R', x: 0.88, y: 0.82 },
                 ].map((pos) => (
                   <button
-                    key={pos.label}
+                    key={pos.zh}
                     onClick={() =>
                       updateOverlayClip(selectedOverlay.id, { x: pos.x, y: pos.y })
                     }
-                    className="py-1 rounded bg-[#1b1f29] hover:bg-fuchsia-500/25 border border-[#2a3140] hover:border-fuchsia-400/50 text-[10px] text-zinc-200 transition"
+                    className="py-1 rounded bg-[#1f1f23] hover:bg-[#2c2c32] border border-[#2e2e34] hover:border-zinc-500 text-[10px] text-zinc-200 transition"
                   >
-                    {pos.label}
+                    {bi(pos.zh, pos.en)}
                   </button>
                 ))}
               </div>
@@ -642,8 +786,8 @@ export function InspectorPanel() {
             <div className="space-y-2.5">
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px] text-zinc-400">
-                  <span>大小（占画幅宽度）</span>
-                  <span className="tabular-nums text-fuchsia-300">
+                  <span>{bi('大小（占画幅宽度）', 'Scale (% of Width)')}</span>
+                  <span className="tabular-nums text-zinc-300">
                     {Math.round(selectedOverlay.scale * 100)}%
                   </span>
                 </div>
@@ -741,7 +885,7 @@ export function InspectorPanel() {
                       startMs: Math.max(0, Math.round((Number(e.target.value) || 0) * 1000)),
                     })
                   }
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                 />
               </div>
               <div className="space-y-1">
@@ -756,16 +900,16 @@ export function InspectorPanel() {
                       durationMs: Math.max(300, Math.round((Number(e.target.value) || 1) * 1000)),
                     })
                   }
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                 />
               </div>
             </div>
 
             <button
               onClick={() => fitOverlayToFullTimeline(selectedOverlay.id)}
-              className="w-full py-1.5 rounded-md bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-500/35 text-fuchsia-200 text-[11px] transition"
+              className="w-full py-1.5 rounded-md bg-[#222226] hover:bg-[#2a2a30] border border-[#323238] text-zinc-200 text-[11px] transition"
             >
-              一键铺满整片时长（常驻水印）
+              {bi('一键铺满整片时长（常驻水印）', 'Fit Full Timeline Duration')}
             </button>
 
             <button
@@ -773,7 +917,7 @@ export function InspectorPanel() {
               className="w-full py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>移除水印 / 画中画</span>
+              <span>{bi('移除水印 / 画中画', 'Remove Overlay / PiP')}</span>
             </button>
           </>
         )}
@@ -783,32 +927,34 @@ export function InspectorPanel() {
           <>
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
-                <div className="text-[11px] font-semibold text-zinc-300">首页封面与片头</div>
+                <div className="text-[11px] font-semibold text-zinc-300">
+                  {bi('首页封面与片头', 'Cover & Intro')}
+                </div>
                 <button
                   onClick={handlePickCoverImage}
                   className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 transition"
                 >
-                  {coverAsset ? '更换封面' : '选择图片'}
+                  {coverAsset ? bi('更换封面', 'Replace') : bi('选择图片', 'Select')}
                 </button>
               </div>
               {coverAsset ? (
                 <>
-                  <div className="rounded-lg overflow-hidden border border-amber-500/35 bg-[#0b0d11]">
+                  <div className="rounded-lg overflow-hidden border border-amber-500/35 bg-[#09090b]">
                     <img
                       src={toMediaUrl(coverAsset.path)}
-                      alt="首页封面预览"
+                      alt={bi('首页封面预览', 'Cover Preview')}
                       className="w-full aspect-video object-contain bg-[#090b10]"
                     />
-                    <div className="px-2 py-1 text-[10px] text-zinc-400 truncate border-t border-[#222733] bg-[#11141c]">
+                    <div className="px-2 py-1 text-[10px] text-zinc-400 truncate border-t border-[#222733] bg-[#131315]">
                       {coverAsset.name}
                     </div>
                   </div>
                   <div className="space-y-1">
                     <div className="flex justify-between text-[11px] text-zinc-400">
-                      <span>片头停留时长</span>
-                      <span className="tabular-nums text-violet-300">
+                      <span>{bi('片头停留时长', 'Intro Duration')}</span>
+                      <span className="tabular-nums text-zinc-300">
                         {project.cover.introDurationMs === 0
-                          ? '0s（仅缩略图）'
+                          ? bi('0s（仅缩略图）', '0s (Thumbnail only)')
                           : `${(project.cover.introDurationMs / 1000).toFixed(1)}s`}
                       </span>
                     </div>
@@ -825,7 +971,9 @@ export function InspectorPanel() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-400">封面进入正片转场</label>
+                    <label className="text-[11px] text-zinc-400">
+                      {bi('封面进入正片转场', 'Intro Transition')}
+                    </label>
                     <select
                       value={project.cover.transition.type}
                       onChange={(e) =>
@@ -836,11 +984,11 @@ export function InspectorPanel() {
                           },
                         })
                       }
-                      className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 text-xs outline-none"
+                      className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 text-xs outline-none"
                     >
                       {(Object.keys(TRANSITION_LABELS) as TransitionType[]).map((k) => (
                         <option key={k} value={k}>
-                          {TRANSITION_LABELS[k]}
+                          {TRANSITION_LABELS_I18N[locale][k]}
                         </option>
                       ))}
                     </select>
@@ -852,57 +1000,63 @@ export function InspectorPanel() {
                       onChange={(e) =>
                         updateCover({ embedAsThumbnail: e.target.checked })
                       }
-                      className="rounded accent-violet-500"
+                      className="rounded accent-zinc-200"
                     />
-                    <span>同时嵌入 MP4 封面元数据</span>
+                    <span>{bi('同时嵌入 MP4 封面元数据', 'Embed as MP4 Thumbnail')}</span>
                   </label>
                   <button
                     onClick={removeCover}
                     className="w-full py-1.5 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-[11px] transition"
                   >
-                    清除封面图片
+                    {bi('清除封面图片', 'Remove Cover')}
                   </button>
                 </>
               ) : (
                 <button
                   onClick={handlePickCoverImage}
-                  className="w-full py-4 px-3 rounded-lg border border-dashed border-[#31384a] hover:border-amber-400/50 bg-[#0e1117] hover:bg-amber-500/5 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:text-amber-200 transition"
+                  className="w-full py-4 px-3 rounded-lg border border-dashed border-[#35353c] hover:border-amber-400/50 bg-[#0e1117] hover:bg-amber-500/5 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:text-amber-200 transition"
                 >
                   <ImageIcon className="w-5 h-5 text-amber-300/80" />
-                  <span className="text-[11px] font-medium">点击设置首页封面图片</span>
-                  <span className="text-[10px] text-zinc-500">可作片头展示并嵌入 MP4 缩略图</span>
+                  <span className="text-[11px] font-medium">
+                    {bi('点击设置首页封面图片', 'Set Cover Image')}
+                  </span>
+                  <span className="text-[10px] text-zinc-500">
+                    {bi('可作片头展示并嵌入 MP4 缩略图', 'Used as intro & MP4 thumbnail')}
+                  </span>
                 </button>
               )}
             </div>
 
-            <div className="h-px bg-[#252a35]" />
+            <div className="h-px bg-[#252529]" />
 
             <div className="space-y-2.5">
-              <div className="text-[11px] font-semibold text-zinc-300">视频画幅规格</div>
+              <div className="text-[11px] font-semibold text-zinc-300">
+                {bi('视频画幅规格', 'Video Canvas')}
+              </div>
               <div className="grid grid-cols-3 gap-1.5">
                 {([
-                  { key: '16:9' as AspectRatio, label: '16:9 横屏' },
-                  { key: '4:3' as AspectRatio, label: '4:3 课件' },
-                  { key: '3:4' as AspectRatio, label: '3:4 竖图' },
-                  { key: '9:16' as AspectRatio, label: '9:16 竖屏' },
-                  { key: 'custom' as AspectRatio, label: '自定义' },
+                  { key: '16:9' as AspectRatio, zh: '16:9 横屏', en: '16:9 Wide' },
+                  { key: '4:3' as AspectRatio, zh: '4:3 课件', en: '4:3 Slide' },
+                  { key: '3:4' as AspectRatio, zh: '3:4 竖图', en: '3:4 Post' },
+                  { key: '9:16' as AspectRatio, zh: '9:16 竖屏', en: '9:16 Short' },
+                  { key: 'custom' as AspectRatio, zh: '自定义', en: 'Custom' },
                 ]).map((r) => (
                   <button
                     key={r.key}
                     onClick={() => setAspectRatioPreset(r.key)}
                     className={`py-1.5 px-1 rounded-md text-[11px] border transition ${
                       project.meta.aspectRatio === r.key
-                        ? 'bg-violet-500/20 border-violet-500/50 text-violet-200 font-medium'
-                        : 'bg-[#0e1014] border-[#2a303d] text-zinc-400 hover:text-zinc-200'
+                        ? 'bg-[#2a2a30] border-zinc-500 text-zinc-100 font-medium'
+                        : 'bg-[#111113] border-[#2e2e34] text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
-                    {r.label}
+                    {bi(r.zh, r.en)}
                   </button>
                 ))}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">宽度 (px)</label>
+                  <label className="text-[11px] text-zinc-400">{bi('宽度 (px)', 'Width (px)')}</label>
                   <input
                     type="number"
                     min={320}
@@ -915,11 +1069,11 @@ export function InspectorPanel() {
                         width: Math.max(320, Number(e.target.value) || 1920),
                       })
                     }
-                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                    className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">高度 (px)</label>
+                  <label className="text-[11px] text-zinc-400">{bi('高度 (px)', 'Height (px)')}</label>
                   <input
                     type="number"
                     min={240}
@@ -932,20 +1086,20 @@ export function InspectorPanel() {
                         height: Math.max(240, Number(e.target.value) || 1080),
                       })
                     }
-                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-xs tabular-nums outline-none"
+                    className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                   />
                 </div>
               </div>
               <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">输出帧率</label>
+                <label className="text-[11px] text-zinc-400">{bi('输出帧率', 'Frame Rate')}</label>
                 <select
                   value={project.meta.fps}
                   onChange={(e) => updateMeta({ fps: Number(e.target.value) })}
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 text-xs outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 text-xs outline-none"
                 >
-                  <option value={24}>24 fps（电影感）</option>
-                  <option value={30}>30 fps（推荐标准）</option>
-                  <option value={60}>60 fps（超流畅）</option>
+                  <option value={24}>{bi('24 fps（电影感）', '24 fps (Cinema)')}</option>
+                  <option value={30}>{bi('30 fps（推荐标准）', '30 fps (Standard)')}</option>
+                  <option value={60}>{bi('60 fps（超流畅）', '60 fps (Smooth)')}</option>
                 </select>
               </div>
             </div>

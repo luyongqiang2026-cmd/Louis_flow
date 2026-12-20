@@ -7,6 +7,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { useI18n } from '../lib/i18n';
 import { backend, onProgress } from '../lib/tauri';
 import { audioClipDuration, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
@@ -32,6 +33,7 @@ export function AiAlignModal({
   onClose,
   onOpenWhisperSettings,
 }: AiAlignModalProps) {
+  const { bi } = useI18n();
   const project = useProjectStore((s) => s.project);
   const depsStatus = useProjectStore((s) => s.depsStatus);
   const applyTranscribeResult = useProjectStore((s) => s.applyTranscribeResult);
@@ -104,12 +106,12 @@ export function AiAlignModal({
     }
     const targetClip = voiceClips.find((c) => c.id === selectedVoiceClipId);
     if (!targetClip) {
-      showToast('error', '请先在时间轴配音轨中导入音频');
+      showToast('error', bi('请先在时间轴配音轨中导入音频', 'Please import voice audio to the voice track first'));
       return;
     }
     const asset = assetMap.get(targetClip.assetId);
     if (!asset) {
-      showToast('error', '找不到对应的音频素材文件');
+      showToast('error', bi('找不到对应的音频素材文件', 'Audio asset file not found'));
       return;
     }
 
@@ -121,7 +123,7 @@ export function AiAlignModal({
     });
 
     setRunning(true);
-    setProgress({ task: 'asr', percent: 3, message: '正在初始化识别任务...', done: false });
+    setProgress({ task: 'asr', percent: 3, message: bi('正在初始化识别任务...', 'Initializing transcription...'), done: false });
     try {
       const res = await backend.transcribeAndAlign({
         audioPath: asset.path,
@@ -146,13 +148,14 @@ export function AiAlignModal({
 
       showToast(
         'success',
-        `已生成 ${res.subtitles.length} 条字幕${
-          res.alignments.length > 0 ? `并自动重排 ${res.alignments.length} 页 PPT 时长` : ''
-        }`
+        bi(
+          `已生成 ${res.subtitles.length} 条字幕${res.alignments.length > 0 ? `并自动重排 ${res.alignments.length} 页 PPT 时长` : ''}`,
+          `Generated ${res.subtitles.length} subtitles${res.alignments.length > 0 ? ` and aligned ${res.alignments.length} slides` : ''}`
+        )
       );
       onClose();
     } catch (err) {
-      showToast('error', `识别失败：${String(err)}`);
+      showToast('error', bi(`识别失败：${String(err)}`, `Transcription failed: ${String(err)}`));
     } finally {
       setRunning(false);
     }
@@ -160,12 +163,12 @@ export function AiAlignModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-[#161922] border border-[#2a3140] rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#252a35] flex items-center justify-between">
+      <div className="w-full max-w-lg bg-[#161618] border border-[#2e2e34] rounded-xl shadow-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#252529] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Subtitles className="w-4 h-4 text-teal-400" />
+            <Subtitles className="w-4 h-4 text-zinc-400" />
             <h2 className="text-sm font-semibold text-white">
-              智能字幕识别与 PPT 翻页对齐
+              {bi('智能字幕识别与 PPT 翻页对齐', 'AI Subtitles & Slide Alignment')}
             </h2>
           </div>
           <button
@@ -182,32 +185,34 @@ export function AiAlignModal({
             <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
-                离线语音识别还需要：
+                {bi('离线语音识别还需要：', 'Offline speech recognition requires:')}
                 {!ffmpegReady && ' FFmpeg'}
-                {!hasWhisperCli && ' whisper.cpp 运行时'}
-                {!hasAnyModel && ' 语音模型（推荐 Large V3 Turbo）'}。
-                点击下方按钮可直接跳转设置页一键下载。
+                {!hasWhisperCli && bi(' whisper.cpp 运行时', ' whisper.cpp runtime')}
+                {!hasAnyModel && bi(' 语音模型（推荐 Large V3 Turbo）', ' Whisper model (Large V3 Turbo recommended)')}
+                {bi('。点击下方按钮可直接跳转设置页一键下载。', '. Click below to download in Settings.')}
               </div>
             </div>
           )}
 
           {/* 选择配音片段 */}
           <div className="space-y-1.5">
-            <label className="text-[11px] text-zinc-400 block">选择要识别的配音片段</label>
+            <label className="text-[11px] text-zinc-400 block">
+              {bi('选择要识别的配音片段', 'Select Voice Clip')}
+            </label>
             {voiceClips.length === 0 ? (
-              <div className="p-2.5 rounded-md bg-[#11131a] border border-[#252a35] text-zinc-500">
-                配音轨道为空，请先导入语音文件后再执行识别。
+              <div className="p-2.5 rounded-md bg-[#131315] border border-[#252529] text-zinc-500">
+                {bi('配音轨道为空，请先导入语音文件后再执行识别。', 'Voice track is empty. Please import audio first.')}
               </div>
             ) : (
               <select
                 value={selectedVoiceClipId}
                 disabled={running}
                 onChange={(e) => setSelectedVoiceClipId(e.target.value)}
-                className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-2 outline-none"
+                className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-2 outline-none"
               >
                 {voiceClips.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.label}（{formatTimecode(audioClipDuration(c))}，起点 {formatTimecode(c.startMs)}）
+                    {c.label} ({formatTimecode(audioClipDuration(c))}, {bi('起点', 'Start')} {formatTimecode(c.startMs)})
                   </option>
                 ))}
               </select>
@@ -216,12 +221,12 @@ export function AiAlignModal({
 
           {/* 识别语言 */}
           <div className="space-y-1.5">
-            <label className="text-[11px] text-zinc-400 block">识别语言</label>
+            <label className="text-[11px] text-zinc-400 block">{bi('识别语言', 'Language')}</label>
             <div className="grid grid-cols-3 gap-1.5">
               {[
-                { key: 'auto' as const, label: '中英混合（推荐）' },
-                { key: 'zh' as const, label: '纯中文' },
-                { key: 'en' as const, label: '纯英文' },
+                { key: 'auto' as const, label: bi('中英混合（推荐）', 'Auto / Mixed') },
+                { key: 'zh' as const, label: bi('纯中文', 'Chinese') },
+                { key: 'en' as const, label: bi('纯英文', 'English') },
               ].map((item) => (
                 <button
                   key={item.key}
@@ -229,8 +234,8 @@ export function AiAlignModal({
                   onClick={() => setLanguage(item.key)}
                   className={`py-1.5 rounded-md border text-[11px] transition ${
                     language === item.key
-                      ? 'bg-teal-500/20 border-teal-500/50 text-teal-200'
-                      : 'bg-[#0e1014] border-[#2a303d] text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-[#2a2a30] border-zinc-500 text-zinc-100'
+                      : 'bg-[#111113] border-[#2e2e34] text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
                   {item.label}
@@ -240,16 +245,16 @@ export function AiAlignModal({
           </div>
 
           {/* 翻页对齐选项 */}
-          <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] space-y-2.5">
+          <div className="p-3 rounded-lg bg-[#131315] border border-[#252529] space-y-2.5">
             <label className="flex items-center gap-2 text-zinc-100 cursor-pointer">
               <input
                 type="checkbox"
                 checked={computeAlignment}
                 disabled={running}
                 onChange={(e) => setComputeAlignment(e.target.checked)}
-                className="rounded accent-violet-500"
+                className="rounded accent-zinc-200"
               />
-              <span>识别完成后自动对照 PPT 文字重排每页翻页时长</span>
+              <span>{bi('识别完成后自动对照 PPT 文字重排每页翻页时长', 'Auto-align slide durations using PPT text after transcription')}</span>
             </label>
 
             {computeAlignment && (
@@ -259,23 +264,23 @@ export function AiAlignModal({
                   onClick={() => setAlignMode('local')}
                   className={`py-1.5 px-2 rounded-md border text-[11px] transition ${
                     alignMode === 'local'
-                      ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                      : 'bg-[#0e1014] border-[#2a303d] text-zinc-400'
+                      ? 'bg-[#2a2a30] border-zinc-500 text-zinc-100'
+                      : 'bg-[#111113] border-[#2e2e34] text-zinc-400'
                   }`}
                 >
-                  本地双语 DP 算法（离线）
+                  {bi('本地双语 DP 算法（离线）', 'Local Bilingual DP (Offline)')}
                 </button>
                 <button
                   disabled={running || !cloudReady}
                   onClick={() => setAlignMode('cloud')}
-                  title={cloudReady ? '使用已配置的云端 API 做语义对齐' : '请先在设置页配置云端 API Key'}
+                  title={cloudReady ? bi('使用已配置的云端 API 做语义对齐', 'Use configured Cloud API for semantic alignment') : bi('请先在设置页配置云端 API Key', 'Configure Cloud API in Settings first')}
                   className={`py-1.5 px-2 rounded-md border text-[11px] transition disabled:opacity-40 ${
                     alignMode === 'cloud'
                       ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-200'
-                      : 'bg-[#0e1014] border-[#2a303d] text-zinc-400'
+                      : 'bg-[#111113] border-[#2e2e34] text-zinc-400'
                   }`}
                 >
-                  云端语义 API（{cloudReady ? '已就绪' : '未配置'}）
+                  {bi('云端语义 API', 'Cloud Semantic API')} ({cloudReady ? bi('已就绪', 'Ready') : bi('未配置', 'Not Configured')})
                 </button>
               </div>
             )}
@@ -286,9 +291,9 @@ export function AiAlignModal({
                 checked={replaceExisting}
                 disabled={running}
                 onChange={(e) => setReplaceExisting(e.target.checked)}
-                className="rounded accent-violet-500"
+                className="rounded accent-zinc-200"
               />
-              <span>替换现有字幕轨道（取消勾选则追加合并）</span>
+              <span>{bi('替换现有字幕轨道（取消勾选则追加合并）', 'Replace existing subtitle track (uncheck to append)')}</span>
             </label>
           </div>
 
@@ -298,7 +303,7 @@ export function AiAlignModal({
                 <span className="truncate">{progress.message}</span>
                 <span className="tabular-nums">{progress.percent.toFixed(0)}%</span>
               </div>
-              <div className="h-2 rounded-full bg-[#242936] overflow-hidden">
+              <div className="h-2 rounded-full bg-[#26262b] overflow-hidden">
                 <div
                   style={{ width: `${Math.min(100, progress.percent)}%` }}
                   className="h-full bg-gradient-to-r from-teal-400 to-violet-500 transition-all"
@@ -319,10 +324,10 @@ export function AiAlignModal({
             )}
             <span>
               {running
-                ? '正在离线识别与对齐...'
+                ? bi('正在离线识别与对齐...', 'Transcribing & Aligning...')
                 : !envReady
-                  ? '前往配置 Whisper 与模型'
-                  : '开始生成字幕与翻页对齐'}
+                  ? bi('前往配置 Whisper 与模型', 'Configure Whisper & Models')
+                  : bi('开始生成字幕与翻页对齐', 'Start Transcription & Alignment')}
             </span>
           </button>
         </div>

@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { useI18n } from '../lib/i18n';
 import { backend, pickPresentationFile, toMediaUrl } from '../lib/tauri';
 import { audioClipDuration, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
@@ -32,6 +33,7 @@ interface CueStudioModalProps {
 }
 
 export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
+  const { bi } = useI18n();
   const project = useProjectStore((s) => s.project);
   const applyTranscribeResult = useProjectStore((s) => s.applyTranscribeResult);
   const showToast = useProjectStore((s) => s.showToast);
@@ -216,7 +218,13 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
     }
 
     applyTranscribeResult([], alignments, false);
-    showToast('success', `已按打点结果更新 ${alignments.length} 页 PPT 的精确时长！`);
+    showToast(
+      'success',
+      bi(
+        `已按打点结果更新 ${alignments.length} 页 PPT 的精确时长！`,
+        `Updated exact durations for ${alignments.length} slides!`
+      )
+    );
     onClose();
   };
 
@@ -227,11 +235,13 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl bg-[#161922] border border-[#2a3140] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        <div className="px-5 py-3.5 border-b border-[#252a35] flex items-center justify-between">
+      <div className="w-full max-w-3xl bg-[#161618] border border-[#2e2e34] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="px-5 py-3.5 border-b border-[#252529] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Presentation className="w-4 h-4 text-violet-400" />
-            <h2 className="text-sm font-semibold text-white">听音按空格卡点录制台</h2>
+            <Presentation className="w-4 h-4 text-zinc-400" />
+            <h2 className="text-sm font-semibold text-white">
+              {bi('听音按空格卡点录制台', 'Audio-Sync Spacebar Cue Studio')}
+            </h2>
           </div>
           <button
             onClick={() => {
@@ -248,47 +258,51 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
           {/* 模式切换与素材选择 */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <label className="text-[11px] text-zinc-400 block">卡点控制模式</label>
+              <label className="text-[11px] text-zinc-400 block">
+                {bi('卡点控制模式', 'Cue Control Mode')}
+              </label>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   disabled={recording}
                   onClick={() => setMode('preview')}
                   className={`py-1.5 rounded-md border text-[11px] transition ${
                     mode === 'preview'
-                      ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                      : 'bg-[#0e1014] border-[#2a303d] text-zinc-400'
+                      ? 'bg-[#2a2a30] border-zinc-500 text-zinc-100'
+                      : 'bg-[#111113] border-[#2e2e34] text-zinc-400'
                   }`}
                 >
-                  内置画面快录
+                  {bi('内置画面快录', 'Built-in Preview')}
                 </button>
                 <button
                   disabled={recording}
                   onClick={() => setMode('powerpoint')}
                   className={`py-1.5 rounded-md border text-[11px] transition ${
                     mode === 'powerpoint'
-                      ? 'bg-teal-500/20 border-teal-500/50 text-teal-200'
-                      : 'bg-[#0e1014] border-[#2a303d] text-zinc-400'
+                      ? 'bg-[#2a2a30] border-zinc-500 text-zinc-100'
+                      : 'bg-[#111113] border-[#2e2e34] text-zinc-400'
                   }`}
                 >
-                  联动 PowerPoint 动画
+                  {bi('联动 PowerPoint 动画', 'Sync PowerPoint')}
                 </button>
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[11px] text-zinc-400 block">监听配音片段</label>
+              <label className="text-[11px] text-zinc-400 block">
+                {bi('监听配音片段', 'Voiceover Track')}
+              </label>
               <select
                 value={selectedVoiceId}
                 disabled={recording}
                 onChange={(e) => setSelectedVoiceId(e.target.value)}
-                className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
               >
                 {voiceClips.length === 0 ? (
-                  <option value="">（配音轨为空）</option>
+                  <option value="">{bi('（配音轨为空）', '(No voiceover clips)')}</option>
                 ) : (
                   voiceClips.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.label}（{formatTimecode(audioClipDuration(c))}）
+                      {c.label} ({formatTimecode(audioClipDuration(c))})
                     </option>
                   ))
                 )}
@@ -297,11 +311,14 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
           </div>
 
           {mode === 'powerpoint' && (
-            <div className="flex items-center gap-2 p-2.5 rounded-lg bg-[#11131a] border border-teal-500/25">
+            <div className="flex items-center gap-2 p-2.5 rounded-lg bg-[#131315] border border-teal-500/25">
               <input
                 value={pptPath}
                 readOnly
-                placeholder="选择原 .pptx / .ppt 文件（录制时将自动以窗口放映模式同步响应空格键）"
+                placeholder={bi(
+                  '选择原 .pptx / .ppt 文件（录制时将自动以窗口放映模式同步响应空格键）',
+                  'Select original .pptx / .ppt file (syncs spacebar in windowed slideshow)'
+                )}
                 className="flex-1 bg-transparent text-[11px] text-zinc-200 outline-none truncate"
               />
               <button
@@ -310,16 +327,16 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
                   const picked = await pickPresentationFile();
                   if (picked) setPptPath(picked);
                 }}
-                className="px-3 py-1 rounded bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 text-[11px] shrink-0"
+                className="px-3 py-1 rounded bg-teal-500/20 hover:bg-teal-500/30 text-zinc-300 text-[11px] shrink-0"
               >
-                选择 PPT
+                {bi('选择 PPT', 'Select PPT')}
               </button>
             </div>
           )}
 
           {/* 实时监视舞台 */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="md:col-span-2 rounded-lg bg-[#0b0d11] border border-[#2a3140] overflow-hidden relative aspect-video flex items-center justify-center">
+            <div className="md:col-span-2 rounded-lg bg-[#09090b] border border-[#2e2e34] overflow-hidden relative aspect-video flex items-center justify-center">
               {activeAsset ? (
                 activeAsset.kind === 'video' ? (
                   <video
@@ -338,38 +355,49 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
                   />
                 )
               ) : (
-                <span className="text-zinc-500">请先导入 PPT 页面到主轨道</span>
+                <span className="text-zinc-500">
+                  {bi('请先导入 PPT 页面到主轨道', 'Import PPT slides to the main track first')}
+                </span>
               )}
 
               <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 text-[11px] text-white tabular-nums">
-                第 {currentSlide} / {Math.max(1, totalSlides)} 页
+                {bi(
+                  `第 ${currentSlide} / ${Math.max(1, totalSlides)} 页`,
+                  `Slide ${currentSlide} / ${Math.max(1, totalSlides)}`
+                )}
               </div>
               {recording && (
                 <div className="absolute top-2 right-2 px-2 py-0.5 rounded bg-rose-600/90 text-[10px] text-white flex items-center gap-1 animate-pulse">
-                  <Circle className="w-2 h-2 fill-current" /> 录制中 · 按空格翻页
+                  <Circle className="w-2 h-2 fill-current" />{' '}
+                  {bi('录制中 · 按空格翻页', 'Recording · Press Space')}
                 </div>
               )}
             </div>
 
             {/* 打点记录列表 */}
-            <div className="bg-[#11131a] border border-[#252a35] rounded-lg p-2.5 flex flex-col min-h-[160px] max-h-[240px]">
+            <div className="bg-[#131315] border border-[#252529] rounded-lg p-2.5 flex flex-col min-h-[160px] max-h-[240px]">
               <div className="text-[11px] font-medium text-zinc-300 mb-2 flex justify-between">
-                <span>实时打点记录</span>
-                <span className="tabular-nums text-zinc-500">{events.length} 个点</span>
+                <span>{bi('实时打点记录', 'Cue Markers')}</span>
+                <span className="tabular-nums text-zinc-500">
+                  {bi(`${events.length} 个点`, `${events.length} cues`)}
+                </span>
               </div>
               <div className="flex-1 overflow-y-auto space-y-1 text-[11px]">
                 {events.length === 0 ? (
                   <div className="text-zinc-500 text-center py-6">
-                    点击「开始听音卡点」后按空格键记录每次动画/翻页时间
+                    {bi(
+                      '点击「开始听音卡点」后按空格键记录每次动画/翻页时间',
+                      'Click Start and press Spacebar to mark each slide transition'
+                    )}
                   </div>
                 ) : (
                   events.map((ev, idx) => (
                     <div
                       key={idx}
-                      className="flex items-center justify-between px-2 py-1 rounded bg-[#181c26] text-zinc-200"
+                      className="flex items-center justify-between px-2 py-1 rounded bg-[#1c1c1f] text-zinc-200"
                     >
-                      <span>第 {ev.slideIndex} 页</span>
-                      <span className="tabular-nums text-teal-300">
+                      <span>{bi(`第 ${ev.slideIndex} 页`, `Slide ${ev.slideIndex}`)}</span>
+                      <span className="tabular-nums text-zinc-300">
                         {formatTimecode(ev.timeMs)}
                       </span>
                     </div>
@@ -385,12 +413,12 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
               <span>{formatTimecode(elapsedMs)}</span>
               <span>{formatTimecode(totalAudioMs)}</span>
             </div>
-            <div className="h-2 rounded-full bg-[#242936] overflow-hidden">
+            <div className="h-2 rounded-full bg-[#26262b] overflow-hidden">
               <div
                 style={{
                   width: `${totalAudioMs > 0 ? Math.min(100, (elapsedMs / totalAudioMs) * 100) : 0}%`,
                 }}
-                className="h-full bg-gradient-to-r from-violet-500 to-rose-400"
+                className="h-full bg-zinc-200"
               />
             </div>
           </div>
@@ -401,30 +429,31 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
               {!recording ? (
                 <button
                   onClick={handleStart}
-                  className="px-4 py-2 rounded-lg bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-400 hover:to-violet-400 text-white font-medium flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-lg bg-zinc-100 hover:bg-white text-[#09090b] font-medium flex items-center gap-1.5"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  <span>开始听音卡点</span>
+                  <span>{bi('开始听音卡点', 'Start Cueing')}</span>
                 </button>
               ) : (
                 <>
                   <button
                     onClick={() => triggerCue('prev')}
-                    className="px-3 py-2 rounded-lg bg-[#1f2430] hover:bg-[#2b3344] text-zinc-100 flex items-center gap-1"
+                    className="px-3 py-2 rounded-lg bg-[#222226] hover:bg-[#2e2e34] text-zinc-100 flex items-center gap-1"
                   >
-                    <ChevronLeft className="w-4 h-4" /> 上一步
+                    <ChevronLeft className="w-4 h-4" /> {bi('上一步', 'Prev')}
                   </button>
                   <button
                     onClick={() => triggerCue('next')}
-                    className="px-4 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-[#0e1014] font-semibold flex items-center gap-1"
+                    className="px-4 py-2 rounded-lg bg-teal-500 hover:bg-teal-400 text-[#111113] font-semibold flex items-center gap-1"
                   >
-                    下一步 / 翻页 (Space) <ChevronRight className="w-4 h-4" />
+                    {bi('下一步 / 翻页 (Space)', 'Next Slide (Space)')}{' '}
+                    <ChevronRight className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => stopAll(true)}
                     className="px-3 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 flex items-center gap-1"
                   >
-                    <Square className="w-3.5 h-3.5 fill-current" /> 停止
+                    <Square className="w-3.5 h-3.5 fill-current" /> {bi('停止', 'Stop')}
                   </button>
                 </>
               )}
@@ -435,9 +464,9 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
                     setElapsedMs(0);
                     setCurrentSlide(1);
                   }}
-                  className="px-3 py-2 rounded-lg bg-[#1f2430] hover:bg-[#2b3344] text-zinc-300 flex items-center gap-1"
+                  className="px-3 py-2 rounded-lg bg-[#222226] hover:bg-[#2e2e34] text-zinc-300 flex items-center gap-1"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" /> 清空重录
+                  <RotateCcw className="w-3.5 h-3.5" /> {bi('清空重录', 'Reset')}
                 </button>
               )}
             </div>
@@ -448,7 +477,7 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
               className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-[#0a120f] font-semibold flex items-center gap-1.5"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>应用打点到时间轴</span>
+              <span>{bi('应用打点到时间轴', 'Apply to Timeline')}</span>
             </button>
           </div>
         </div>

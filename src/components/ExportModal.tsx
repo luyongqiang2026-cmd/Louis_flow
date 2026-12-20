@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Download, Loader2, X } from 'lucide-react';
 
+import { useI18n } from '../lib/i18n';
 import { backend, onProgress, pickExportVideoPath } from '../lib/tauri';
 import { formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
@@ -21,6 +22,7 @@ interface ExportModalProps {
 }
 
 export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps) {
+  const { bi } = useI18n();
   const project = useProjectStore((s) => s.project);
   const depsStatus = useProjectStore((s) => s.depsStatus);
   const getTotalDurationMs = useProjectStore((s) => s.getTotalDurationMs);
@@ -60,7 +62,7 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
       return;
     }
     if (!hasSlides) {
-      showToast('error', '请先导入至少一页 PPT 或封面图片');
+      showToast('error', bi('请先导入至少一页 PPT 或封面图片', 'Please import at least one slide, video, or cover first'));
       return;
     }
 
@@ -70,7 +72,7 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
 
       setExporting(true);
       setDonePath(null);
-      setProgress({ task: 'export', percent: 1, message: '正在启动 FFmpeg...', done: false });
+      setProgress({ task: 'export', percent: 1, message: bi('正在启动 FFmpeg...', 'Starting FFmpeg...'), done: false });
 
       const result = await backend.exportVideo({
         project,
@@ -80,9 +82,9 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
       });
 
       setDonePath(result);
-      showToast('success', '视频导出成功！');
+      showToast('success', bi('视频导出成功！', 'Video exported successfully!'));
     } catch (err) {
-      showToast('error', `导出失败：${String(err)}`);
+      showToast('error', bi(`导出失败：${String(err)}`, `Export failed: ${String(err)}`));
     } finally {
       setExporting(false);
     }
@@ -90,9 +92,9 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#161922] border border-[#2a3140] rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#252a35] flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-white">导出 MP4 视频</h2>
+      <div className="w-full max-w-md bg-[#161618] border border-[#2e2e34] rounded-xl shadow-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#252529] flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-white">{bi('导出 MP4 视频', 'Export MP4 Video')}</h2>
           <button
             onClick={onClose}
             disabled={exporting}
@@ -104,47 +106,54 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
 
         <div className="p-5 space-y-4 text-xs">
           {/* 工程导出摘要 */}
-          <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] grid grid-cols-2 gap-y-2 text-[11px]">
-            <span className="text-zinc-400">输出分辨率</span>
+          <div className="p-3 rounded-lg bg-[#131315] border border-[#252529] grid grid-cols-2 gap-y-2 text-[11px]">
+            <span className="text-zinc-400">{bi('输出分辨率', 'Resolution')}</span>
             <span className="text-zinc-100 text-right tabular-nums">
               {project.meta.width} × {project.meta.height} ({project.meta.aspectRatio})
             </span>
-            <span className="text-zinc-400">帧率</span>
+            <span className="text-zinc-400">{bi('帧率', 'Frame Rate')}</span>
             <span className="text-zinc-100 text-right tabular-nums">
               {project.meta.fps} fps
             </span>
-            <span className="text-zinc-400">预计总时长</span>
+            <span className="text-zinc-400">{bi('预计总时长', 'Total Duration')}</span>
             <span className="text-zinc-100 text-right tabular-nums">
               {formatTimecode(totalDurMs)}
             </span>
-            <span className="text-zinc-400">封面嵌入元数据</span>
+            <span className="text-zinc-400">{bi('封面嵌入元数据', 'Cover Thumbnail')}</span>
             <span className="text-zinc-100 text-right">
-              {project.cover.assetId && project.cover.embedAsThumbnail ? '开启' : '未启用'}
+              {project.cover.assetId && project.cover.embedAsThumbnail
+                ? bi('开启', 'Enabled')
+                : bi('未启用', 'Off')}
             </span>
-            <span className="text-zinc-400">字幕烧录</span>
+            <span className="text-zinc-400">{bi('字幕烧录', 'Subtitles')}</span>
             <span className="text-zinc-100 text-right">
               {project.timeline.subtitleTrack.length > 0
-                ? `${project.timeline.subtitleTrack.length} 条（ASS 硬字幕）`
-                : '无字幕'}
+                ? bi(
+                    `${project.timeline.subtitleTrack.length} 条（ASS 硬字幕）`,
+                    `${project.timeline.subtitleTrack.length} lines (Burned-in ASS)`
+                  )
+                : bi('无字幕', 'None')}
             </span>
-            <span className="text-zinc-400">BGM 自动闪避</span>
+            <span className="text-zinc-400">{bi('BGM 自动闪避', 'BGM Auto-Ducking')}</span>
             <span className="text-zinc-100 text-right">
               {project.timeline.voiceTrack.length > 0 &&
               project.timeline.bgmTrack.some((b) => b.duckingEnabled)
-                ? '已开启'
-                : '未触发'}
+                ? bi('已开启', 'Active')
+                : bi('未触发', 'Inactive')}
             </span>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] text-zinc-400 block">视频编码器</label>
+            <label className="text-[11px] text-zinc-400 block">{bi('视频编码器', 'Video Encoder')}</label>
             <select
               value={encoder}
               disabled={exporting}
               onChange={(e) => setEncoder(e.target.value)}
-              className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-2 text-xs text-zinc-100 outline-none"
+              className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-2 text-xs text-zinc-100 outline-none"
             >
-              <option value="auto">自动优选（硬件加速优先，失败自动回退）</option>
+              <option value="auto">
+                {bi('自动优选（硬件加速优先，失败自动回退）', 'Auto (Hardware First, Fallback to CPU)')}
+              </option>
               {(depsStatus?.availableEncoders ?? ['libx264']).map((enc) => (
                 <option key={enc} value={enc}>
                   {enc}
@@ -154,12 +163,12 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] text-zinc-400 block">画质与体积预设</label>
+            <label className="text-[11px] text-zinc-400 block">{bi('画质与体积预设', 'Quality Preset')}</label>
             <div className="grid grid-cols-3 gap-1.5">
               {[
-                { label: '高画质', q: 18 },
-                { label: '均衡推荐', q: 21 },
-                { label: '小体积', q: 27 },
+                { label: bi('高画质', 'High Quality'), q: 18 },
+                { label: bi('均衡推荐', 'Balanced'), q: 21 },
+                { label: bi('小体积', 'Compact'), q: 27 },
               ].map((item) => (
                 <button
                   key={item.q}
@@ -167,8 +176,8 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
                   onClick={() => setQuality(item.q)}
                   className={`py-2 rounded-md border text-[11px] transition ${
                     quality === item.q
-                      ? 'bg-violet-500/20 border-violet-500/50 text-violet-200'
-                      : 'bg-[#0e1014] border-[#2a303d] text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-[#2a2a30] border-zinc-500 text-zinc-100'
+                      : 'bg-[#111113] border-[#2e2e34] text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
                   {item.label}
@@ -179,7 +188,10 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
 
           {!ffmpegReady && (
             <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
-              尚未检测到 FFmpeg。点击下方按钮将跳转到“依赖管理”一键自动下载安装。
+              {bi(
+                '尚未检测到 FFmpeg。点击下方按钮将跳转到“依赖管理”一键自动下载安装。',
+                'FFmpeg not detected. Click below to open Settings and install it automatically.'
+              )}
             </div>
           )}
 
@@ -189,7 +201,7 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
                 <span className="truncate">{progress.message}</span>
                 <span className="tabular-nums">{progress.percent.toFixed(0)}%</span>
               </div>
-              <div className="h-2 rounded-full bg-[#242936] overflow-hidden">
+              <div className="h-2 rounded-full bg-[#26262b] overflow-hidden">
                 <div
                   style={{ width: `${Math.min(100, progress.percent)}%` }}
                   className="h-full bg-gradient-to-r from-indigo-500 to-teal-400 transition-all"
@@ -201,7 +213,10 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
           {donePath && (
             <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200 flex items-start gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="min-w-0 break-all">导出完成：{donePath}</div>
+              <div className="min-w-0 break-all">
+                {bi('导出完成：', 'Exported: ')}
+                {donePath}
+              </div>
             </div>
           )}
 
@@ -217,10 +232,10 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
             )}
             <span>
               {exporting
-                ? '正在渲染视频...'
+                ? bi('正在渲染视频...', 'Rendering video...')
                 : !ffmpegReady
-                  ? '前往安装 FFmpeg'
-                  : '选择保存位置并开始导出'}
+                  ? bi('前往安装 FFmpeg', 'Install FFmpeg')
+                  : bi('选择保存位置并开始导出', 'Choose Output Path & Export')}
             </span>
           </button>
         </div>

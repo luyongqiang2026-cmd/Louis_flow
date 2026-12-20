@@ -23,6 +23,7 @@ import {
   pickVideoFiles,
   toMediaUrl,
 } from '../lib/tauri';
+import { useI18n } from '../lib/i18n';
 import { formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 
@@ -42,6 +43,7 @@ interface MediaBinProps {
 }
 
 export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
+  const { bi } = useI18n();
   const [activeTab, setActiveTab] = useState<MediaTab>('slides');
   const [busyText, setBusyText] = useState<string | null>(null);
 
@@ -69,16 +71,19 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
     try {
       const path = await pickPresentationFile();
       if (!path) return;
-      setBusyText('正在调用引擎导出高清幻灯片...');
+      setBusyText(bi('正在调用引擎导出高清幻灯片...', 'Exporting HD slides...'));
       const res = await backend.importPpt(path, project.meta.width, project.meta.height);
       addAssetsAndSlides(res.slideAssets, true);
       setActiveTab('slides');
       showToast(
         'success',
-        `已导入「${res.deckName}」，共 ${res.slideAssets.length} 页`
+        bi(
+          `已导入「${res.deckName}」，共 ${res.slideAssets.length} 页`,
+          `Imported ${res.deckName} (${res.slideAssets.length} slides)`
+        )
       );
     } catch (err) {
-      showToast('error', `导入 PPT 失败：${String(err)}`);
+      showToast('error', bi(`导入 PPT 失败：${String(err)}`, `PPT import failed: ${String(err)}`));
     } finally {
       setBusyText(null);
     }
@@ -89,16 +94,19 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
     try {
       const path = await pickPresentationFile();
       if (!path) return;
-      setBusyText('正在逐页导出原生动画 MP4（请稍候）...');
+      setBusyText(bi('正在逐页导出原生动画 MP4（请稍候）...', 'Exporting animated slides to MP4...'));
       const res = await backend.importAnimatedPpt(path, project.meta.height, project.meta.fps);
       addAssetsAndSlides(res.slideAssets, true);
       setActiveTab('slides');
       showToast(
         'success',
-        `已导入「${res.deckName}」原生动画版，共 ${res.slideAssets.length} 页视频片段`
+        bi(
+          `已导入「${res.deckName}」原生动画版，共 ${res.slideAssets.length} 页视频片段`,
+          `Imported animated ${res.deckName} (${res.slideAssets.length} clips)`
+        )
       );
     } catch (err) {
-      showToast('error', `导入动画 PPT 失败：${String(err)}`);
+      showToast('error', bi(`导入动画 PPT 失败：${String(err)}`, `Animated PPT import failed: ${String(err)}`));
     } finally {
       setBusyText(null);
     }
@@ -109,13 +117,19 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
     try {
       const paths = await pickVideoFiles(true);
       if (paths.length === 0) return;
-      setBusyText('正在读取视频素材时长...');
+      setBusyText(bi('正在读取视频素材时长...', 'Analyzing video files...'));
       const assets = await backend.importVideos(paths);
       addAssetsAndSlides(assets, false);
       setActiveTab('slides');
-      showToast('success', `已导入 ${assets.length} 个视频素材，悬停卡片可添加到主轨道或画中画覆盖轨`);
+      showToast(
+        'success',
+        bi(
+          `已导入 ${assets.length} 个视频素材，悬停卡片可添加到主轨道或画中画覆盖轨`,
+          `Imported ${assets.length} video(s). Hover to add to Main or Overlay track.`
+        )
+      );
     } catch (err) {
-      showToast('error', `导入视频失败：${String(err)}`);
+      showToast('error', bi(`导入视频失败：${String(err)}`, `Video import failed: ${String(err)}`));
     } finally {
       setBusyText(null);
     }
@@ -126,13 +140,16 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
     try {
       const paths = await pickImageFiles(true);
       if (paths.length === 0) return;
-      setBusyText('正在导入图片...');
+      setBusyText(bi('正在导入图片...', 'Importing images...'));
       const assets = await backend.importImages(paths);
       addAssetsAndSlides(assets, true);
       setActiveTab('slides');
-      showToast('success', `已导入 ${assets.length} 张图片到主轨道`);
+      showToast(
+        'success',
+        bi(`已导入 ${assets.length} 张图片到主轨道`, `Added ${assets.length} image(s) to Main track`)
+      );
     } catch (err) {
-      showToast('error', `导入图片失败：${String(err)}`);
+      showToast('error', bi(`导入图片失败：${String(err)}`, `Image import failed: ${String(err)}`));
     } finally {
       setBusyText(null);
     }
@@ -143,18 +160,22 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
     try {
       const paths = await pickAudioFiles(true);
       if (paths.length === 0) return;
-      setBusyText(asBgm ? '正在解析背景音乐...' : '正在分析配音波形...');
+      setBusyText(
+        asBgm
+          ? bi('正在解析背景音乐...', 'Analyzing BGM...')
+          : bi('正在分析配音波形...', 'Analyzing voice waveform...')
+      );
       const assets = await backend.importAudio(paths);
       addAudioAssets(assets, asBgm);
       setActiveTab('audio');
       showToast(
         'success',
         asBgm
-          ? `已添加 ${assets.length} 段背景音乐`
-          : `已导入 ${assets.length} 段语音并完成波形分析`
+          ? bi(`已添加 ${assets.length} 段背景音乐`, `Added ${assets.length} BGM track(s)`)
+          : bi(`已导入 ${assets.length} 段语音并完成波形分析`, `Imported ${assets.length} voice clip(s)`)
       );
     } catch (err) {
-      showToast('error', `导入音频失败：${String(err)}`);
+      showToast('error', bi(`导入音频失败：${String(err)}`, `Audio import failed: ${String(err)}`));
     } finally {
       setBusyText(null);
     }
@@ -165,29 +186,35 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
     try {
       const paths = await pickImageFiles(false);
       if (paths.length === 0) return;
-      setBusyText('正在载入封面图片...');
+      setBusyText(bi('正在载入封面图片...', 'Loading cover image...'));
       const [asset] = await backend.importImages(paths);
       if (asset) {
         setCoverAsset(asset);
         setSelection({ kind: 'cover' });
         setActiveTab('cover');
-        showToast('success', '封面图片已设置，可在右侧面板调整片头停留时长');
+        showToast(
+          'success',
+          bi(
+            '封面图片已设置，可在右侧面板调整片头停留时长',
+            'Cover set. Adjust intro duration in the Inspector panel.'
+          )
+        );
       }
     } catch (err) {
-      showToast('error', `设置封面失败：${String(err)}`);
+      showToast('error', bi(`设置封面失败：${String(err)}`, `Failed to set cover: ${String(err)}`));
     } finally {
       setBusyText(null);
     }
   };
 
   return (
-    <aside className="w-[290px] shrink-0 bg-[#14171d] border-r border-[#252a35] flex flex-col min-h-0">
+    <aside className="w-[280px] shrink-0 bg-[#161618] border-r border-[#252529] flex flex-col min-h-0">
       {/* 顶部 Tab 切换 */}
-      <div className="grid grid-cols-3 border-b border-[#252a35] p-1.5 gap-1 bg-[#111318]">
+      <div className="grid grid-cols-3 border-b border-[#252529] p-1 gap-1 bg-[#131315]">
         {[
-          { key: 'slides' as const, label: 'PPT/画面', icon: Layers, count: slideAssets.length },
-          { key: 'audio' as const, label: '语音/BGM', icon: FileAudio, count: audioAssets.length },
-          { key: 'cover' as const, label: '封面图', icon: ImageIcon, count: coverAsset ? 1 : 0 },
+          { key: 'slides' as const, label: bi('PPT/画面', 'Media'), icon: Layers, count: slideAssets.length },
+          { key: 'audio' as const, label: bi('语音/BGM', 'Audio'), icon: FileAudio, count: audioAssets.length },
+          { key: 'cover' as const, label: bi('封面图', 'Cover'), icon: ImageIcon, count: coverAsset ? 1 : 0 },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.key;
@@ -195,16 +222,16 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
             <button
               key={tab.key}
               onClick={() => setActiveTab(tab.key)}
-              className={`py-1.5 px-1 rounded-md text-[11px] font-medium flex items-center justify-center gap-1 transition ${
+              className={`py-1.5 px-1 rounded text-[11px] font-medium flex items-center justify-center gap-1 transition ${
                 active
-                  ? 'bg-[#232836] text-white shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5'
+                  ? 'bg-[#25252a] text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-200 hover:bg-[#1d1d21]'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-3 h-3" />
               <span>{tab.label}</span>
               {tab.count > 0 && (
-                <span className="text-[10px] px-1 rounded bg-white/10 text-zinc-300">
+                <span className="text-[10px] px-1 rounded bg-white/10 text-zinc-300 tabular-nums">
                   {tab.count}
                 </span>
               )}
@@ -214,53 +241,53 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
       </div>
 
       {/* 导入操作区 */}
-      <div className="p-2.5 border-b border-[#252a35] space-y-2">
+      <div className="p-2.5 border-b border-[#252529] space-y-1.5">
         {activeTab === 'slides' && (
           <div className="space-y-1.5">
             <button
               onClick={handleImportPpt}
               disabled={!!busyText}
-              className="w-full py-2 px-2 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-100 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              className="w-full py-1.5 px-2.5 rounded bg-zinc-100 hover:bg-white text-[#09090b] text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <Presentation className="w-3.5 h-3.5" />
-              <span>导入 PPT（高清静态快剪）</span>
+              <span>{bi('导入 PPT（高清静态）', 'Import PPT Slides')}</span>
             </button>
             <div className="grid grid-cols-3 gap-1">
               <button
                 onClick={handleImportImages}
                 disabled={!!busyText}
-                className="py-1.5 px-1 rounded-lg bg-[#1c202a] hover:bg-[#242a37] border border-[#2d3342] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                className="py-1.5 px-1 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
-                <ImageIcon className="w-3 h-3" />
-                <span>图片/Logo</span>
+                <ImageIcon className="w-3 h-3 text-zinc-400" />
+                <span>{bi('图片', 'Images')}</span>
               </button>
               <button
                 onClick={handleImportVideos}
                 disabled={!!busyText}
-                title="导入外部 MP4/MOV/WebM 视频（可插主轨道或画中画）"
-                className="py-1.5 px-1 rounded-lg bg-[#1c202a] hover:bg-[#242a37] border border-[#2d3342] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                title={bi('导入外部 MP4/MOV/WebM 视频（可插主轨道或画中画）', 'Import external video (Main or PiP Overlay)')}
+                className="py-1.5 px-1 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
-                <Video className="w-3 h-3" />
-                <span>外部视频</span>
+                <Video className="w-3 h-3 text-zinc-400" />
+                <span>{bi('视频', 'Videos')}</span>
               </button>
               <button
                 onClick={onOpenCueStudio}
                 disabled={!!busyText}
-                title="边听语音边按空格实时驱动 PPT 翻页/动画并记录卡点时长"
-                className="py-1.5 px-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                title={bi('边听语音边按空格实时驱动 PPT 翻页/动画并记录卡点时长', 'Live Cue Studio: tap Space while listening to sync slides')}
+                className="py-1.5 px-1 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
-                <Radio className="w-3 h-3" />
-                <span>听音卡点</span>
+                <Radio className="w-3 h-3 text-zinc-400" />
+                <span>{bi('卡点', 'Cue')}</span>
               </button>
             </div>
             <button
               onClick={handleImportAnimatedPpt}
               disabled={!!busyText}
-              title="调用 PowerPoint COM 逐页保留原生动画导出 MP4 片段，导出时自动定格末帧对齐语音"
-              className="w-full py-1.5 px-2 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              title={bi('调用 PowerPoint COM 逐页保留原生动画导出 MP4 片段，导出时自动定格末帧对齐语音', 'Export each animated PPT slide as MP4 with auto freeze-frame sync')}
+              className="w-full py-1.5 px-2 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-300 text-[11px] font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
-              <Film className="w-3.5 h-3.5" />
-              <span>导入原生动画 PPT（保留动画）</span>
+              <Film className="w-3.5 h-3.5 text-zinc-400" />
+              <span>{bi('导入原生动画 PPT（MP4）', 'Import Animated PPT (MP4)')}</span>
             </button>
           </div>
         )}
@@ -271,27 +298,27 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
               <button
                 onClick={() => handleImportAudio(false)}
                 disabled={!!busyText}
-                className="py-2 px-2 rounded-lg bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/35 text-teal-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                className="py-1.5 px-2 rounded bg-zinc-100 hover:bg-white text-[#09090b] text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
               >
                 <FileAudio className="w-3.5 h-3.5" />
-                <span>导入配音</span>
+                <span>{bi('导入配音', 'Import Voice')}</span>
               </button>
               <button
                 onClick={() => handleImportAudio(true)}
                 disabled={!!busyText}
-                className="py-2 px-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                className="py-1.5 px-2 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
               >
-                <Music className="w-3.5 h-3.5" />
-                <span>添加 BGM</span>
+                <Music className="w-3.5 h-3.5 text-zinc-400" />
+                <span>{bi('添加 BGM', 'Add BGM')}</span>
               </button>
             </div>
             <button
               onClick={autoMatchAllVoiceToSlides}
-              className="w-full py-1.5 px-2 rounded-lg bg-gradient-to-r from-indigo-500/20 to-teal-500/20 hover:from-indigo-500/30 hover:to-teal-500/30 border border-indigo-400/30 text-[11px] text-zinc-100 font-medium flex items-center justify-center gap-1.5 transition"
-              title="按文件名自然顺序将配音与各页 PPT 1 对 1 贴合时长"
+              className="w-full py-1.5 px-2 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-[11px] text-zinc-200 font-medium flex items-center justify-center gap-1.5 transition"
+              title={bi('按文件名自然顺序将配音与各页 PPT 1 对 1 贴合时长', 'Auto-match voice clips 1:1 to slides in natural filename order')}
             >
-              <Wand2 className="w-3.5 h-3.5 text-teal-300" />
-              <span>一键对齐语音与 PPT</span>
+              <Wand2 className="w-3.5 h-3.5 text-zinc-400" />
+              <span>{bi('一键对齐语音与 PPT', 'Auto-Match Voice & Slides')}</span>
             </button>
           </div>
         )}
@@ -300,16 +327,16 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
           <button
             onClick={handleImportCover}
             disabled={!!busyText}
-            className="w-full py-2 px-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-violet-200 text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            className="w-full py-1.5 px-2 rounded bg-zinc-100 hover:bg-white text-[#09090b] text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
           >
             <ImageIcon className="w-3.5 h-3.5" />
-            <span>{coverAsset ? '更换封面图片' : '选择封面图片'}</span>
+            <span>{coverAsset ? bi('更换封面图片', 'Replace Cover') : bi('选择封面图片', 'Choose Cover')}</span>
           </button>
         )}
 
         {busyText && (
-          <div className="flex items-center gap-2 text-[11px] text-violet-300 bg-violet-500/10 rounded-md px-2.5 py-1.5 border border-violet-500/20">
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <div className="flex items-center gap-2 text-[11px] text-zinc-300 bg-[#1f1f23] rounded px-2.5 py-1.5 border border-[#2e2e34]">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-zinc-400" />
             <span className="truncate">{busyText}</span>
           </div>
         )}
@@ -322,9 +349,11 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
             <div className="h-full flex flex-col items-center justify-center text-center px-4 text-zinc-500 gap-2">
               <Presentation className="w-9 h-9 stroke-[1.3] text-zinc-600" />
               <p className="text-xs leading-relaxed">
-                导入 <span className="text-zinc-300">.pptx / .ppt</span> 自动转高清画面，
+                {bi('导入 ', 'Import ')}
+                <span className="text-zinc-300">.pptx / .ppt</span>
+                {bi(' 自动转高清画面，', ' to auto-render HD slides,')}
                 <br />
-                或直接导入多张 PNG/JPG 图片。
+                {bi('或直接导入多张 PNG/JPG 图片。', 'or import PNG/JPG images directly.')}
               </p>
             </div>
           ) : (
@@ -332,9 +361,9 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
               {slideAssets.map((asset) => (
                 <div
                   key={asset.id}
-                  className="group bg-[#1b1f28] border border-[#282e3c] hover:border-violet-500/60 rounded-lg overflow-hidden transition"
+                  className="group bg-[#1c1c1f] border border-[#28282d] hover:border-zinc-500 rounded overflow-hidden transition"
                 >
-                  <div className="relative aspect-video bg-[#0b0d11] overflow-hidden">
+                  <div className="relative aspect-video bg-[#09090b] overflow-hidden">
                     {asset.kind === 'video' ? (
                       <video
                         src={`${toMediaUrl(asset.path)}#t=0.5`}
@@ -351,49 +380,49 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
                       />
                     )}
                     {asset.slideIndex && (
-                      <span className="absolute left-1 top-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-black/70 text-zinc-100">
-                        P{asset.slideIndex}
+                      <span className="absolute left-1 top-1 text-[10px] font-medium px-1 py-0.5 rounded bg-black/75 text-zinc-200 tabular-nums">
+                        {asset.slideIndex}
                       </span>
                     )}
                     {asset.kind === 'video' && (
-                      <span className="absolute right-1 top-1 text-[9px] font-medium px-1.5 py-0.5 rounded bg-indigo-600/85 text-white tabular-nums">
-                        动画 {((asset.durationMs ?? 0) / 1000).toFixed(1)}s
+                      <span className="absolute right-1 top-1 text-[9px] font-medium px-1 py-0.5 rounded bg-black/75 text-zinc-200 tabular-nums">
+                        {((asset.durationMs ?? 0) / 1000).toFixed(1)}s
                       </span>
                     )}
-                    <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1.5 transition">
+                    <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1 transition">
                       <button
                         onClick={() => appendAssetToMainTrack(asset.id)}
-                        title="追加到主轨道"
-                        className="p-1.5 rounded-full bg-violet-500 text-white hover:bg-violet-400"
+                        title={bi('追加到主轨道', 'Append to Main Track')}
+                        className="p-1.5 rounded bg-zinc-100 text-[#09090b] hover:bg-white"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                       <button
                         onClick={() => addOverlayClip(asset.id)}
-                        title="添加到覆盖轨（Logo 水印 / 画中画）"
-                        className="p-1.5 rounded-full bg-fuchsia-600 text-white hover:bg-fuchsia-500"
+                        title={bi('添加到覆盖轨（Logo 水印 / 画中画）', 'Add to Overlay Track (Logo / PiP)')}
+                        className="p-1.5 rounded bg-[#27272c] text-zinc-100 hover:bg-[#35353c] border border-white/10"
                       >
                         <PictureInPicture2 className="w-3.5 h-3.5" />
                       </button>
                       {asset.kind === 'image' && (
                         <button
                           onClick={() => setCoverAsset(asset)}
-                          title="设为封面"
-                          className="p-1.5 rounded-full bg-zinc-700 text-white hover:bg-zinc-600"
+                          title={bi('设为封面', 'Set as Cover')}
+                          className="p-1.5 rounded bg-[#27272c] text-zinc-100 hover:bg-[#35353c] border border-white/10"
                         >
                           <ImageIcon className="w-3.5 h-3.5" />
                         </button>
                       )}
                       <button
                         onClick={() => removeAsset(asset.id)}
-                        title="从素材库移除"
-                        className="p-1.5 rounded-full bg-rose-500/80 text-white hover:bg-rose-500"
+                        title={bi('从素材库移除', 'Remove from Media Bin')}
+                        className="p-1.5 rounded bg-[#27272c] text-zinc-300 hover:bg-red-600 hover:text-white border border-white/10"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
-                  <div className="px-1.5 py-1 text-[10px] text-zinc-300 truncate">
+                  <div className="px-1.5 py-1 text-[10px] text-zinc-400 truncate">
                     {asset.name}
                   </div>
                 </div>
@@ -404,9 +433,12 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
         {activeTab === 'audio' &&
           (audioAssets.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 text-zinc-500 gap-2">
-              <FileAudio className="w-9 h-9 stroke-[1.3] text-zinc-600" />
+              <FileAudio className="w-8 h-8 stroke-[1.3] text-zinc-600" />
               <p className="text-xs leading-relaxed">
-                支持导入多段 MP3/WAV/M4A 自动 1 对 1 贴合各页 PPT，也可叠加背景音乐 BGM。
+                {bi(
+                  '支持导入多段 MP3/WAV/M4A 自动 1 对 1 贴合各页 PPT，也可叠加背景音乐 BGM。',
+                  'Import MP3/WAV/M4A voice clips to auto-sync with slides, or layer background music.'
+                )}
               </p>
             </div>
           ) : (
@@ -414,33 +446,33 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
               {audioAssets.map((asset) => (
                 <div
                   key={asset.id}
-                  className="bg-[#1b1f28] border border-[#282e3c] hover:border-teal-500/50 rounded-lg p-2 space-y-1.5 transition"
+                  className="bg-[#1c1c1f] border border-[#28282d] hover:border-zinc-500 rounded p-2 space-y-1.5 transition"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-zinc-200 truncate">
                       {asset.name}
                     </span>
-                    <span className="text-[10px] text-teal-300 tabular-nums shrink-0">
+                    <span className="text-[10px] text-zinc-400 tabular-nums shrink-0">
                       {formatTimecode(asset.durationMs ?? 0)}
                     </span>
                   </div>
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => appendAudioToTrack(asset.id, 'voice')}
-                      className="flex-1 py-1 text-[10px] rounded bg-teal-500/15 hover:bg-teal-500/25 text-teal-200 transition"
+                      className="flex-1 py-1 text-[10px] rounded bg-[#25252a] hover:bg-[#303037] text-zinc-200 transition"
                     >
-                      + 配音轨
+                      {bi('+ 配音轨', '+ Voice')}
                     </button>
                     <button
                       onClick={() => appendAudioToTrack(asset.id, 'bgm')}
-                      className="flex-1 py-1 text-[10px] rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 transition"
+                      className="flex-1 py-1 text-[10px] rounded bg-[#25252a] hover:bg-[#303037] text-zinc-300 transition"
                     >
-                      + BGM 轨
+                      {bi('+ BGM 轨', '+ BGM')}
                     </button>
                     <button
                       onClick={() => removeAsset(asset.id)}
                       className="p-1 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
-                      title="删除素材"
+                      title={bi('删除素材', 'Remove asset')}
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -459,7 +491,7 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
               >
                 <img
                   src={toMediaUrl(coverAsset.path)}
-                  alt="封面预览"
+                  alt={bi('封面预览', 'Cover Preview')}
                   className="w-full aspect-video object-contain"
                 />
                 <div className="p-2 bg-[#1b1f28] flex items-center justify-between gap-2">
@@ -468,8 +500,8 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
                       {coverAsset.name}
                     </div>
                     <div className="text-[10px] text-zinc-400">
-                      片头 {(project.cover.introDurationMs / 1000).toFixed(1)}s
-                      {project.cover.embedAsThumbnail ? ' · 嵌入封面元数据' : ''}
+                      {bi('片头', 'Intro')} {(project.cover.introDurationMs / 1000).toFixed(1)}s
+                      {project.cover.embedAsThumbnail ? bi(' · 嵌入封面元数据', ' · Embedded Thumbnail') : ''}
                     </div>
                   </div>
                   <button
@@ -478,21 +510,27 @@ export function MediaBin({ onOpenCueStudio }: MediaBinProps) {
                       removeCover();
                     }}
                     className="p-1.5 rounded text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10"
-                    title="移除封面"
+                    title={bi('移除封面', 'Remove cover')}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
               <p className="text-[11px] text-zinc-400 leading-relaxed">
-                点击封面卡片即可在右侧属性面板调节片头停留时长（设为 0 秒时仅作为 MP4 文件缩略图封面）。
+                {bi(
+                  '点击封面卡片即可在右侧属性面板调节片头停留时长（设为 0 秒时仅作为 MP4 文件缩略图封面）。',
+                  'Click the cover card to adjust intro duration in the Inspector (set 0s for MP4 thumbnail only).'
+                )}
               </p>
             </div>
           ) : (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 text-zinc-500 gap-2">
               <ImageIcon className="w-9 h-9 stroke-[1.3] text-zinc-600" />
               <p className="text-xs leading-relaxed">
-                设置专属封面图：支持作为片头开场展示 0.5~5 秒，同时自动写入 MP4 封面元数据。
+                {bi(
+                  '设置专属封面图：支持作为片头开场展示 0.5~5 秒，同时自动写入 MP4 封面元数据。',
+                  'Set a cover image: show as a 0.5–5s intro and embed as MP4 thumbnail metadata.'
+                )}
               </p>
             </div>
           ))}

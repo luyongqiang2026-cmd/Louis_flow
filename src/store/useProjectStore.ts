@@ -13,6 +13,7 @@ import type {
   AudioClip,
   CoverConfig,
   DepsStatus,
+  FinalizeRecordingResult,
   MainClip,
   OverlayClip,
   Project,
@@ -161,6 +162,9 @@ interface EditorState {
   updateOverlayClip: (id: string, patch: Partial<OverlayClip>, recordHistory?: boolean) => void;
   fitOverlayToFullTimeline: (id: string) => void;
   deleteOverlayClip: (id: string) => void;
+
+  // 多路同步录制一键铺轨
+  applyRecordedSession: (result: FinalizeRecordingResult) => void;
 
   // 便捷计算
   getTotalDurationMs: () => number;
@@ -1082,6 +1086,106 @@ export const useProjectStore = create<EditorState>((set, get) => ({
           },
         })),
         selection: nextSelection,
+      };
+    }),
+
+  applyRecordedSession: (result) =>
+    set((s) => {
+      const newAssets: Asset[] = [];
+      if (result.screenAsset) newAssets.push(result.screenAsset);
+      if (result.cameraAsset) newAssets.push(result.cameraAsset);
+      if (result.micAsset) newAssets.push(result.micAsset);
+      if (newAssets.length === 0) return s;
+
+      const spans = buildMainSpans(s.project.cover, s.project.timeline.mainTrack);
+      const insertStartMs = spans.length > 0 ? spans[spans.length - 1].endMs : 0;
+
+      let nextSelection: Selection = s.selection;
+
+      const updated = commitProject(s, (p) => {
+        const mainTrack = [...p.timeline.mainTrack];
+        const voiceTrack = [...p.timeline.voiceTrack];
+        const overlayTrack = [...p.timeline.overlayTrack];
+
+        const primaryVideo =
+          result.mode === 'cam_only' ? result.cameraAsset : result.screenAsset;
+        const primaryDur = Math.max(
+          1000,
+          primaryVideo?.durationMs ?? result.micAsset?.durationMs ?? 5000
+        );
+
+        if (primaryVideo) {
+          const mainId = uid('main');
+          mainTrack.push({
+            id: mainId,
+            assetId: primaryVideo.id,
+            label: primaryVideo.name,
+            clipType: 'video',
+            durationMs: primaryDur,
+            trimInMs: 0,
+            trimOutMs: primaryDur,
+            transitionOut: { type: 'none', durationMs: 0 },
+            motion: 'none',
+          });
+          nextSelection = { kind: 'main', id: mainId };
+        }
+
+        if (result.mode === 'screen_cam_mic' && result.cameraAsset) {
+          const camDur = Math.max(1000, result.cameraAsset.durationMs ?? primaryDur);
+          const ovId = uid('ov');
+          const shape = result.cameraShape ?? 'circle';
+          overlayTrack.push({
+            id: ovId,
+            assetId: result.cameraAsset.id,
+            label: result.cameraAsset.name,
+            startMs: insertStartMs,
+            durationMs: Math.min(camDur, primaryDur),
+            x: 0.86,
+            y: 0.8,
+            scale: 0.22,
+            opacity: 1,
+            shape,
+            borderRadius: 0.14,
+            borderWidth: shape === 'circle' ? 4 : 2,
+            borderColor: '#ffffff',
+          });
+          nextSelection = { kind: 'overlay', id: ovId };
+        }
+
+        if (result.micAsset) {
+          const micDur = Math.max(500, result.micAsset.durationMs ?? primaryDur);
+          voiceTrack.push({
+            id: uid('voice'),
+            assetId: result.micAsset.id,
+            label: result.micAsset.name,
+            startMs: insertStartMs,
+            trimInMs: 0,
+            trimOutMs: micDur,
+            volume: 1,
+            muted: false,
+            fadeInMs: 0,
+            fadeOutMs: 0,
+            loopEnabled: false,
+            duckingEnabled: false,
+          });
+        }
+
+        return {
+          ...p,
+          assets: [...p.assets, ...newAssets],
+          timeline: {
+            ...p.timeline,
+            mainTrack,
+            voiceTrack,
+            overlayTrack,
+          },
+        };
+      });
+
+      return {
+        ...updated,
+        selection: nextSelection,
+        playheadMs: insertStartMs,
       };
     }),
 

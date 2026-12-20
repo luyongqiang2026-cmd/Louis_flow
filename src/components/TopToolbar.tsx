@@ -1,31 +1,32 @@
 import { useState } from 'react';
 import {
-  CheckCircle2,
+  CircleDot,
   Download,
   FilePlus2,
   FolderOpen,
+  Languages,
   Redo2,
   Save,
   Settings,
-  Sparkles,
   Undo2,
-  AlertTriangle,
 } from 'lucide-react';
 
+import { useI18n } from '../lib/i18n';
 import { useProjectStore } from '../store/useProjectStore';
 
 /**
- * 顶部主工具栏组件
- * 提供工程新建/打开/保存、撤销/重做、工程名快捷重命名、外部依赖状态指示以及导出视频入口。
+ * 顶部主工具栏组件（专业桌面非编风格）
+ * 中性炭黑顶栏 + 克制图标按钮 + 独立红点录制入口 + 高对比纯白导出主按钮。
  *
  * @author luyongqiang
- * @date 2026-12-19
+ * @date 2026-12-20
  */
 
 interface TopToolbarProps {
   onOpenProject: () => void;
   onSaveProject: () => void;
   onOpenSettings: () => void;
+  onOpenRecord: () => void;
   onOpenExport: () => void;
 }
 
@@ -33,8 +34,10 @@ export function TopToolbar({
   onOpenProject,
   onSaveProject,
   onOpenSettings,
+  onOpenRecord,
   onOpenExport,
 }: TopToolbarProps) {
+  const { locale, toggleLocale, bi } = useI18n();
   const project = useProjectStore((s) => s.project);
   const dirty = useProjectStore((s) => s.dirty);
   const depsStatus = useProjectStore((s) => s.depsStatus);
@@ -59,19 +62,23 @@ export function TopToolbar({
   const ffmpegReady = depsStatus?.ffmpegAvailable ?? false;
 
   return (
-    <header className="h-12 shrink-0 bg-[#14171d] border-b border-[#252a35] px-3 flex items-center justify-between gap-3">
-      {/* 左侧品牌与工程名称 */}
-      <div className="flex items-center gap-3 min-w-0">
+    <header className="h-11 shrink-0 bg-[#161618] border-b border-[#252529] px-3 flex items-center justify-between gap-3">
+      {/* 左侧：克制几何标志 + 工程名 */}
+      <div className="flex items-center gap-2.5 min-w-0">
         <div className="flex items-center gap-2 select-none">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-violet-500 flex items-center justify-center shadow-lg shadow-violet-900/30">
-            <Sparkles className="w-4 h-4 text-white" />
+          <div className="w-6 h-6 rounded bg-zinc-100 text-[#09090b] flex items-center justify-center">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="1.5" y="2.5" width="4" height="11" rx="1" fill="currentColor" />
+              <rect x="7" y="2.5" width="7.5" height="4.5" rx="1" fill="currentColor" opacity="0.85" />
+              <rect x="7" y="9" width="5" height="4.5" rx="1" fill="currentColor" opacity="0.45" />
+            </svg>
           </div>
-          <span className="font-semibold tracking-tight text-sm text-white">
+          <span className="font-semibold tracking-tight text-[13px] text-zinc-100">
             LouisFlow
           </span>
         </div>
 
-        <div className="h-4 w-px bg-[#252a35]" />
+        <span className="text-zinc-700 text-xs select-none">/</span>
 
         {editingName ? (
           <input
@@ -83,7 +90,7 @@ export function TopToolbar({
               if (e.key === 'Enter') commitName();
               if (e.key === 'Escape') setEditingName(false);
             }}
-            className="bg-[#0e1014] border border-violet-500/70 rounded px-2 py-0.5 text-xs text-zinc-100 outline-none w-48"
+            className="bg-[#111113] border border-zinc-500 rounded px-2 py-0.5 text-xs text-zinc-100 outline-none w-48"
           />
         ) : (
           <button
@@ -91,97 +98,123 @@ export function TopToolbar({
               setDraftName(project.meta.name);
               setEditingName(true);
             }}
-            title="点击重命名工程"
-            className="text-xs text-zinc-200 hover:text-white px-2 py-1 rounded hover:bg-white/5 truncate max-w-[220px] flex items-center gap-1.5"
+            title={bi('点击重命名工程', 'Click to rename project')}
+            className="text-xs text-zinc-300 hover:text-white px-1.5 py-1 rounded hover:bg-[#222226] truncate max-w-[220px] flex items-center gap-1.5 transition"
           >
             <span className="truncate">{project.meta.name}</span>
             {dirty && (
               <span
                 className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
-                title="有未保存修改"
+                title={bi('有未保存修改', 'Unsaved changes')}
               />
             )}
           </button>
         )}
       </div>
 
-      {/* 中间文件与历史快捷操作 */}
-      <div className="flex items-center gap-1">
+      {/* 中间：文件与撤销/重做 */}
+      <div className="flex items-center gap-0.5">
         <button
           onClick={() => {
-            if (!dirty || window.confirm('当前工程有未保存修改，确定要新建空白工程吗？')) {
+            if (
+              !dirty ||
+              window.confirm(
+                bi(
+                  '当前工程有未保存修改，确定要新建空白工程吗？',
+                  'You have unsaved changes. Create a new blank project?'
+                )
+              )
+            ) {
               newProject();
             }
           }}
-          className="px-2.5 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-white/5 flex items-center gap-1.5 transition"
-          title="新建工程"
+          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          title={bi('新建工程', 'New Project')}
         >
           <FilePlus2 className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">新建</span>
+          <span className="hidden md:inline">{bi('新建', 'New')}</span>
         </button>
         <button
           onClick={onOpenProject}
-          className="px-2.5 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-white/5 flex items-center gap-1.5 transition"
-          title="打开 .lflow 工程"
+          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          title={bi('打开 .lflow 工程', 'Open .lflow Project')}
         >
           <FolderOpen className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">打开</span>
+          <span className="hidden md:inline">{bi('打开', 'Open')}</span>
         </button>
         <button
           onClick={onSaveProject}
-          className="px-2.5 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-white/5 flex items-center gap-1.5 transition"
-          title="保存工程 (Ctrl+S)"
+          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          title={bi('保存工程 (Ctrl+S)', 'Save Project (Ctrl+S)')}
         >
           <Save className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">保存</span>
+          <span className="hidden md:inline">{bi('保存', 'Save')}</span>
         </button>
 
-        <div className="h-4 w-px bg-[#252a35] mx-1.5" />
+        <div className="h-3.5 w-px bg-[#28282d] mx-1.5" />
 
         <button
           onClick={undo}
           disabled={!canUndo}
-          className="p-1.5 rounded-md text-zinc-300 hover:text-white hover:bg-white/5 disabled:opacity-30 disabled:pointer-events-none transition"
-          title="撤销 (Ctrl+Z)"
+          className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] disabled:opacity-25 disabled:pointer-events-none transition"
+          title={bi('撤销 (Ctrl+Z)', 'Undo (Ctrl+Z)')}
         >
           <Undo2 className="w-3.5 h-3.5" />
         </button>
         <button
           onClick={redo}
           disabled={!canRedo}
-          className="p-1.5 rounded-md text-zinc-300 hover:text-white hover:bg-white/5 disabled:opacity-30 disabled:pointer-events-none transition"
-          title="重做 (Ctrl+Y)"
+          className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] disabled:opacity-25 disabled:pointer-events-none transition"
+          title={bi('重做 (Ctrl+Y)', 'Redo (Ctrl+Y)')}
         >
           <Redo2 className="w-3.5 h-3.5" />
         </button>
       </div>
 
-      {/* 右侧依赖状态与导出按钮 */}
-      <div className="flex items-center gap-2">
+      {/* 右侧：语言 / 引擎状态 / 录制 / 导出 */}
+      <div className="flex items-center gap-1.5">
+        <button
+          onClick={toggleLocale}
+          className="px-2 py-1 rounded text-[11px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 transition"
+          title={bi('切换界面语言（中文 / English）', 'Switch Language (中文 / English)')}
+        >
+          <Languages className="w-3.5 h-3.5" />
+          <span>{locale === 'zh' ? 'EN' : '中文'}</span>
+        </button>
+
         <button
           onClick={onOpenSettings}
-          className={`px-2.5 py-1.5 rounded-full text-[11px] font-medium border flex items-center gap-1.5 transition ${
-            ffmpegReady
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
-              : 'bg-amber-500/10 border-amber-500/35 text-amber-300 hover:bg-amber-500/20'
-          }`}
-          title="管理 FFmpeg / PowerPoint 引擎依赖"
+          className="px-2 py-1 rounded text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          title={bi('管理 FFmpeg / PowerPoint 引擎依赖', 'Manage FFmpeg / PowerPoint Dependencies')}
         >
-          {ffmpegReady ? (
-            <CheckCircle2 className="w-3.5 h-3.5" />
-          ) : (
-            <AlertTriangle className="w-3.5 h-3.5" />
-          )}
-          <span>{ffmpegReady ? '引擎就绪' : '缺少 FFmpeg'}</span>
-          <Settings className="w-3 h-3 opacity-70" />
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              ffmpegReady ? 'bg-emerald-500' : 'bg-amber-400'
+            }`}
+          />
+          <span className="hidden sm:inline">
+            {ffmpegReady ? bi('引擎就绪', 'Ready') : bi('缺少 FFmpeg', 'No FFmpeg')}
+          </span>
+          <Settings className="w-3.5 h-3.5" />
+        </button>
+
+        <div className="h-3.5 w-px bg-[#28282d] mx-0.5" />
+
+        <button
+          onClick={onOpenRecord}
+          className="px-2.5 py-1 rounded text-xs font-medium text-zinc-100 bg-[#222226] hover:bg-[#2c2c32] border border-[#323238] flex items-center gap-1.5 transition"
+          title={bi('多路同步录制（录屏 / 摄像头人脸居中 / 麦克风）', 'Multi-track Studio Recording')}
+        >
+          <CircleDot className="w-3.5 h-3.5 text-red-500" />
+          <span>{bi('录制', 'Record')}</span>
         </button>
 
         <button
           onClick={onOpenExport}
-          className="px-3.5 py-1.5 rounded-md text-xs font-medium text-white bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-400 hover:to-violet-400 shadow-lg shadow-violet-900/30 flex items-center gap-1.5 transition active:scale-[0.98]"
+          className="px-3 py-1 rounded text-xs font-medium text-[#09090b] bg-zinc-100 hover:bg-white flex items-center gap-1.5 transition"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>导出视频</span>
+          <span>{bi('导出', 'Export')}</span>
         </button>
       </div>
     </header>

@@ -9,9 +9,9 @@ import {
   SkipBack,
   SkipForward,
   Smartphone,
-  Sparkles,
 } from 'lucide-react';
 
+import { useI18n } from '../lib/i18n';
 import { backend, pickImageFiles, toMediaUrl } from '../lib/tauri';
 import { buildMainSpans, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
@@ -34,6 +34,7 @@ import type { AspectRatio } from '../types/project';
  */
 
 export function PreviewCanvas() {
+  const { bi } = useI18n();
   const project = useProjectStore((s) => s.project);
   const playheadMs = useProjectStore((s) => s.playheadMs);
   const isPlaying = useProjectStore((s) => s.isPlaying);
@@ -418,7 +419,7 @@ export function PreviewCanvas() {
         }
       }
 
-      // 实时叠加覆盖轨（Logo 水印 / 图片叠加 / 外部视频画中画）
+      // 实时叠加覆盖轨（Logo 水印 / 图片叠加 / 外部视频画中画 / 圆形讲师头像）
       for (const oc of project.timeline.overlayTrack) {
         if (playheadMs < oc.startMs || playheadMs > oc.startMs + oc.durationMs) continue;
         const ovAsset = assetMap.get(oc.assetId);
@@ -427,6 +428,73 @@ export function PreviewCanvas() {
         const targetW = cw * Math.max(0.05, Math.min(1, oc.scale));
         const cx = cw * Math.max(0, Math.min(1, oc.x));
         const cy = ch * Math.max(0, Math.min(1, oc.y));
+        const shape = oc.shape ?? 'rect';
+        const radiusRatio = Math.max(0, Math.min(0.5, oc.borderRadius ?? 0.12));
+        const borderW = Math.max(0, Math.min(24, oc.borderWidth ?? 0));
+        const borderColor = oc.borderColor || '#ffffff';
+
+        const drawShapedOverlay = (
+          source: CanvasImageSource,
+          srcW: number,
+          srcH: number
+        ) => {
+          const safeSrcW = Math.max(1, srcW);
+          const safeSrcH = Math.max(1, srcH);
+          const isCircle = shape === 'circle';
+          const drawW = targetW;
+          const drawH = isCircle ? targetW : targetW * (safeSrcH / safeSrcW);
+          const left = cx - drawW / 2;
+          const top = cy - drawH / 2;
+          const cornerR = Math.min(drawW, drawH) * radiusRatio;
+
+          ctx.save();
+          if (isCircle) {
+            ctx.beginPath();
+            ctx.arc(cx, cy, drawW / 2, 0, Math.PI * 2);
+            ctx.clip();
+            const srcSide = Math.min(safeSrcW, safeSrcH);
+            const sx = (safeSrcW - srcSide) / 2;
+            const sy = (safeSrcH - srcSide) / 2;
+            ctx.drawImage(source, sx, sy, srcSide, srcSide, left, top, drawW, drawH);
+          } else if (shape === 'rounded' && cornerR > 0.5) {
+            ctx.beginPath();
+            ctx.roundRect(left, top, drawW, drawH, cornerR);
+            ctx.clip();
+            ctx.drawImage(source, left, top, drawW, drawH);
+          } else {
+            ctx.drawImage(source, left, top, drawW, drawH);
+          }
+          ctx.restore();
+
+          if (borderW > 0) {
+            // 将描边宽度按画布宽度折算到 1920 基准，确保预览与导出视觉一致
+            const scaledBw = Math.max(1, borderW * (cw / 1920));
+            ctx.save();
+            ctx.lineWidth = scaledBw;
+            ctx.strokeStyle = borderColor;
+            ctx.beginPath();
+            if (isCircle) {
+              ctx.arc(cx, cy, Math.max(1, drawW / 2 - scaledBw / 2), 0, Math.PI * 2);
+            } else if (shape === 'rounded' && cornerR > 0.5) {
+              ctx.roundRect(
+                left + scaledBw / 2,
+                top + scaledBw / 2,
+                Math.max(1, drawW - scaledBw),
+                Math.max(1, drawH - scaledBw),
+                Math.max(0, cornerR - scaledBw / 2)
+              );
+            } else {
+              ctx.rect(
+                left + scaledBw / 2,
+                top + scaledBw / 2,
+                Math.max(1, drawW - scaledBw),
+                Math.max(1, drawH - scaledBw)
+              );
+            }
+            ctx.stroke();
+            ctx.restore();
+          }
+        };
 
         ctx.save();
         ctx.globalAlpha = Math.max(0.05, Math.min(1, oc.opacity));
@@ -460,17 +528,13 @@ export function PreviewCanvas() {
               }
             }
             if (ovVid.readyState >= 2 && ovVid.videoWidth > 0 && !ovVid.seeking) {
-              const aspect = ovVid.videoHeight / Math.max(1, ovVid.videoWidth);
-              const targetH = targetW * aspect;
-              ctx.drawImage(ovVid, cx - targetW / 2, cy - targetH / 2, targetW, targetH);
+              drawShapedOverlay(ovVid, ovVid.videoWidth, ovVid.videoHeight);
             }
           }
         } else {
           const ovImg = ensureImage(ovAsset.id);
           if (ovImg) {
-            const aspect = ovImg.naturalHeight / Math.max(1, ovImg.naturalWidth);
-            const targetH = targetW * aspect;
-            ctx.drawImage(ovImg, cx - targetW / 2, cy - targetH / 2, targetW, targetH);
+            drawShapedOverlay(ovImg, ovImg.naturalWidth, ovImg.naturalHeight);
           }
         }
 
@@ -588,18 +652,24 @@ export function PreviewCanvas() {
         setCoverAsset(asset);
         setSelection({ kind: 'cover' });
         setPlayheadMs(0);
-        showToast('success', '首页封面图已设置，可在右侧调整片头时长与进入转场');
+        showToast(
+          'success',
+          bi(
+            '首页封面图已设置，可在右侧调整片头时长与进入转场',
+            'Cover image set. Adjust intro duration and transition on the right.'
+          )
+        );
       }
     } catch (err) {
-      showToast('error', `设置封面失败：${String(err)}`);
+      showToast('error', bi(`设置封面失败：${String(err)}`, `Failed to set cover: ${String(err)}`));
     }
   };
 
   const ratioPresets: { key: AspectRatio; label: string; tip: string; icon: typeof Monitor }[] = [
-    { key: '16:9', label: '16:9', tip: '16:9 横屏 (1920×1080)', icon: Monitor },
-    { key: '4:3', label: '4:3', tip: '4:3 传统宽屏 / 课件 (1440×1080)', icon: RectangleHorizontal },
-    { key: '3:4', label: '3:4', tip: '3:4 小红书 / 竖版图文 (1080×1440)', icon: RectangleVertical },
-    { key: '9:16', label: '9:16', tip: '9:16 竖屏短视频 (1080×1920)', icon: Smartphone },
+    { key: '16:9', label: '16:9', tip: bi('16:9 横屏 (1920×1080)', '16:9 Landscape (1920×1080)'), icon: Monitor },
+    { key: '4:3', label: '4:3', tip: bi('4:3 传统宽屏 / 课件 (1440×1080)', '4:3 Classic / Slides (1440×1080)'), icon: RectangleHorizontal },
+    { key: '3:4', label: '3:4', tip: bi('3:4 小红书 / 竖版图文 (1080×1440)', '3:4 Vertical Post (1080×1440)'), icon: RectangleVertical },
+    { key: '9:16', label: '9:16', tip: bi('9:16 竖屏短视频 (1080×1920)', '9:16 Vertical Short (1080×1920)'), icon: Smartphone },
   ];
 
   const togglePlay = () => {
@@ -611,15 +681,15 @@ export function PreviewCanvas() {
   };
 
   return (
-    <section className="flex-1 min-w-0 bg-[#0b0d12] flex flex-col">
+    <section className="flex-1 min-w-0 bg-[#09090b] flex flex-col">
       {/* 舞台顶部信息条：画幅规格 + 首页封面快捷入口 */}
-      <div className="h-9 shrink-0 px-3.5 bg-[#11141c] border-b border-[#222733] flex items-center justify-between gap-2">
+      <div className="h-9 shrink-0 px-3 bg-[#131315] border-b border-[#252529] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[11px] text-zinc-400">
-          <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/30 text-violet-200 font-medium tabular-nums">
-            {project.meta.aspectRatio === 'custom' ? '自定义' : project.meta.aspectRatio}
+          <span className="px-1.5 py-0.5 rounded bg-[#222226] border border-[#2f2f35] text-zinc-200 font-medium tabular-nums">
+            {project.meta.aspectRatio === 'custom' ? bi('自定义', 'Custom') : project.meta.aspectRatio}
           </span>
-          <span className="tabular-nums text-zinc-400">
-            {metaW} × {metaH} · {project.meta.fps}fps
+          <span className="tabular-nums text-zinc-500">
+            {metaW} × {metaH} · {project.meta.fps} fps
           </span>
         </div>
 
@@ -630,38 +700,38 @@ export function PreviewCanvas() {
                 setSelection({ kind: 'cover' });
                 setPlayheadMs(0);
               }}
-              className="flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded-full bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/35 text-[11px] text-amber-200 transition"
-              title="点击选中并预览首页封面图"
+              className="flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#303036] text-[11px] text-zinc-200 transition"
+              title={bi('点击选中并预览首页封面图', 'Click to select and preview cover image')}
             >
               <img
                 src={toMediaUrl(coverAsset.path)}
-                alt="首页封面"
-                className="w-5 h-5 rounded-full object-cover border border-amber-400/50"
+                alt={bi('首页封面', 'Cover')}
+                className="w-4 h-4 rounded-sm object-cover border border-white/15"
               />
               <span>
-                首页封面
+                {bi('封面', 'Cover')}
                 {project.cover.introDurationMs > 0
                   ? ` · ${(project.cover.introDurationMs / 1000).toFixed(1)}s`
-                  : ' · 仅缩略图'}
+                  : ''}
               </span>
             </button>
           ) : (
             <button
               onClick={handleQuickPickCover}
-              className="flex items-center gap-1 px-2 py-1 rounded-full bg-white/5 hover:bg-violet-500/20 border border-[#2a3140] hover:border-violet-500/40 text-[11px] text-zinc-300 hover:text-violet-100 transition"
-              title="设置视频首页封面图与片头"
+              className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-[11px] text-zinc-300 hover:text-zinc-100 transition"
+              title={bi('设置视频首页封面图与片头', 'Set video cover image and intro')}
             >
-              <ImageIcon className="w-3 h-3 text-amber-300" />
-              <span>设置首页封面</span>
+              <ImageIcon className="w-3 h-3 text-zinc-400" />
+              <span>{bi('设置封面', 'Set Cover')}</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* 画布舞台区 */}
-      <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[radial-gradient(circle_at_center,_#161a24_0%,_#0b0d12_75%)]">
+      {/* 画布舞台区：纯黑中性底色保证画面校色准确 */}
+      <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[#09090b]">
         <div
-          className="relative rounded-xl overflow-hidden shadow-2xl shadow-black/80 ring-1 ring-white/10 flex items-center justify-center bg-[#090b10]"
+          className="relative rounded-sm overflow-hidden shadow-2xl shadow-black ring-1 ring-white/[0.08] flex items-center justify-center bg-black"
           style={{
             aspectRatio: `${metaW} / ${metaH}`,
             height: isTallCanvas ? '100%' : undefined,
@@ -677,36 +747,39 @@ export function PreviewCanvas() {
             className="w-full h-full block"
           />
 
-          {/* 空工程首页引导浮层 */}
+          {/* 空工程克制引导层 */}
           {spans.length === 0 && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-[#111521]/90 via-[#0d1018]/92 to-[#090b10]/95">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-500/25 to-violet-500/25 border border-violet-400/30 flex items-center justify-center mb-3 shadow-lg shadow-violet-950/50">
-                <Sparkles className="w-6 h-6 text-violet-300" />
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0c0c0e]/95">
+              <div className="w-10 h-10 rounded-md bg-[#18181b] border border-[#2a2a2f] flex items-center justify-center mb-3">
+                <Monitor className="w-5 h-5 text-zinc-400 stroke-[1.5]" />
               </div>
-              <h2 className="text-sm font-semibold text-zinc-100 tracking-tight">
-                从首页封面或 PPT 页面开始创作
+              <h2 className="text-[13px] font-medium text-zinc-200 tracking-tight">
+                {bi('导入素材或开始录制以创建画面', 'Import media or start recording')}
               </h2>
-              <p className="text-[11px] text-zinc-400 mt-1.5 max-w-[300px] leading-relaxed">
-                支持 16:9、4:3、3:4、9:16 画幅，左侧可一键导入静态/原生动画 PPT、配音与背景音乐
+              <p className="text-[11px] text-zinc-500 mt-1 max-w-[290px] leading-relaxed">
+                {bi(
+                  '从左侧导入 PPT、图片、视频与配音，或点击右上角「录制」采集屏幕与人像',
+                  'Import slides, video & audio on the left, or click Record above.'
+                )}
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 <button
                   onClick={handleQuickPickCover}
-                  className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 text-xs font-medium flex items-center gap-1.5 transition"
+                  className="px-3 py-1.5 rounded bg-[#1f1f23] hover:bg-[#2a2a30] border border-[#323238] text-zinc-200 text-xs font-medium flex items-center gap-1.5 transition"
                 >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                  <span>导入首页封面图</span>
+                  <ImageIcon className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>{bi('设置首页封面', 'Set Cover Image')}</span>
                 </button>
               </div>
-              <div className="mt-4 flex items-center gap-1.5">
+              <div className="mt-4 flex items-center gap-1">
                 {ratioPresets.map((p) => (
                   <button
                     key={p.key}
                     onClick={() => setAspectRatioPreset(p.key)}
                     className={`px-2 py-0.5 rounded text-[10px] border transition ${
                       project.meta.aspectRatio === p.key
-                        ? 'bg-violet-500/25 border-violet-400/50 text-violet-100'
-                        : 'bg-white/5 border-white/10 text-zinc-400 hover:text-zinc-200'
+                        ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-medium'
+                        : 'bg-[#161618] border-[#28282d] text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
                     {p.label}
@@ -719,42 +792,42 @@ export function PreviewCanvas() {
       </div>
 
       {/* 底部播控条 */}
-      <div className="h-11 shrink-0 bg-[#12151c] border-t border-[#222733] px-3.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs tabular-nums min-w-[120px]">
-          <span className="text-zinc-100 font-medium">{formatTimecode(playheadMs)}</span>
+      <div className="h-10 shrink-0 bg-[#131315] border-t border-[#252529] px-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums min-w-[125px]">
+          <span className="text-zinc-100">{formatTimecode(playheadMs)}</span>
           <span className="text-zinc-600">/</span>
-          <span className="text-zinc-400">{formatTimecode(totalDurationMs)}</span>
+          <span className="text-zinc-500">{formatTimecode(totalDurationMs)}</span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             onClick={() => setPlayheadMs(0)}
-            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
-            title="回到开头 (Home)"
+            className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-[#222226] transition"
+            title={bi('回到开头 (Home)', 'Go to Start (Home)')}
           >
-            <SkipBack className="w-4 h-4" />
+            <SkipBack className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={togglePlay}
-            className="w-8 h-8 rounded-full bg-white text-[#0e1014] hover:bg-violet-100 flex items-center justify-center shadow-md shadow-black/40 transition active:scale-95"
-            title="播放 / 暂停 (空格键)"
+            className="w-7 h-7 rounded-full bg-zinc-100 text-[#09090b] hover:bg-white flex items-center justify-center transition active:scale-95"
+            title={bi('播放 / 暂停 (空格键)', 'Play / Pause (Space)')}
           >
             {isPlaying ? (
-              <Pause className="w-4 h-4 fill-current" />
+              <Pause className="w-3.5 h-3.5 fill-current" />
             ) : (
-              <Play className="w-4 h-4 fill-current ml-0.5" />
+              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
             )}
           </button>
           <button
             onClick={() => setPlayheadMs(totalDurationMs)}
-            className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition"
-            title="跳到结尾"
+            className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-[#222226] transition"
+            title={bi('跳到结尾', 'Go to End')}
           >
-            <SkipForward className="w-4 h-4" />
+            <SkipForward className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="flex items-center gap-1 bg-[#0d1016] p-0.5 rounded-lg border border-[#232836]">
+        <div className="flex items-center gap-0.5 bg-[#0e0e10] p-0.5 rounded border border-[#252529]">
           {ratioPresets.map((p) => {
             const Icon = p.icon;
             const active = project.meta.aspectRatio === p.key;
@@ -762,10 +835,10 @@ export function PreviewCanvas() {
               <button
                 key={p.key}
                 onClick={() => setAspectRatioPreset(p.key)}
-                className={`px-2 py-1 rounded-md text-[11px] flex items-center gap-1 transition ${
+                className={`px-2 py-0.5 rounded text-[10px] flex items-center gap-1 transition ${
                   active
-                    ? 'bg-violet-500/25 text-violet-100 border border-violet-500/45 shadow-sm'
-                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent hover:bg-white/5'
+                    ? 'bg-[#26262b] text-zinc-100 font-medium'
+                    : 'text-zinc-500 hover:text-zinc-200'
                 }`}
                 title={p.tip}
               >

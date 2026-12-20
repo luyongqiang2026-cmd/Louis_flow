@@ -1,22 +1,28 @@
 @import "tailwindcss";
 
 /**
- * LouisFlow 专业深色剪辑器全局样式与设计令牌
+ * LouisFlow 专业中性灰深色剪辑器全局样式与设计令牌
+ * 遵循专业非编（NLE）中性灰色彩标准：零紫蓝偏色、零霓虹渐变，保证预览画面色彩准确。
  *
  * @author luyongqiang
- * @date 2026-12-19
+ * @date 2026-12-20
  */
 
 :root {
-  --bg-root: #0e1014;
-  --bg-panel: #14171d;
-  --bg-elevated: #1b1f28;
-  --border-subtle: #252a35;
-  --accent: #7c5cff;
-  --accent-hover: #8f74ff;
-  --wave-voice: #2dd4bf;
-  --wave-bgm: #f59e0b;
-  --playhead: #fb7185;
+  --bg-stage: #09090b;
+  --bg-root: #111113;
+  --bg-panel: #161618;
+  --bg-bar: #131315;
+  --bg-elevated: #1f1f23;
+  --bg-hover: #27272c;
+  --border-subtle: #252529;
+  --border-strong: #323238;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --rec-red: #ef4444;
+  --wave-voice: #38bdf8;
+  --wave-bgm: #d4a359;
+  --playhead: #ef4444;
 }
 
 html,
@@ -27,15 +33,16 @@ body,
   margin: 0;
   padding: 0;
   background-color: var(--bg-root);
-  color: #f4f4f5;
-  font-family: "Inter", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  color: #e4e4e7;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
   user-select: none;
 }
 
-/* 精致深色滚动条 */
+/* 克制细腻的深色滚动条 */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -43,26 +50,52 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2b3140;
-  border-radius: 9999px;
+  background: #2e2e33;
+  border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3d465a;
+  background: #42424a;
 }
 
-/* 等宽时间码字体数字对齐 */
+/* 等宽时间码数字对齐 */
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* 细腻滑块样式 */
+/* 专业剪辑器精密滑块（哑光轨道 + 纯白细圆点） */
 input[type="range"] {
-  accent-color: #8b5cf6;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
   cursor: pointer;
+  height: 16px;
 }
 
-/* 面板精致微光底色 */
-.studio-panel {
-  background: linear-gradient(180deg, #151922 0%, #11141c 100%);
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 9999px;
+  background: #2e2e34;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: #f4f4f5;
+  border: 1px solid rgba(0, 0, 0, 0.45);
+  margin-top: -4px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  transition: transform 0.1s ease, background-color 0.1s ease;
+}
+
+input[type="range"]:hover::-webkit-slider-thumb {
+  background: #ffffff;
+  transform: scale(1.12);
+}
+
+input[type="checkbox"] {
+  accent-color: #e4e4e7;
 }

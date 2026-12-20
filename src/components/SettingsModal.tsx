@@ -13,6 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 
+import { useI18n } from '../lib/i18n';
 import {
   backend,
   onProgress,
@@ -47,6 +48,7 @@ export function SettingsModal({
   initialTab = 'ffmpeg',
   onClose,
 }: SettingsModalProps) {
+  const { bi } = useI18n();
   const depsStatus = useProjectStore((s) => s.depsStatus);
   const setDepsStatus = useProjectStore((s) => s.setDepsStatus);
   const showToast = useProjectStore((s) => s.showToast);
@@ -193,16 +195,18 @@ export function SettingsModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-[#161922] border border-[#2a3140] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[86vh]">
+      <div className="w-full max-w-2xl bg-[#161618] border border-[#2e2e34] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[86vh]">
         {/* 头部 */}
-        <div className="px-5 py-3.5 border-b border-[#252a35] flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-[#252529] flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <h2 className="text-sm font-semibold text-white">引擎与智能语音设置</h2>
+            <h2 className="text-sm font-semibold text-white">
+              {bi('引擎与智能语音设置', 'Engine & Speech Settings')}
+            </h2>
             <button
               onClick={refresh}
               disabled={checking || !!busyTask}
               className="p-1 rounded bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white"
-              title="重新检测全部依赖"
+              title={bi('重新检测全部依赖', 'Re-check all dependencies')}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
             </button>
@@ -217,11 +221,11 @@ export function SettingsModal({
         </div>
 
         {/* 选项卡 */}
-        <div className="px-5 pt-3 border-b border-[#252a35] flex gap-1.5 bg-[#12151c]">
+        <div className="px-5 pt-3 border-b border-[#252529] flex gap-1.5 bg-[#131315]">
           {[
-            { key: 'ffmpeg' as const, label: '基础引擎 (FFmpeg)', icon: Cpu },
-            { key: 'whisper' as const, label: '离线语音 (Whisper)', icon: Mic },
-            { key: 'cloud' as const, label: '可选云端 API', icon: Cloud },
+            { key: 'ffmpeg' as const, label: bi('基础引擎 (FFmpeg)', 'Core Engine (FFmpeg)'), icon: Cpu },
+            { key: 'whisper' as const, label: bi('离线语音 (Whisper)', 'Offline Speech (Whisper)'), icon: Mic },
+            { key: 'cloud' as const, label: bi('可选云端 API', 'Optional Cloud API'), icon: Cloud },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.key;
@@ -231,7 +235,7 @@ export function SettingsModal({
                 onClick={() => setTab(item.key)}
                 className={`px-3 py-2 text-xs font-medium rounded-t-lg border-b-2 flex items-center gap-1.5 transition ${
                   active
-                    ? 'border-violet-400 text-white bg-[#161922]'
+                    ? 'border-violet-400 text-white bg-[#161618]'
                     : 'border-transparent text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -247,7 +251,7 @@ export function SettingsModal({
           {tab === 'ffmpeg' && (
             <>
               <div className="space-y-2.5">
-                <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] flex items-center justify-between gap-3">
+                <div className="p-3 rounded-lg bg-[#131315] border border-[#252529] flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 font-medium text-zinc-100">
                       {depsStatus?.ffmpegAvailable ? (
@@ -263,7 +267,7 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35]">
+                <div className="p-3 rounded-lg bg-[#131315] border border-[#252529]">
                   <div className="flex items-center gap-1.5 font-medium text-zinc-100">
                     {depsStatus?.powerpointAvailable ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400" />
@@ -297,7 +301,7 @@ export function SettingsModal({
                 </span>
               </button>
 
-              <div className="space-y-1.5 pt-2 border-t border-[#252a35]">
+              <div className="space-y-1.5 pt-2 border-t border-[#252529]">
                 <label className="text-[11px] text-zinc-400 block">
                   手动指定本地 ffmpeg.exe 路径
                 </label>
@@ -306,7 +310,7 @@ export function SettingsModal({
                     value={ffmpegPath}
                     onChange={(e) => setFfmpegPath(e.target.value)}
                     placeholder="例如 C:\ffmpeg\bin\ffmpeg.exe"
-                    className="flex-1 bg-[#0e1014] border border-[#2a303d] focus:border-violet-500 rounded-md px-2.5 py-1.5 outline-none"
+                    className="flex-1 bg-[#111113] border border-[#2e2e34] focus:border-zinc-400 rounded-md px-2.5 py-1.5 outline-none"
                   />
                   <button
                     onClick={async () => {
@@ -320,7 +324,7 @@ export function SettingsModal({
                         showToast('error', String(err));
                       }
                     }}
-                    className="px-2.5 rounded-md bg-[#1f2430] hover:bg-[#293040] text-zinc-200 flex items-center gap-1"
+                    className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"
                   >
                     <FolderSearch className="w-3.5 h-3.5" />
                     <span>浏览</span>
@@ -334,7 +338,7 @@ export function SettingsModal({
                         showToast('error', String(err));
                       }
                     }}
-                    className="px-3 rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200"
+                    className="px-3 rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-zinc-200"
                   >
                     保存
                   </button>
@@ -346,7 +350,7 @@ export function SettingsModal({
           {tab === 'whisper' && (
             <>
               {/* 运行时 */}
-              <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] space-y-2.5">
+              <div className="p-3 rounded-lg bg-[#131315] border border-[#252529] space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 font-medium text-zinc-100">
@@ -364,7 +368,7 @@ export function SettingsModal({
                   <button
                     onClick={handleDownloadWhisperCli}
                     disabled={!!busyTask}
-                    className="px-3 py-1.5 rounded-md bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-teal-200 text-[11px] font-medium shrink-0 flex items-center gap-1.5 disabled:opacity-50"
+                    className="px-3 py-1.5 rounded-md bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-zinc-300 text-[11px] font-medium shrink-0 flex items-center gap-1.5 disabled:opacity-50"
                   >
                     {busyTask === 'whisper-cli' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -380,7 +384,7 @@ export function SettingsModal({
                     value={whisperCliPath}
                     onChange={(e) => setWhisperCliPath(e.target.value)}
                     placeholder="或手动指定 whisper-cli.exe 路径"
-                    className="flex-1 bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1 text-[11px] outline-none"
+                    className="flex-1 bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1 text-[11px] outline-none"
                   />
                   <button
                     onClick={async () => {
@@ -394,7 +398,7 @@ export function SettingsModal({
                         showToast('error', String(err));
                       }
                     }}
-                    className="px-2 rounded bg-[#1f2430] hover:bg-[#293040] text-zinc-300 text-[11px]"
+                    className="px-2 rounded bg-[#222226] hover:bg-[#2c2c32] text-zinc-300 text-[11px]"
                   >
                     浏览
                   </button>
@@ -412,7 +416,7 @@ export function SettingsModal({
                       value={modelMirror}
                       disabled={!!busyTask}
                       onChange={(e) => setModelMirror(e.target.value as 'auto' | 'hf-mirror' | 'huggingface')}
-                      className="bg-[#0e1014] border border-[#2a303d] rounded px-2 py-1 text-[10px] text-zinc-200 outline-none"
+                      className="bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-[10px] text-zinc-200 outline-none"
                     >
                       <option value="auto">自动（国内镜像优先+自动回退）</option>
                       <option value="hf-mirror">hf-mirror.com 国内镜像</option>
@@ -426,7 +430,7 @@ export function SettingsModal({
                           showToast('error', String(err));
                         }
                       }}
-                      className="px-2 py-1 rounded bg-[#1f2430] hover:bg-[#293040] text-[10px] text-zinc-200"
+                      className="px-2 py-1 rounded bg-[#222226] hover:bg-[#2c2c32] text-[10px] text-zinc-200"
                       title="打开本地模型存放目录，可直接拖入手动下载的 .bin 模型"
                     >
                       打开目录
@@ -441,7 +445,7 @@ export function SettingsModal({
                       className={`p-3 rounded-lg border transition flex items-start justify-between gap-3 ${
                         isActive
                           ? 'bg-violet-500/10 border-violet-500/50'
-                          : 'bg-[#11131a] border-[#252a35]'
+                          : 'bg-[#131315] border-[#252529]'
                       }`}
                     >
                       <div className="space-y-1 min-w-0">
@@ -451,12 +455,12 @@ export function SettingsModal({
                             {m.sizeLabel}
                           </span>
                           {m.recommended && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-300">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-500/20 text-zinc-300">
                               中英混说推荐
                             </span>
                           )}
                           {m.downloaded && isActive && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-200">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/25 text-zinc-200">
                               当前默认
                             </span>
                           )}
@@ -471,7 +475,7 @@ export function SettingsModal({
                           <button
                             onClick={() => handleSelectModel(m.id)}
                             disabled={isActive}
-                            className="px-2.5 py-1.5 rounded-md text-[11px] font-medium bg-[#232836] hover:bg-[#2c3345] disabled:bg-violet-500/30 disabled:text-violet-200 text-zinc-100"
+                            className="px-2.5 py-1.5 rounded-md text-[11px] font-medium bg-[#232836] hover:bg-[#2c3345] disabled:bg-violet-500/30 disabled:text-zinc-200 text-zinc-100"
                           >
                             {isActive ? '使用中' : '设为默认'}
                           </button>
@@ -496,7 +500,7 @@ export function SettingsModal({
               </div>
 
               {/* 自定义本地模型路径 */}
-              <div className="space-y-1.5 pt-2 border-t border-[#252a35]">
+              <div className="space-y-1.5 pt-2 border-t border-[#252529]">
                 <label className="text-[11px] text-zinc-400 block">
                   或者指定你自己已下载的 GGML 模型文件（.bin）
                 </label>
@@ -505,11 +509,11 @@ export function SettingsModal({
                     value={customModelPath}
                     onChange={(e) => setCustomModelPath(e.target.value)}
                     placeholder="例如 D:\models\ggml-large-v3-turbo-q5_0.bin"
-                    className="flex-1 bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 text-[11px] outline-none"
+                    className="flex-1 bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 text-[11px] outline-none"
                   />
                   <button
                     onClick={handleBrowseCustomModel}
-                    className="px-2.5 rounded-md bg-[#1f2430] hover:bg-[#293040] text-zinc-200 flex items-center gap-1 text-[11px]"
+                    className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1 text-[11px]"
                   >
                     <FolderSearch className="w-3.5 h-3.5" />
                     <span>浏览</span>
@@ -521,8 +525,8 @@ export function SettingsModal({
 
           {tab === 'cloud' && (
             <div className="space-y-3.5">
-              <div className="p-3 rounded-lg bg-[#11131a] border border-[#252a35] text-[11px] text-zinc-400 leading-relaxed">
-                默认情况下 LouisFlow <span className="text-teal-300">完全离线运行</span>（Whisper + 本地双语动态规划翻页对齐）。
+              <div className="p-3 rounded-lg bg-[#131315] border border-[#252529] text-[11px] text-zinc-400 leading-relaxed">
+                默认情况下 LouisFlow <span className="text-zinc-300">完全离线运行</span>（Whisper + 本地双语动态规划翻页对齐）。
                 如果你希望复杂讲稿的翻页对齐更精准，可以选填自己的云端 API Key；不填写不影响任何功能。
               </div>
 
@@ -531,7 +535,7 @@ export function SettingsModal({
                   type="checkbox"
                   checked={cloud.enabled}
                   onChange={(e) => setCloud({ ...cloud, enabled: e.target.checked })}
-                  className="rounded accent-violet-500"
+                  className="rounded accent-zinc-200"
                 />
                 <span>启用可选云端语义对齐增强</span>
               </label>
@@ -551,7 +555,7 @@ export function SettingsModal({
                           p === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash',
                       });
                     }}
-                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                    className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                   >
                     <option value="google-cloud-vertex">Google Cloud Vertex AI (Agent Platform)</option>
                     <option value="gemini">Google AI Studio Gemini API</option>
@@ -564,7 +568,7 @@ export function SettingsModal({
                     value={cloud.model}
                     onChange={(e) => setCloud({ ...cloud, model: e.target.value })}
                     placeholder={cloud.provider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash'}
-                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                    className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                   />
                 </div>
               </div>
@@ -589,8 +593,8 @@ export function SettingsModal({
                       }}
                       className={`py-1.5 px-2 rounded-md border text-[11px] transition ${
                         cloud.authMode === mode.key
-                          ? 'bg-violet-500/20 border-violet-500/50 text-violet-100 font-medium'
-                          : 'bg-[#0e1014] border-[#2a303d] text-zinc-400 hover:text-zinc-200'
+                          ? 'bg-violet-500/20 border-violet-500/50 text-zinc-100 font-medium'
+                          : 'bg-[#111113] border-[#2e2e34] text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
                       {mode.label}
@@ -600,7 +604,7 @@ export function SettingsModal({
               </div>
 
               {cloud.provider === 'google-cloud-vertex' && (
-                <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-[#11131a] border border-indigo-500/25">
+                <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-[#131315] border border-indigo-500/25">
                   <div className="space-y-1">
                     <label className="text-[11px] text-zinc-400">
                       GCP Project ID{cloud.authMode === 'api-key' ? '（Express Key 可留空）' : '（OAuth 可自动读默认项目）'}
@@ -609,7 +613,7 @@ export function SettingsModal({
                       value={cloud.gcpProjectId}
                       onChange={(e) => setCloud({ ...cloud, gcpProjectId: e.target.value })}
                       placeholder="例如 my-gcp-project"
-                      className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                      className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                     />
                   </div>
                   <div className="space-y-1">
@@ -618,7 +622,7 @@ export function SettingsModal({
                       value={cloud.gcpLocation}
                       onChange={(e) => setCloud({ ...cloud, gcpLocation: e.target.value })}
                       placeholder="global 或 us-central1"
-                      className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                      className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                     />
                   </div>
                 </div>
@@ -626,9 +630,9 @@ export function SettingsModal({
 
               {/* 按鉴权方式展示对应的凭据输入框 */}
               {cloud.authMode === 'gcloud-adc' && (
-                <div className="p-3 rounded-lg bg-[#11131a] border border-teal-500/25 space-y-2">
+                <div className="p-3 rounded-lg bg-[#131315] border border-teal-500/25 space-y-2">
                   <div className="text-[11px] text-zinc-300 leading-relaxed">
-                    复用本机 <code className="px-1 py-0.5 rounded bg-black/40 text-teal-300">gcloud auth application-default login</code> 登录凭证（与 Pi / Google SDK 一致，无需下载私钥文件）。
+                    复用本机 <code className="px-1 py-0.5 rounded bg-black/40 text-zinc-300">gcloud auth application-default login</code> 登录凭证（与 Pi / Google SDK 一致，无需下载私钥文件）。
                   </div>
                   <button
                     onClick={async () => {
@@ -650,7 +654,7 @@ export function SettingsModal({
                       }
                     }}
                     disabled={checkingGcloud}
-                    className="px-3 py-1.5 rounded-md bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-teal-200 text-[11px] flex items-center gap-1.5"
+                    className="px-3 py-1.5 rounded-md bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-zinc-300 text-[11px] flex items-center gap-1.5"
                   >
                     {checkingGcloud && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                     <span>检测本机 gcloud OAuth 状态</span>
@@ -678,7 +682,7 @@ export function SettingsModal({
                       value={cloud.serviceAccountPath}
                       onChange={(e) => setCloud({ ...cloud, serviceAccountPath: e.target.value })}
                       placeholder="例如 C:\keys\vertex-sa.json"
-                      className="flex-1 bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                      className="flex-1 bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                     />
                     <button
                       onClick={async () => {
@@ -687,7 +691,7 @@ export function SettingsModal({
                           setCloud({ ...cloud, serviceAccountPath: picked });
                         }
                       }}
-                      className="px-2.5 rounded-md bg-[#1f2430] hover:bg-[#293040] text-zinc-200 flex items-center gap-1"
+                      className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"
                     >
                       <FolderSearch className="w-3.5 h-3.5" />
                       <span>浏览</span>
@@ -706,7 +710,7 @@ export function SettingsModal({
                     value={cloud.bearerToken}
                     onChange={(e) => setCloud({ ...cloud, bearerToken: e.target.value })}
                     placeholder="ya29.a0..."
-                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                    className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                   />
                 </div>
               )}
@@ -719,7 +723,7 @@ export function SettingsModal({
                     value={cloud.apiKey}
                     onChange={(e) => setCloud({ ...cloud, apiKey: e.target.value })}
                     placeholder="AIza... / AQ... / sk-..."
-                    className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                    className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                   />
                 </div>
               )}
@@ -738,7 +742,7 @@ export function SettingsModal({
                         ? '留空默认 https://generativelanguage.googleapis.com'
                         : 'https://api.openai.com/v1'
                   }
-                  className="w-full bg-[#0e1014] border border-[#2a303d] rounded-md px-2.5 py-1.5 outline-none"
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                 />
               </div>
 
@@ -774,7 +778,7 @@ export function SettingsModal({
                     (cloud.authMode === 'service-account' && !cloud.serviceAccountPath.trim()) ||
                     (cloud.authMode === 'bearer-token' && !cloud.bearerToken.trim())
                   }
-                  className="py-2 rounded-lg bg-[#1f2430] hover:bg-[#2a3140] disabled:opacity-50 text-zinc-100 font-medium flex items-center justify-center gap-1.5 transition"
+                  className="py-2 rounded-lg bg-[#222226] hover:bg-[#2e2e34] disabled:opacity-50 text-zinc-100 font-medium flex items-center justify-center gap-1.5 transition"
                 >
                   {testingCloud && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>测试连通性</span>
@@ -792,12 +796,12 @@ export function SettingsModal({
 
           {/* 全局下载进度条 */}
           {progress && (
-            <div className="space-y-1 pt-2 border-t border-[#252a35]">
+            <div className="space-y-1 pt-2 border-t border-[#252529]">
               <div className="flex justify-between text-[11px] text-zinc-300">
                 <span className="truncate">{progress.message}</span>
                 <span className="tabular-nums">{progress.percent.toFixed(0)}%</span>
               </div>
-              <div className="h-2 rounded-full bg-[#242936] overflow-hidden">
+              <div className="h-2 rounded-full bg-[#26262b] overflow-hidden">
                 <div
                   style={{ width: `${Math.min(100, progress.percent)}%` }}
                   className="h-full bg-gradient-to-r from-indigo-500 to-teal-400 transition-all"

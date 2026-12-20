@@ -8,10 +8,13 @@ import type {
   CueSessionState,
   DepsStatus,
   ExportRequest,
+  FinalizeRecordingRequest,
+  FinalizeRecordingResult,
   GcloudStatus,
   PptImportResult,
   ProgressEvent,
   Project,
+  RecordSessionInfo,
   TranscribeRequest,
   TranscribeResult,
 } from '../types/project';
@@ -184,13 +187,20 @@ export const backend = {
   saveProject: (project: Project, path: string) =>
     invoke<string>('cmd_save_project', { project, path }),
   loadProject: (path: string) => invoke<Project>('cmd_load_project', { path }),
+  recordStartSession: () => invoke<RecordSessionInfo>('cmd_record_start_session'),
+  recordAppendChunk: (sessionId: string, stream: 'screen' | 'cam' | 'mic', data: Uint8Array) =>
+    invoke<number>('cmd_record_append_chunk', { sessionId, stream, data }),
+  recordDiscardSession: (sessionId: string) =>
+    invoke<void>('cmd_record_discard_session', { sessionId }),
+  recordFinalize: (request: FinalizeRecordingRequest) =>
+    invoke<FinalizeRecordingResult>('cmd_record_finalize', { request }),
   exportVideo: (request: ExportRequest) =>
     invoke<string>('cmd_export_video', { request }),
 };
 
 /** 监听后端进度事件 */
 export async function onProgress(
-  eventName: 'deps-progress' | 'import-progress' | 'export-progress' | 'asr-progress',
+  eventName: 'deps-progress' | 'import-progress' | 'export-progress' | 'asr-progress' | 'record-progress',
   handler: (payload: ProgressEvent) => void
 ): Promise<UnlistenFn> {
   return listen<ProgressEvent>(eventName, (event) => handler(event.payload));

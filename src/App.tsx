@@ -7,10 +7,12 @@ import { ExportModal } from './components/ExportModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MediaBin } from './components/MediaBin';
 import { PreviewCanvas } from './components/PreviewCanvas';
+import { RecordStudioModal } from './components/RecordStudioModal';
 import { SettingsModal } from './components/SettingsModal';
 import { Timeline } from './components/Timeline';
 import { TopToolbar } from './components/TopToolbar';
 import { usePlaybackEngine } from './hooks/usePlaybackEngine';
+import { useI18n } from './lib/i18n';
 import {
   backend,
   isTauriRuntime,
@@ -29,12 +31,22 @@ import { useProjectStore } from './store/useProjectStore';
  */
 export default function App() {
   usePlaybackEngine();
+  const { locale, bi } = useI18n();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'ffmpeg' | 'whisper' | 'cloud'>('ffmpeg');
   const [exportOpen, setExportOpen] = useState(false);
+  const [recordOpen, setRecordOpen] = useState(false);
   const [aiAlignOpen, setAiAlignOpen] = useState(false);
   const [cueStudioOpen, setCueStudioOpen] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+    document.title =
+      locale === 'zh'
+        ? 'LouisFlow — PPT 语音视频剪辑工作室'
+        : 'LouisFlow — PPT & Voice Video Studio';
+  }, [locale]);
 
   const toast = useProjectStore((s) => s.toast);
   const clearToast = useProjectStore((s) => s.clearToast);
@@ -67,9 +79,9 @@ export default function App() {
       if (!path) return;
       const proj = await backend.loadProject(path);
       loadProject(proj, path);
-      showToast('success', `已打开工程「${proj.meta.name}」`);
+      showToast('success', bi(`已打开工程「${proj.meta.name}」`, `Opened project: ${proj.meta.name}`));
     } catch (err) {
-      showToast('error', `打开工程失败：${String(err)}`);
+      showToast('error', bi(`打开工程失败：${String(err)}`, `Failed to open project: ${String(err)}`));
     }
   };
 
@@ -82,9 +94,9 @@ export default function App() {
       if (!targetPath) return;
       const saved = await backend.saveProject(state.project, targetPath);
       markSaved(saved);
-      showToast('success', '工程已保存');
+      showToast('success', bi('工程已保存', 'Project saved'));
     } catch (err) {
-      showToast('error', `保存工程失败：${String(err)}`);
+      showToast('error', bi(`保存工程失败：${String(err)}`, `Failed to save project: ${String(err)}`));
     }
   };
 
@@ -152,7 +164,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#0e1014] text-zinc-100 overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#111113] text-zinc-200 overflow-hidden">
       <TopToolbar
         onOpenProject={handleOpenProject}
         onSaveProject={handleSaveProject}
@@ -160,6 +172,7 @@ export default function App() {
           setSettingsTab('ffmpeg');
           setSettingsOpen(true);
         }}
+        onOpenRecord={() => setRecordOpen(true)}
         onOpenExport={() => setExportOpen(true)}
       />
 
@@ -188,6 +201,14 @@ export default function App() {
         open={cueStudioOpen}
         onClose={() => setCueStudioOpen(false)}
       />
+      <RecordStudioModal
+        open={recordOpen}
+        onClose={() => setRecordOpen(false)}
+        onOpenSettings={() => {
+          setSettingsTab('ffmpeg');
+          setSettingsOpen(true);
+        }}
+      />
       <ExportModal
         open={exportOpen}
         onClose={() => setExportOpen(false)}
@@ -200,25 +221,25 @@ export default function App() {
       {/* 全局悬浮消息提示 */}
       {toast && (
         <div
-          className={`fixed top-14 left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-lg border shadow-xl flex items-center gap-2 text-xs backdrop-blur-md ${
+          className={`fixed top-12 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-md border shadow-2xl flex items-center gap-2 text-xs ${
             toast.type === 'success'
-              ? 'bg-emerald-950/90 border-emerald-500/40 text-emerald-100'
+              ? 'bg-[#18181b] border-emerald-500/40 text-zinc-100'
               : toast.type === 'error'
-                ? 'bg-rose-950/90 border-rose-500/40 text-rose-100'
-                : 'bg-[#1c202a]/95 border-[#343c4e] text-zinc-100'
+                ? 'bg-[#1c1517] border-red-500/45 text-red-100'
+                : 'bg-[#18181b] border-[#323238] text-zinc-100'
           }`}
         >
           {toast.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           ) : toast.type === 'error' ? (
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
           ) : (
-            <Info className="w-4 h-4 text-violet-400 shrink-0" />
+            <Info className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
           )}
           <span className="max-w-[520px]">{toast.text}</span>
           <button
             onClick={clearToast}
-            className="ml-1 opacity-60 hover:opacity-100"
+            className="ml-1 text-zinc-500 hover:text-zinc-200"
           >
             <X className="w-3.5 h-3.5" />
           </button>

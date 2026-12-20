@@ -162,7 +162,25 @@ pub struct AudioClip {
     pub ducking_enabled: bool,
 }
 
-/// 覆盖轨道片段（为画中画 / 水印 Logo 预留）
+/// 覆盖轨画面形状（矩形 / 圆角矩形 / 圆形讲师头像）
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OverlayShape {
+    #[default]
+    Rect,
+    Rounded,
+    Circle,
+}
+
+fn default_overlay_border_radius() -> f32 {
+    0.12
+}
+
+fn default_overlay_border_color() -> String {
+    "#ffffff".to_string()
+}
+
+/// 覆盖轨道片段（画中画 / 讲师头像 / 水印 Logo）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayClip {
@@ -175,6 +193,48 @@ pub struct OverlayClip {
     pub y: f32,
     pub scale: f32,
     pub opacity: f32,
+    #[serde(default)]
+    pub shape: OverlayShape,
+    #[serde(default = "default_overlay_border_radius")]
+    pub border_radius: f32,
+    #[serde(default)]
+    pub border_width: u32,
+    #[serde(default = "default_overlay_border_color")]
+    pub border_color: String,
+}
+
+/// 多路录制会话创建返回
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordSessionInfo {
+    pub session_id: String,
+    pub session_dir: String,
+}
+
+/// 录制结束转码与入轨请求
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeRecordingRequest {
+    pub session_id: String,
+    /// "screen_cam_mic" | "cam_only" | "screen_mic"
+    pub mode: String,
+    pub fps: u32,
+    pub has_screen: bool,
+    pub has_camera: bool,
+    pub has_mic: bool,
+    #[serde(default)]
+    pub camera_shape: OverlayShape,
+}
+
+/// 录制转码完成返回的素材集合
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizeRecordingResult {
+    pub screen_asset: Option<Asset>,
+    pub camera_asset: Option<Asset>,
+    pub mic_asset: Option<Asset>,
+    pub mode: String,
+    pub camera_shape: OverlayShape,
 }
 
 /// 字幕条目（为 Milestone 2 ASR 字幕轨预留）

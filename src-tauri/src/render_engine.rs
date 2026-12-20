@@ -5,11 +5,11 @@ use std::process::Stdio;
 
 use tauri::{AppHandle, Emitter};
 
-use crate::deps_manager::{hidden_command, resolve_ffmpeg};
+use crate::deps_manager::{hidden_command, resolve_ffmpeg, resolve_ffprobe};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Asset, AssetKind, AudioClip, ExportRequest, MotionPreset, OverlayClip, ProgressEvent, Project,
-    SubtitleItem, TransitionType,
+    Asset, AssetKind, AudioClip, ExportRequest, MotionPreset, OverlayClip, OverlayShape,
+    ProgressEvent, Project, SubtitleItem, TransitionType,
 };
 
 /**
@@ -397,8 +397,18 @@ fn run_ffmpeg_export(
         }
     }
 
-    // 1b. 注册覆盖轨输入源（Logo 水印 / 图片叠加 / 画中画视频）
+    // 1b. 注册覆盖轨输入源（Logo 水印 / 图片叠加 / 圆形与圆角人像画中画）
+    struct OverlayExtraInputs {
+        ov_w: u32,
+        ov_h: u32,
+        mask_idx: Option<usize>,
+        border_idx: Option<usize>,
+    }
     let overlay_input_start_idx = video_segs.len();
+    let mut next_input_idx = overlay_input_start_idx;
+    let mut overlay_extras: Vec<OverlayExtraInputs> = Vec::with_capacity(overlay_clips.len());
+    let mut _overlay_temp_files: Vec<tempfile::NamedTempFile> = Vec::new();
+
     for (oc, asset) in &overlay_clips {
         if asset.kind == AssetKind::Video {
             args.push("-i".into());
@@ -414,10 +424,62 @@ fn run_ffmpeg_export(
             args.push("-i".into());
             args.push(asset.path.clone());
         }
+        next_input_idx += 1;
+    }
+
+    // 1c. 为需要圆形/圆角裁切或描边的覆盖轨生成静态抗锯齿蒙版与边框环输入
+    for (oc, asset) in &overlay_clips {
+        let ov_w = ((width as f32 * oc.scale.clamp(0.05, 1.0)).round() as u32).max(24) & !1;
+        let ov_h = if oc.shape == OverlayShape::Circle {
+            ov_w
+        } else if let Some((sw, sh)) = probe_media_dimensions(Path::new(&asset.path), asset) {
+            ((ov_w as f64 * (sh as f64 / sw.max(1) as f64)).round() as u32).max(24) & !1
+        } else {
+            ((ov_w as f64 * 9.0 / 16.0).round() as u32).max(24) & !1
+        };
+
+        let mask_idx = if oc.shape != OverlayShape::Rect {
+            let mask_file = write_overlay_mask_pgm(ov_w, ov_h, oc.shape, oc.border_radius)?;
+            args.push("-i".into());
+            args.push(mask_file.path().to_string_lossy().to_string());
+            _overlay_temp_files.push(mask_file);
+            let idx = next_input_idx;
+            next_input_idx += 1;
+            Some(idx)
+        } else {
+            None
+        };
+
+        let scaled_bw = ((oc.border_width as f32) * (width as f32 / 1920.0)).round() as u32;
+        let border_idx = if oc.border_width > 0 && scaled_bw > 0 {
+            let border_file = write_overlay_border_pam(
+                ov_w,
+                ov_h,
+                oc.shape,
+                oc.border_radius,
+                scaled_bw.max(1),
+                &oc.border_color,
+            )?;
+            args.push("-i".into());
+            args.push(border_file.path().to_string_lossy().to_string());
+            _overlay_temp_files.push(border_file);
+            let idx = next_input_idx;
+            next_input_idx += 1;
+            Some(idx)
+        } else {
+            None
+        };
+
+        overlay_extras.push(OverlayExtraInputs {
+            ov_w,
+            ov_h,
+            mask_idx,
+            border_idx,
+        });
     }
 
     // 2. 注册音频输入源
-    let audio_input_start_idx = overlay_input_start_idx + overlay_clips.len();
+    let audio_input_start_idx = next_input_idx;
     for (_clip, asset, _is_bgm) in &audio_clips {
         args.push("-i".into());
         args.push(asset.path.clone());
@@ -537,30 +599,76 @@ fn run_ffmpeg_export(
         format!("[{current_label}]")
     };
 
-    // 5b-1. 叠加覆盖轨（Logo 水印 / 图片叠加 / 外部视频画中画），位于主画面之上、字幕之下
+    // 5b-1. 叠加覆盖轨（Logo 水印 / 图片叠加 / 圆形与圆角人像画中画），位于主画面之上、字幕之下
     let mut composed_v_label = stitched_v_label;
     for (k, (oc, asset)) in overlay_clips.iter().enumerate() {
         let in_idx = overlay_input_start_idx + k;
-        let ov_w = ((width as f32 * oc.scale.clamp(0.05, 1.0)).round() as u32).max(24) & !1;
+        let extra = &overlay_extras[k];
+        let ov_w = extra.ov_w;
+        let ov_h = extra.ov_h;
         let alpha = oc.opacity.clamp(0.05, 1.0);
         let start_s = oc.start_ms as f64 / 1000.0;
         let end_s = (oc.start_ms + oc.duration_ms) as f64 / 1000.0;
         let dur_s = oc.duration_ms as f64 / 1000.0;
 
+        let ov_base_lbl = format!("[ovb{k}]");
+        let ov_shaped_lbl = format!("[ovs{k}]");
         let ov_lbl = format!("[ov{k}]");
         let out_lbl = format!("[vo{k}]");
         let x_expr = format!("(W*{:.4}-w/2)", oc.x.clamp(0.0, 1.0));
         let y_expr = format!("(H*{:.4}-h/2)", oc.y.clamp(0.0, 1.0));
 
+        // 尺寸缩放（圆形先按短边居中裁为 1:1，圆角按目标宽高精确匹配蒙版）
+        let scale_expr = match oc.shape {
+            OverlayShape::Circle => format!("crop='min(iw,ih)':'min(iw,ih)',scale={ov_w}:{ov_w}"),
+            OverlayShape::Rounded => format!("scale={ov_w}:{ov_h}"),
+            OverlayShape::Rect => {
+                if extra.border_idx.is_some() {
+                    format!("scale={ov_w}:{ov_h}")
+                } else {
+                    format!("scale={ov_w}:-2")
+                }
+            }
+        };
+
         if asset.kind == AssetKind::Video {
             filters.push(format!(
-                "[{in_idx}:v]scale={ov_w}:-2,format=rgba,colorchannelmixer=aa={alpha:.3},\
-                 trim=duration={dur_s:.3},setpts=PTS-STARTPTS+{start_s:.3}/TB{ov_lbl}"
+                "[{in_idx}:v]{scale_expr},format=rgba,\
+                 trim=duration={dur_s:.3},setpts=PTS-STARTPTS+{start_s:.3}/TB{ov_base_lbl}"
             ));
         } else {
             filters.push(format!(
-                "[{in_idx}:v]scale={ov_w}:-2,format=rgba,colorchannelmixer=aa={alpha:.3},\
-                 setpts=PTS-STARTPTS+{start_s:.3}/TB{ov_lbl}"
+                "[{in_idx}:v]{scale_expr},format=rgba,\
+                 setpts=PTS-STARTPTS+{start_s:.3}/TB{ov_base_lbl}"
+            ));
+        }
+
+        // 若启用圆形或圆角蒙版，使用高速静态灰度蒙版 alphamerge 裁切出抗锯齿透明通道
+        let masked_lbl = if let Some(m_idx) = extra.mask_idx {
+            let m_lbl = format!("[ovm{k}]");
+            filters.push(format!("[{m_idx}:v]format=gray{m_lbl}"));
+            filters.push(format!(
+                "{ov_base_lbl}{m_lbl}alphamerge{ov_shaped_lbl}"
+            ));
+            ov_shaped_lbl
+        } else {
+            ov_base_lbl
+        };
+
+        // 若启用边框描边，将静态抗锯齿描边环叠加在裁切后的画面上，再统一应用不透明度
+        if let Some(b_idx) = extra.border_idx {
+            let b_lbl = format!("[ovbd{k}]");
+            let merged_lbl = format!("[ovmg{k}]");
+            filters.push(format!("[{b_idx}:v]format=rgba{b_lbl}"));
+            filters.push(format!(
+                "{masked_lbl}{b_lbl}overlay=0:0:shortest=0{merged_lbl}"
+            ));
+            filters.push(format!(
+                "{merged_lbl}colorchannelmixer=aa={alpha:.3}{ov_lbl}"
+            ));
+        } else {
+            filters.push(format!(
+                "{masked_lbl}colorchannelmixer=aa={alpha:.3}{ov_lbl}"
             ));
         }
 
@@ -800,4 +908,154 @@ fn run_ffmpeg_export(
 
     emit(100.0, "导出完成！", true);
     Ok(req.output_path.clone())
+}
+
+/// 探测覆盖轨素材的原始像素宽高（优先读取 Asset 元数据，缺失时调用 ffprobe）
+fn probe_media_dimensions(path: &Path, asset: &Asset) -> Option<(u32, u32)> {
+    if let (Some(w), Some(h)) = (asset.width, asset.height) {
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    if asset.kind == AssetKind::Image {
+        if let Some(dims) = crate::project_store::probe_image_dimensions(path) {
+            return Some(dims);
+        }
+    }
+    let ffprobe = resolve_ffprobe()?;
+    let output = hidden_command(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=s=x:p=0",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next()?.trim();
+    let mut parts = line.split('x');
+    let w = parts.next()?.trim().parse::<u32>().ok()?;
+    let h = parts.next()?.trim().parse::<u32>().ok()?;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// 解析 #RRGGBB 十六进制颜色
+fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() == 6 {
+        let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(255);
+        let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(255);
+        let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(255);
+        return (r, g, b);
+    }
+    (255, 255, 255)
+}
+
+/// 计算像素点到形状边界的有符号距离（负值在内部，正值在外部）
+#[inline]
+fn shape_sdf(px: f32, py: f32, w: f32, h: f32, shape: OverlayShape, border_radius: f32) -> f32 {
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let dx = (px - cx).abs();
+    let dy = (py - cy).abs();
+    match shape {
+        OverlayShape::Circle => {
+            let r = w.min(h) * 0.5;
+            (dx * dx + dy * dy).sqrt() - r
+        }
+        OverlayShape::Rounded => {
+            let r = (w.min(h) * border_radius.clamp(0.0, 0.5)).min(w.min(h) * 0.5);
+            let qx = dx - (cx - r);
+            let qy = dy - (cy - r);
+            let out_len = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+            let in_dist = qx.max(qy).min(0.0);
+            out_len + in_dist - r
+        }
+        OverlayShape::Rect => {
+            let qx = dx - cx;
+            let qy = dy - cy;
+            let out_len = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+            out_len + qx.max(qy).min(0.0)
+        }
+    }
+}
+
+/// 生成抗锯齿灰度 Alpha 蒙版（P5 PGM 格式，FFmpeg 原生高速解码）
+fn write_overlay_mask_pgm(
+    w: u32,
+    h: u32,
+    shape: OverlayShape,
+    border_radius: f32,
+) -> AppResult<tempfile::NamedTempFile> {
+    let file = tempfile::Builder::new()
+        .suffix(".pgm")
+        .tempfile()
+        .map_err(|e| AppError::Render(format!("创建覆盖轨蒙版临时文件失败：{e}")))?;
+    let header = format!("P5\n{w} {h}\n255\n");
+    let mut buf = Vec::with_capacity(header.len() + (w * h) as usize);
+    buf.extend_from_slice(header.as_bytes());
+    let wf = w as f32;
+    let hf = h as f32;
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let d = shape_sdf(px, py, wf, hf, shape, border_radius);
+            // 1.5px 平滑羽化抗锯齿过渡
+            let cov = (0.5 - d / 1.5).clamp(0.0, 1.0);
+            buf.push((cov * 255.0).round() as u8);
+        }
+    }
+    std::fs::write(file.path(), buf)?;
+    Ok(file)
+}
+
+/// 生成抗锯齿 RGBA 描边环（P7 PAM RGB_ALPHA 格式，FFmpeg 原生支持透明通道）
+fn write_overlay_border_pam(
+    w: u32,
+    h: u32,
+    shape: OverlayShape,
+    border_radius: f32,
+    border_width: u32,
+    hex_color: &str,
+) -> AppResult<tempfile::NamedTempFile> {
+    let file = tempfile::Builder::new()
+        .suffix(".pam")
+        .tempfile()
+        .map_err(|e| AppError::Render(format!("创建覆盖轨描边临时文件失败：{e}")))?;
+    let (r, g, b) = parse_hex_rgb(hex_color);
+    let header = format!(
+        "P7\nWIDTH {w}\nHEIGHT {h}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
+    );
+    let mut buf = Vec::with_capacity(header.len() + (w * h * 4) as usize);
+    buf.extend_from_slice(header.as_bytes());
+    let wf = w as f32;
+    let hf = h as f32;
+    let bw = border_width as f32;
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let d = shape_sdf(px, py, wf, hf, shape, border_radius);
+            // 外边缘 d <= 0 且内边缘 d >= -bw 的环形区域
+            let outer_cov = (0.5 - d / 1.5).clamp(0.0, 1.0);
+            let inner_cov = (0.5 + (d + bw) / 1.5).clamp(0.0, 1.0);
+            let a = (outer_cov * inner_cov * 255.0).round() as u8;
+            buf.push(r);
+            buf.push(g);
+            buf.push(b);
+            buf.push(a);
+        }
+    }
+    std::fs::write(file.path(), buf)?;
+    Ok(file)
 }

@@ -7,6 +7,7 @@ mod gcp_auth;
 mod models;
 mod ppt_engine;
 mod project_store;
+mod record_engine;
 mod render_engine;
 
 use tauri::{AppHandle, State};
@@ -14,8 +15,9 @@ use tauri::{AppHandle, State};
 use cue_engine::CueManager;
 use error::AppResult;
 use models::{
-    Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest, GcloudStatus,
-    PptImportResult, Project, TranscribeRequest, TranscribeResult,
+    Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest, FinalizeRecordingRequest,
+    FinalizeRecordingResult, GcloudStatus, PptImportResult, Project, RecordSessionInfo,
+    TranscribeRequest, TranscribeResult,
 };
 
 /**
@@ -201,6 +203,45 @@ async fn cmd_load_project(path: String) -> AppResult<Project> {
     project_store::load_project(path)
 }
 
+/// 创建多路同步录制会话目录
+#[tauri::command]
+async fn cmd_record_start_session() -> AppResult<RecordSessionInfo> {
+    tokio::task::spawn_blocking(record_engine::start_recording_session)
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 追加写入录制分片（screen / cam / mic）
+#[tauri::command]
+async fn cmd_record_append_chunk(
+    session_id: String,
+    stream: String,
+    data: Vec<u8>,
+) -> AppResult<u64> {
+    tokio::task::spawn_blocking(move || {
+        record_engine::append_recording_chunk(&session_id, &stream, &data)
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 取消并清理录制会话临时文件
+#[tauri::command]
+async fn cmd_record_discard_session(session_id: String) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || record_engine::discard_recording_session(&session_id))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 停止录制并执行 FFmpeg CFR 转码，返回可直接铺轨的标准素材
+#[tauri::command]
+async fn cmd_record_finalize(
+    app: AppHandle,
+    request: FinalizeRecordingRequest,
+) -> AppResult<FinalizeRecordingResult> {
+    record_engine::finalize_recording_session(app, request).await
+}
+
 /// 执行时间轴到 MP4 视频的离线渲染导出
 #[tauri::command]
 async fn cmd_export_video(app: AppHandle, request: ExportRequest) -> AppResult<String> {
@@ -237,6 +278,10 @@ pub fn run() {
             cmd_import_audio,
             cmd_save_project,
             cmd_load_project,
+            cmd_record_start_session,
+            cmd_record_append_chunk,
+            cmd_record_discard_session,
+            cmd_record_finalize,
             cmd_export_video,
         ])
         .run(tauri::generate_context!())

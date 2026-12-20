@@ -92,6 +92,8 @@ export interface AudioClip {
   duckingEnabled: boolean;
 }
 
+export type OverlayShape = 'rect' | 'rounded' | 'circle';
+
 export interface OverlayClip {
   id: string;
   assetId: string;
@@ -102,6 +104,35 @@ export interface OverlayClip {
   y: number;
   scale: number;
   opacity: number;
+  shape?: OverlayShape;
+  borderRadius?: number;
+  borderWidth?: number;
+  borderColor?: string;
+}
+
+export type RecordingMode = 'screen_cam_mic' | 'cam_only' | 'screen_mic';
+
+export interface RecordSessionInfo {
+  sessionId: string;
+  sessionDir: string;
+}
+
+export interface FinalizeRecordingRequest {
+  sessionId: string;
+  mode: RecordingMode;
+  fps: number;
+  hasScreen: boolean;
+  hasCamera: boolean;
+  hasMic: boolean;
+  cameraShape?: OverlayShape;
+}
+
+export interface FinalizeRecordingResult {
+  screenAsset?: Asset | null;
+  cameraAsset?: Asset | null;
+  micAsset?: Asset | null;
+  mode: RecordingMode;
+  cameraShape: OverlayShape;
 }
 
 export interface SubtitleItem {
