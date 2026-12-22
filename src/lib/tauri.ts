@@ -4,6 +4,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 
 import type {
   Asset,
+  AutosaveSnapshot,
   CloudApiConfig,
   CueSessionState,
   DepsStatus,
@@ -289,6 +290,10 @@ export const backend = {
   relinkMissingAssets: (missing: string[], searchDir: string) =>
     invoke<RelinkPair[]>('cmd_relink_missing_assets', { missing, searchDir }),
   revealPath: (path: string) => invoke<string>('cmd_reveal_path', { path }),
+  saveAutosave: (project: Project, projectPath: string | null) =>
+    invoke<string>('cmd_save_autosave', { project, projectPath }),
+  loadAutosave: () => invoke<AutosaveSnapshot | null>('cmd_load_autosave'),
+  clearAutosave: () => invoke<void>('cmd_clear_autosave'),
   checkTtsEnv: () => invoke<TtsEnvStatus>('cmd_check_tts_env'),
   installTtsRuntime: (target: 'sherpa' | 'edge' | 'all', mirror = '') =>
     invoke<TtsEnvStatus>('cmd_install_tts_runtime', { target, mirror }),

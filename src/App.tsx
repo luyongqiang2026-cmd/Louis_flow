@@ -133,37 +133,65 @@ export default function App() {
   }, []);
 
   // 启动时自动检测依赖状态 + 检查是否存在未保存崩溃恢复快照
+  // 优先读取后端应用数据目录的 JSON 快照（无配额限制），并兼容迁移旧版 localStorage 快照
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(AUTOSAVE_KEY);
-      if (raw) {
+    let disposed = false;
+    const restoreFromLocal = () => {
+      try {
+        const raw = localStorage.getItem(AUTOSAVE_KEY);
+        if (!raw) return;
         const parsed = JSON.parse(raw) as { savedAt?: string; project?: Project };
-        if (parsed?.project?.timeline && (parsed.project.timeline.mainTrack.length > 0 || parsed.project.assets.length > 0)) {
+        if (
+          parsed?.project?.timeline &&
+          (parsed.project.timeline.mainTrack.length > 0 || parsed.project.assets.length > 0)
+        ) {
           setRecoverableAutosave({ savedAt: parsed.savedAt || '', project: parsed.project });
         }
+      } catch {
+        // ignore invalid autosave
       }
-    } catch {
-      // ignore invalid autosave
+    };
+    if (isTauriRuntime()) {
+      backend
+        .loadAutosave()
+        .then((snap) => {
+          if (disposed) return;
+          if (snap?.project?.timeline) {
+            setRecoverableAutosave({ savedAt: snap.savedAt || '', project: snap.project });
+          } else {
+            restoreFromLocal();
+          }
+        })
+        .catch(restoreFromLocal);
+    } else {
+      restoreFromLocal();
     }
     if (!isTauriRuntime()) return;
     backend
       .checkDeps()
       .then(setDepsStatus)
       .catch(() => {});
+    return () => {
+      disposed = true;
+    };
   }, [setDepsStatus]);
 
-  // 每 30 秒自动保存未保存工程快照至 localStorage（防崩溃丢稿）
+  // 每 30 秒自动保存未保存工程快照：桌面端写入后端 JSON 快照，浏览器调试模式退回 localStorage
   useEffect(() => {
     const timer = window.setInterval(() => {
       const st = useProjectStore.getState();
       if (!st.dirty) return;
-      try {
-        localStorage.setItem(
-          AUTOSAVE_KEY,
-          JSON.stringify({ savedAt: new Date().toLocaleTimeString(), project: st.project })
-        );
-      } catch {
-        // ignore storage quota errors
+      if (isTauriRuntime()) {
+        backend.saveAutosave(st.project, st.projectFilePath).catch(() => {});
+      } else {
+        try {
+          localStorage.setItem(
+            AUTOSAVE_KEY,
+            JSON.stringify({ savedAt: new Date().toLocaleTimeString(), project: st.project })
+          );
+        } catch {
+          // ignore storage quota errors
+        }
       }
     }, 30_000);
     return () => window.clearInterval(timer);
@@ -209,6 +237,8 @@ export default function App() {
       if (!targetPath) return;
       const saved = await backend.saveProject(state.project, targetPath);
       markSaved(saved);
+      // 正式保存成功后清理崩溃恢复快照（后端 JSON + 旧版 localStorage）
+      backend.clearAutosave().catch(() => {});
       try { localStorage.removeItem(AUTOSAVE_KEY); } catch {}
       showToast('success', bi('工程已保存', 'Project saved'));
     } catch (err) {
@@ -345,6 +375,8 @@ export default function App() {
                 const restored = recoverableAutosave.project;
                 loadProject(restored, null);
                 setRecoverableAutosave(null);
+                backend.clearAutosave().catch(() => {});
+                try { localStorage.removeItem(AUTOSAVE_KEY); } catch {}
                 checkMissingAssets(restored);
                 showToast('success', bi('已从自动快照恢复工程', 'Project restored from autosave'));
               }}
@@ -355,6 +387,7 @@ export default function App() {
             <button
               onClick={() => {
                 setRecoverableAutosave(null);
+                backend.clearAutosave().catch(() => {});
                 try { localStorage.removeItem(AUTOSAVE_KEY); } catch {}
               }}
               className="px-2 py-0.5 rounded bg-[#222226] text-zinc-300 hover:text-white"

@@ -409,6 +409,13 @@ export interface RelinkPair {
   newPath: string;
 }
 
+/** 自动保存快照（后端应用数据目录 JSON，用于崩溃恢复） */
+export interface AutosaveSnapshot {
+  savedAt: string;
+  projectPath?: string | null;
+  project: Project;
+}
+
 /** 选中项类型（驱动右侧属性面板） */
 export type Selection =
   | { kind: 'none' }
