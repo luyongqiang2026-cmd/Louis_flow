@@ -158,8 +158,8 @@ export function PreviewCanvas() {
   useEffect(() => {
     const validPaths = new Set<string>();
     for (const asset of project.assets) {
+      validPaths.add(asset.path);
       if (asset.kind === 'video') {
-        validPaths.add(asset.path);
         ensureVideo(asset.id);
       }
     }
@@ -170,6 +170,14 @@ export function PreviewCanvas() {
         v.removeAttribute('src');
         v.load();
         videoCacheRef.current.delete(path);
+      }
+    });
+    // 同步清理已删除素材的图片缓存，避免切换/删除后仍占用内存或复用过旧图片
+    imgCacheRef.current.forEach((img, path) => {
+      if (!validPaths.has(path)) {
+        img.onload = null;
+        img.src = '';
+        imgCacheRef.current.delete(path);
       }
     });
   }, [project.assets]);
@@ -192,8 +200,21 @@ export function PreviewCanvas() {
         return;
       }
 
-      // 定位当前指针所在的主轨片段
-      let idx = spans.findIndex((s) => playheadMs >= s.startMs && playheadMs < s.endMs);
+      // 计算某一段切出转场的有效时长（与导出一致：不超过前后段时长的一半）
+      const transitionTailMs = (i: number): number => {
+        const sp = spans[i];
+        const nx = spans[i + 1];
+        if (!nx) return 0;
+        const cfg = sp.kind === 'cover' ? project.cover.transition : sp.clip?.transitionOut;
+        if (!cfg || cfg.type === 'none' || cfg.durationMs <= 0) return 0;
+        const dur = Math.min(cfg.durationMs, sp.durationMs / 2, nx.durationMs / 2);
+        return dur >= 80 ? dur : 0;
+      };
+
+      // 定位当前指针所在的主轨片段：切点后转场时长内仍以当前段作为转场起始画面
+      let idx = spans.findIndex(
+        (s, i) => playheadMs >= s.startMs && playheadMs < s.endMs + transitionTailMs(i)
+      );
       if (idx === -1) idx = spans.length - 1;
       const current = spans[idx];
       const justSwitched = prevSpanIdRef.current !== current.id;
@@ -309,9 +330,11 @@ export function PreviewCanvas() {
           current.durationMs / 2,
           nextSpan.durationMs / 2
         );
-        const transStart = current.endMs - clampedDur;
-        if (playheadMs >= transStart && clampedDur >= 80) {
+        // 与导出一致：转场在切点（current.endMs）之后开始，持续 clampedDur（切点前不再提前播放）
+        const transStart = current.endMs;
+        if (clampedDur >= 80 && playheadMs >= transStart && playheadMs < transStart + clampedDur) {
           inTransition = true;
+          // 进度按 clampedDur 归一；last edge 允许播放到结尾
           transProgress = Math.max(0, Math.min(1, (playheadMs - transStart) / clampedDur));
         }
       }
@@ -347,17 +370,22 @@ export function PreviewCanvas() {
         const localMs = playheadMs - current.startMs;
         for (const kf of current.clip.zoomKeyframes) {
           if (localMs >= kf.startMs && localMs <= kf.endMs && kf.zoom > 1.01) {
-            const ramp = Math.min(350, Math.max(80, (kf.endMs - kf.startMs) * 0.25));
-            let ease = 1;
-            if (localMs - kf.startMs < ramp) {
-              ease = (localMs - kf.startMs) / ramp;
-            } else if (kf.endMs - localMs < ramp) {
-              ease = (kf.endMs - localMs) / ramp;
-            }
-            const smooth = ease * ease * (3 - 2 * ease);
-            focusScale = 1 + (kf.zoom - 1) * smooth;
-            focusX = Math.max(0, Math.min(1, kf.centerX));
-            focusY = Math.max(0, Math.min(1, kf.centerY));
+            // 与导出 build_focus_zoom_filter 的线性 ramp 保持一致：
+            // tr = max(50ms, min(max(transitionMs, 80ms), duration / 2.2))
+            const trMs = Math.max(
+              50,
+              Math.min(
+                Math.max(kf.transitionMs ?? 320, 80),
+                (kf.endMs - kf.startMs) / 2.2
+              )
+            );
+            const rise = Math.min(Math.max((localMs - kf.startMs) / trMs, 0), 1);
+            const fall = Math.min(Math.max((kf.endMs - localMs) / trMs, 0), 1);
+            const smooth = rise * fall;
+            const zoom = Math.max(1.1, Math.min(3.0, kf.zoom));
+            focusScale = 1 + (zoom - 1) * smooth;
+            focusX = Math.max(0.1, Math.min(0.9, kf.centerX));
+            focusY = Math.max(0.1, Math.min(0.9, kf.centerY));
             break;
           }
         }
@@ -591,10 +619,13 @@ export function PreviewCanvas() {
       // 实时渲染隐私打码与画面标注（blur / box / arrow / text）
       for (const ann of project.timeline.annotationTrack ?? []) {
         if (playheadMs < ann.startMs || playheadMs > ann.startMs + ann.durationMs) continue;
-        const ax = Math.max(0, Math.min(1, ann.x)) * cw;
-        const ay = Math.max(0, Math.min(1, ann.y)) * ch;
         const aw = Math.max(0.02, Math.min(1, ann.width)) * cw;
         const ah = Math.max(0.02, Math.min(1, ann.height)) * ch;
+        // 与导出统一为中心锚点（导出 bx = x*w - bw/2, by = y*h - bh/2），并限制在画布内
+        const annCenterX = Math.max(0, Math.min(1, ann.x)) * cw;
+        const annCenterY = Math.max(0, Math.min(1, ann.y)) * ch;
+        const ax = Math.max(0, Math.min(cw - aw, annCenterX - aw / 2));
+        const ay = Math.max(0, Math.min(ch - ah, annCenterY - ah / 2));
         const color = ann.color || '#ef4444';
         const strokeW = Math.max(2, (ann.strokeWidth || 4) * (cw / 1920));
 
@@ -603,7 +634,19 @@ export function PreviewCanvas() {
           ctx.beginPath();
           ctx.roundRect(ax, ay, aw, ah, 6);
           ctx.clip();
-          const blurPx = Math.max(6, Math.round((ann.blurStrength || 22) * (cw / 1280)));
+          // 与导出 boxblur 半径基准统一：min(blurStrength, bw/4, bh/4) 按导出像素计算后换算到画布像素
+          const scaleToProject = cw / Math.max(1, project.meta.width);
+          const bwExport = aw / scaleToProject;
+          const bhExport = ah / scaleToProject;
+          const radiusExport = Math.max(
+            2,
+            Math.min(
+              Math.max(4, Math.min(40, ann.blurStrength || 22)),
+              bwExport / 4,
+              bhExport / 4
+            )
+          );
+          const blurPx = Math.max(1, radiusExport * scaleToProject);
           ctx.filter = `blur(${blurPx}px)`;
           ctx.drawImage(canvas, 0, 0);
           ctx.filter = 'none';
@@ -623,6 +666,7 @@ export function PreviewCanvas() {
           ctx.strokeRect(ax, ay, aw, ah);
           ctx.restore();
         } else {
+          // 文字/箭头标注与导出一致以 (x, y) 为中心锚点绘制胶囊
           const label =
             ann.kind === 'arrow'
               ? `➜ ${ann.text || ''}`.trim()
@@ -635,17 +679,19 @@ export function PreviewCanvas() {
           const padY = 6;
           const pillW = textW + padX * 2;
           const pillH = fontSize + padY * 2;
+          const pillLeft = Math.max(0, Math.min(cw - pillW, annCenterX - pillW / 2));
+          const pillTop = Math.max(0, Math.min(ch - pillH, annCenterY - pillH / 2));
           ctx.fillStyle = 'rgba(9, 9, 11, 0.78)';
           ctx.strokeStyle = color;
           ctx.lineWidth = Math.max(1.5, strokeW * 0.6);
           ctx.beginPath();
-          ctx.roundRect(ax, ay, pillW, pillH, 8);
+          ctx.roundRect(pillLeft, pillTop, pillW, pillH, 8);
           ctx.fill();
           ctx.stroke();
           ctx.fillStyle = '#ffffff';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText(label, ax + padX, ay + pillH / 2);
+          ctx.fillText(label, pillLeft + padX, pillTop + pillH / 2);
           ctx.restore();
         }
       }
@@ -762,7 +808,7 @@ export function PreviewCanvas() {
     assetMap,
   ]);
 
-  // 组件卸载时释放缓存的 video 解码实例
+  // 组件卸载时释放缓存的 video 解码实例与图片缓存
   useEffect(() => {
     return () => {
       videoCacheRef.current.forEach((v) => {
@@ -771,6 +817,11 @@ export function PreviewCanvas() {
         v.load();
       });
       videoCacheRef.current.clear();
+      imgCacheRef.current.forEach((img) => {
+        img.onload = null;
+        img.src = '';
+      });
+      imgCacheRef.current.clear();
     };
   }, []);
 

@@ -273,6 +273,10 @@ export interface TranscribeRequest {
   subtitleFontSize: number;
   subtitleColor: string;
   subtitleBgOpacity: number;
+  /** 音频倍速（默认 1.0） */
+  speed?: number;
+  /** 可选任务取消标识 */
+  jobId?: string | null;
 }
 
 export interface SlideAlignmentResult {
@@ -295,6 +299,8 @@ export interface ExportRequest {
   encoder: string;
   quality: number;
   exportVerticalCompanion?: boolean;
+  /** 可选任务取消标识（供「取消导出」按钮调用 cmd_cancel_job） */
+  jobId?: string | null;
 }
 
 export interface ProgressEvent {

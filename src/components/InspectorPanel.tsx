@@ -871,13 +871,23 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                         showToast('info', bi('未检测到超过 0.45 秒的明显气口/静音段', 'No silence gaps (>0.45s) detected'));
                       } else {
                         const kept = removeVoiceSilences(selectedAudio.id, silences);
-                        showToast(
-                          'success',
-                          bi(
-                            `已自动切除 ${silences.length} 处静音气口，保留 ${kept} 段紧凑人声！`,
-                            `Removed ${silences.length} silence gap(s), kept ${kept} tight clip(s)!`
-                          )
-                        );
+                        if (kept === 0) {
+                          showToast(
+                            'info',
+                            bi(
+                              '检测到的静音气口无需剪除（片段过短或已足够紧凑）',
+                              'Detected silence gaps do not need trimming'
+                            )
+                          );
+                        } else {
+                          showToast(
+                            'success',
+                            bi(
+                              `已自动切除 ${silences.length} 处静音气口，保留 ${kept} 段紧凑人声！`,
+                              `Removed ${silences.length} silence gap(s), kept ${kept} tight clip(s)!`
+                            )
+                          );
+                        }
                       }
                     } catch (err) {
                       showToast('error', bi(`静音检测失败：${String(err)}`, `Silence detection failed: ${String(err)}`));

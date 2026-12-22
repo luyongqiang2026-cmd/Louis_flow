@@ -110,6 +110,17 @@ export default function App() {
     try {
       const path = await pickProjectOpenPath();
       if (!path) return;
+      if (
+        useProjectStore.getState().dirty &&
+        !window.confirm(
+          bi(
+            '当前工程有未保存的修改，打开其他工程将丢失这些修改，确定继续吗？',
+            'The current project has unsaved changes. Opening another project will discard them. Continue?'
+          )
+        )
+      ) {
+        return;
+      }
       const proj = await backend.loadProject(path);
       loadProject(proj, path);
       showToast('success', bi(`已打开工程「${proj.meta.name}」`, `Opened project: ${proj.meta.name}`));
@@ -152,11 +163,29 @@ export default function App() {
     }
   };
 
+  // 将滑块拖拽 / 文本输入等无历史记录的连续交互在结束时统一压入一条历史记录
+  useEffect(() => {
+    const flush = () => useProjectStore.getState().flushHistory();
+    window.addEventListener('pointerup', flush);
+    window.addEventListener('blur', flush);
+    document.addEventListener('focusout', flush);
+    return () => {
+      window.removeEventListener('pointerup', flush);
+      window.removeEventListener('blur', flush);
+      document.removeEventListener('focusout', flush);
+    };
+  }, []);
+
   // 全局剪辑快捷键
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const isFormField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      // 输入框内仅放行全局保存/撤销/重做快捷键，其余编辑按键交给输入控件自身处理
+      const allowInField = mod && (key === 's' || key === 'z' || key === 'y');
+      if (isFormField && !allowInField) return;
 
       const s = useProjectStore.getState();
       if (e.code === 'Space') {

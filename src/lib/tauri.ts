@@ -280,6 +280,7 @@ export const backend = {
     invoke<SlidesTtsResult>('cmd_synthesize_slides_tts', { request }),
   exportVideo: (request: ExportRequest) =>
     invoke<string>('cmd_export_video', { request }),
+  cancelJob: (jobId: string) => invoke<boolean>('cmd_cancel_job', { jobId }),
 };
 
 /** 监听后端进度事件 */

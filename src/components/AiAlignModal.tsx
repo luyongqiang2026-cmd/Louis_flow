@@ -9,7 +9,7 @@ import {
 
 import { useI18n } from '../lib/i18n';
 import { backend, onProgress } from '../lib/tauri';
-import { audioClipDuration, formatTimecode } from '../lib/time';
+import { audioClipDuration, formatTimecode, uid } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 import type { ProgressEvent } from '../types/project';
 
@@ -46,6 +46,7 @@ export function AiAlignModal({
   const [replaceExisting, setReplaceExisting] = useState(true);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -123,6 +124,8 @@ export function AiAlignModal({
     });
 
     setRunning(true);
+    const jobId = uid('asrjob');
+    setActiveJobId(jobId);
     setProgress({ task: 'asr', percent: 3, message: bi('正在初始化识别任务...', 'Initializing transcription...'), done: false });
     try {
       const res = await backend.transcribeAndAlign({
@@ -131,6 +134,8 @@ export function AiAlignModal({
         trimInMs: targetClip.trimInMs,
         trimOutMs: targetClip.trimOutMs,
         language,
+        speed: targetClip.speed ?? 1,
+        jobId,
         modelId: depsStatus?.activeWhisperModel ?? null,
         slideTexts,
         computeAlignment: computeAlignment && slideTexts.length > 0,
@@ -155,9 +160,28 @@ export function AiAlignModal({
       );
       onClose();
     } catch (err) {
-      showToast('error', bi(`识别失败：${String(err)}`, `Transcription failed: ${String(err)}`));
+      if (String(err).includes('取消')) {
+        showToast('info', bi('已取消识别任务', 'Transcription cancelled'));
+      } else {
+        showToast('error', bi(`识别失败：${String(err)}`, `Transcription failed: ${String(err)}`));
+      }
     } finally {
       setRunning(false);
+      setActiveJobId(null);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!activeJobId) return;
+    try {
+      await backend.cancelJob(activeJobId);
+      setProgress((prev) =>
+        prev
+          ? { ...prev, message: bi('正在取消识别任务...', 'Cancelling transcription...') }
+          : prev
+      );
+    } catch (err) {
+      showToast('error', bi(`取消失败：${String(err)}`, `Cancel failed: ${String(err)}`));
     }
   };
 
@@ -310,6 +334,16 @@ export function AiAlignModal({
                 />
               </div>
             </div>
+          )}
+
+          {running && (
+            <button
+              onClick={handleCancel}
+              className="w-full py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-200 text-xs font-medium flex items-center justify-center gap-1.5 transition"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>{bi('取消识别', 'Cancel Transcription')}</span>
+            </button>
           )}
 
           <button

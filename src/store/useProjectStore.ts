@@ -6,7 +6,7 @@ import {
   repackLinkedAudio,
   splitAudioClipAt,
 } from '../lib/alignment';
-import { buildMainSpans, computeTotalDurationMs, uid } from '../lib/time';
+import { audioClipDuration, buildMainSpans, computeTotalDurationMs, uid } from '../lib/time';
 import type {
   AnnotationClip,
   AnnotationKind,
@@ -74,12 +74,70 @@ export function createEmptyProject(): Project {
   };
 }
 
+/** 将工程数据归一化补齐默认值（兼容旧版本工程文件缺失的新增字段） */
+export function normalizeProject(project: Project): Project {
+  const timeline = project.timeline ?? ({} as Project['timeline']);
+  const mainTrack: MainClip[] = (timeline.mainTrack ?? []).map((clip) => ({
+    ...clip,
+    speed: clip.speed ?? 1,
+    motion: clip.motion ?? 'none',
+    transitionOut: {
+      type: clip.transitionOut?.type ?? 'none',
+      durationMs: clip.transitionOut?.durationMs ?? 0,
+    },
+    zoomKeyframes: clip.zoomKeyframes ?? [],
+    linkedAudioClipId: clip.linkedAudioClipId ?? null,
+    notes: clip.notes ?? null,
+  }));
+  const voiceTrack: AudioClip[] = (timeline.voiceTrack ?? []).map((clip) => ({
+    ...clip,
+    speed: clip.speed ?? 1,
+    denoiseEnabled: clip.denoiseEnabled ?? false,
+    normalizeLufs: clip.normalizeLufs ?? null,
+  }));
+  const bgmTrack: AudioClip[] = (timeline.bgmTrack ?? []).map((clip) => ({
+    ...clip,
+    speed: clip.speed ?? 1,
+    denoiseEnabled: clip.denoiseEnabled ?? false,
+    normalizeLufs: clip.normalizeLufs ?? null,
+  }));
+  const annotationTrack: AnnotationClip[] = (timeline.annotationTrack ?? []).map((a) => ({
+    ...a,
+    label: a.label ?? '',
+    color: a.color ?? '#ef4444',
+    strokeWidth: a.strokeWidth ?? 4,
+    text: a.text ?? null,
+    blurStrength: a.blurStrength ?? 22,
+  }));
+  return {
+    ...project,
+    version: project.version ?? '1.0.0',
+    assets: project.assets ?? [],
+    timeline: {
+      mainTrack,
+      voiceTrack,
+      bgmTrack,
+      overlayTrack: timeline.overlayTrack ?? [],
+      subtitleTrack: (timeline.subtitleTrack ?? []).map((s) => ({
+        ...s,
+        fontSize: s.fontSize ?? 44,
+        color: s.color ?? '#ffffff',
+        backgroundOpacity: s.backgroundOpacity ?? 0.55,
+        secondaryText: s.secondaryText ?? null,
+      })),
+      annotationTrack,
+    },
+  };
+}
+
 interface EditorState {
   project: Project;
   projectFilePath: string | null;
   dirty: boolean;
   historyPast: Project[];
   historyFuture: Project[];
+  /** 无历史记录的连续交互开始前的工程快照，在 pointerup/blur 时统一入栈 */
+  pendingSnapshot: Project | null;
 
   /** 当前时间轴指针位置（毫秒） */
   playheadMs: number;
@@ -106,6 +164,8 @@ interface EditorState {
   // 历史撤销/重做
   undo: () => void;
   redo: () => void;
+  /** 将一次连续交互（滑块拖拽 / 文本输入）合并为单条历史记录 */
+  flushHistory: () => void;
 
   // 播放与视图控制
   setPlayheadMs: (ms: number) => void;
@@ -205,6 +265,7 @@ function commitProject(
     historyPast: past,
     historyFuture: [],
     dirty: true,
+    pendingSnapshot: null,
   };
 }
 
@@ -214,6 +275,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   dirty: false,
   historyPast: [],
   historyFuture: [],
+  pendingSnapshot: null,
   playheadMs: 0,
   isPlaying: false,
   pxPerSecond: 48,
@@ -232,6 +294,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       dirty: false,
       historyPast: [],
       historyFuture: [],
+      pendingSnapshot: null,
       playheadMs: 0,
       isPlaying: false,
       selection: { kind: 'none' },
@@ -239,11 +302,12 @@ export const useProjectStore = create<EditorState>((set, get) => ({
 
   loadProject: (project, path) =>
     set({
-      project,
+      project: normalizeProject(project),
       projectFilePath: path,
       dirty: false,
       historyPast: [],
       historyFuture: [],
+      pendingSnapshot: null,
       playheadMs: 0,
       isPlaying: false,
       selection: { kind: 'none' },
@@ -282,6 +346,15 @@ export const useProjectStore = create<EditorState>((set, get) => ({
 
   undo: () =>
     set((s) => {
+      // 若存在尚未 flush 的连续交互（滑块/输入框），先撤销这一整次交互
+      if (s.pendingSnapshot) {
+        return {
+          project: s.pendingSnapshot,
+          pendingSnapshot: null,
+          historyFuture: [s.project, ...s.historyFuture.slice(0, MAX_HISTORY - 1)],
+          dirty: true,
+        };
+      }
       if (s.historyPast.length === 0) return s;
       const previous = s.historyPast[s.historyPast.length - 1];
       return {
@@ -301,6 +374,17 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         historyPast: [...s.historyPast.slice(-(MAX_HISTORY - 1)), s.project],
         historyFuture: s.historyFuture.slice(1),
         dirty: true,
+        pendingSnapshot: null,
+      };
+    }),
+
+  flushHistory: () =>
+    set((s) => {
+      if (!s.pendingSnapshot) return s;
+      return {
+        historyPast: [...s.historyPast.slice(-(MAX_HISTORY - 1)), s.pendingSnapshot],
+        historyFuture: [],
+        pendingSnapshot: null,
       };
     }),
 
@@ -579,7 +663,11 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         return { ...p, timeline: { ...p.timeline, mainTrack, voiceTrack } };
       };
       if (!recordHistory) {
-        return { project: updater(s.project), dirty: true };
+        return {
+          project: updater(s.project),
+          dirty: true,
+          pendingSnapshot: s.pendingSnapshot ?? s.project,
+        };
       }
       return commitProject(s, updater);
     }),
@@ -717,7 +805,11 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         },
       });
       if (!recordHistory) {
-        return { project: updater(s.project), dirty: true };
+        return {
+          project: updater(s.project),
+          dirty: true,
+          pendingSnapshot: s.pendingSnapshot ?? s.project,
+        };
       }
       return commitProject(s, updater);
     }),
@@ -805,18 +897,21 @@ export const useProjectStore = create<EditorState>((set, get) => ({
     const mainIdx = project.timeline.mainTrack.findIndex((c) => c.id === targetSpan.id);
     if (mainIdx === -1) return;
     const src = project.timeline.mainTrack[mainIdx];
+    // 主轨道倍速：时间轴上的切分偏移换算回源视频时间需乘 speed
+    const speed = Math.max(0.25, Math.min(4, src.speed ?? 1));
+    const leftSourceMs = leftDur * speed;
     const first: MainClip = {
       ...src,
       durationMs: leftDur,
-      trimOutMs: src.trimInMs + leftDur,
+      trimOutMs: src.trimInMs + leftSourceMs,
     };
     const second: MainClip = {
       ...src,
       id: uid('clip'),
       label: `${src.label} (2)`,
       durationMs: rightDur,
-      trimInMs: src.trimInMs + leftDur,
-      trimOutMs: src.trimInMs + leftDur + rightDur,
+      trimInMs: src.trimInMs + leftSourceMs,
+      trimOutMs: src.trimInMs + leftSourceMs + rightDur * speed,
       linkedAudioClipId: null,
     };
     set((st) =>
@@ -890,7 +985,8 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         if (!slide || !slide.linkedAudioClipId) return p;
         const audio = p.timeline.voiceTrack.find((a) => a.id === slide.linkedAudioClipId);
         if (!audio) return p;
-        const dur = Math.max(500, audio.trimOutMs - audio.trimInMs);
+        // 页面时长必须按音频实际倍速折算到时间轴（与 audioClipDuration 保持一致）
+        const dur = Math.max(500, audioClipDuration(audio));
         const mainTrack = p.timeline.mainTrack.map((c) =>
           c.id === slideId ? { ...c, durationMs: dur } : c
         );
@@ -978,7 +1074,11 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         },
       });
       if (!recordHistory) {
-        return { project: updater(s.project), dirty: true };
+        return {
+          project: updater(s.project),
+          dirty: true,
+          pendingSnapshot: s.pendingSnapshot ?? s.project,
+        };
       }
       return commitProject(s, updater);
     }),
@@ -1072,7 +1172,11 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         },
       });
       if (!recordHistory) {
-        return { project: updater(s.project), dirty: true };
+        return {
+          project: updater(s.project),
+          dirty: true,
+          pendingSnapshot: s.pendingSnapshot ?? s.project,
+        };
       }
       return commitProject(s, updater);
     }),
@@ -1299,7 +1403,13 @@ export const useProjectStore = create<EditorState>((set, get) => ({
           ),
         },
       });
-      if (!recordHistory) return { project: updater(s.project), dirty: true };
+      if (!recordHistory) {
+        return {
+          project: updater(s.project),
+          dirty: true,
+          pendingSnapshot: s.pendingSnapshot ?? s.project,
+        };
+      }
       return commitProject(s, updater);
     }),
 
@@ -1349,19 +1459,21 @@ export const useProjectStore = create<EditorState>((set, get) => ({
     }
     if (keptRanges.length === 0) return 0;
 
-    const origDur = target.trimOutMs - target.trimInMs;
-    const newDur = keptRanges.reduce((acc, r) => acc + (r.outMs - r.inMs), 0);
-    const removedMs = Math.max(0, origDur - newDur);
+    // 静音区间与 trimIn/Out 均为源音频毫秒，换算到时间轴时长需除以倍速
+    const speed = Math.max(0.25, Math.min(4, target.speed ?? 1));
+    const origDurSrc = target.trimOutMs - target.trimInMs;
+    const newDurSrc = keptRanges.reduce((acc, r) => acc + (r.outMs - r.inMs), 0);
+    const removedMs = Math.max(0, Math.round((origDurSrc - newDurSrc) / speed));
     if (removedMs < 80) return 0;
 
     let writeStart = target.startMs;
     const replacements: AudioClip[] = keptRanges.map((r, i) => {
-      const segDur = r.outMs - r.inMs;
+      const segDur = (r.outMs - r.inMs) / speed;
       const clip: AudioClip = {
         ...target,
         id: i === 0 ? target.id : uid('voice'),
         label: keptRanges.length > 1 ? `${target.label} #${i + 1}` : target.label,
-        startMs: writeStart,
+        startMs: Math.round(writeStart),
         trimInMs: r.inMs,
         trimOutMs: r.outMs,
       };
@@ -1369,7 +1481,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       return clip;
     });
 
-    const origEnd = target.startMs + origDur;
+    const origEnd = target.startMs + origDurSrc / speed;
     set((st) =>
       commitProject(st, (p) => {
         const nextVoice: AudioClip[] = [];
@@ -1449,7 +1561,8 @@ export const useProjectStore = create<EditorState>((set, get) => ({
           timeline: {
             ...p.timeline,
             mainTrack: nextMain,
-            voiceTrack: nextVoice,
+            // 按主轨道顺序重新对齐所有绑定音频，避免新增配音与原配音片段位置错乱
+            voiceTrack: repackLinkedAudio(p.cover, nextMain, nextVoice),
           },
         };
       });

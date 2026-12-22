@@ -175,7 +175,10 @@ export function splitAudioClipAt(
 
   const target = list[idx];
   const dur = audioClipDuration(target);
+  // 片段在时间轴上的相对位置换算回源音频时间时需乘倍速（时间轴时长 = 源时长 / speed）
+  const speed = Math.max(0.25, Math.min(4, target.speed ?? 1));
   const rel = atMs - target.startMs;
+  const relSourceMs = rel * speed;
 
   // 保护边界：切分位置必须距离首尾至少 200ms
   if (rel < 200 || rel > dur - 200) {
@@ -184,14 +187,14 @@ export function splitAudioClipAt(
 
   const first: AudioClip = {
     ...target,
-    trimOutMs: target.trimInMs + rel,
+    trimOutMs: target.trimInMs + relSourceMs,
     fadeOutMs: 0,
   };
   const second: AudioClip = {
     ...target,
     id: uid('aud'),
     startMs: target.startMs + rel,
-    trimInMs: target.trimInMs + rel,
+    trimInMs: target.trimInMs + relSourceMs,
     fadeInMs: 0,
   };
 

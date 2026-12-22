@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Download, Loader2, X } from 'lucide-react';
+import { CheckCircle2, Download, Loader2, Square, X } from 'lucide-react';
 
 import { useI18n } from '../lib/i18n';
 import { backend, onProgress, pickExportVideoPath } from '../lib/tauri';
-import { formatTimecode } from '../lib/time';
+import { formatTimecode, uid } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 import type { ProgressEvent } from '../types/project';
 
@@ -34,6 +34,7 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [donePath, setDonePath] = useState<string | null>(null);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -73,6 +74,8 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
 
       setExporting(true);
       setDonePath(null);
+      const jobId = uid('job');
+      setActiveJobId(jobId);
       setProgress({ task: 'export', percent: 1, message: bi('正在启动 FFmpeg...', 'Starting FFmpeg...'), done: false });
 
       const result = await backend.exportVideo({
@@ -81,6 +84,7 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
         encoder,
         quality,
         exportVerticalCompanion,
+        jobId,
       });
 
       setDonePath(result);
@@ -91,9 +95,28 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
           : bi('视频导出成功！', 'Video exported successfully!')
       );
     } catch (err) {
-      showToast('error', bi(`导出失败：${String(err)}`, `Export failed: ${String(err)}`));
+      if (String(err).includes('取消')) {
+        showToast('info', bi('已取消导出', 'Export cancelled'));
+      } else {
+        showToast('error', bi(`导出失败：${String(err)}`, `Export failed: ${String(err)}`));
+      }
     } finally {
       setExporting(false);
+      setActiveJobId(null);
+    }
+  };
+
+  const handleCancelExport = async () => {
+    if (!activeJobId) return;
+    try {
+      await backend.cancelJob(activeJobId);
+      setProgress((prev) =>
+        prev
+          ? { ...prev, message: bi('正在取消导出任务...', 'Cancelling export...') }
+          : prev
+      );
+    } catch (err) {
+      showToast('error', bi(`取消失败：${String(err)}`, `Cancel failed: ${String(err)}`));
     }
   };
 
@@ -245,6 +268,16 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
                 {donePath}
               </div>
             </div>
+          )}
+
+          {exporting && (
+            <button
+              onClick={handleCancelExport}
+              className="w-full py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-200 text-xs font-medium flex items-center justify-center gap-1.5 transition"
+            >
+              <Square className="w-3.5 h-3.5" />
+              <span>{bi('取消导出', 'Cancel Export')}</span>
+            </button>
           )}
 
           <button

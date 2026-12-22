@@ -322,6 +322,9 @@ export function RecordStudioModal({
     }
   }, []);
 
+  // 组件卸载时清理倒计时定时器
+  useEffect(() => () => clearCountdownTimer(), [clearCountdownTimer]);
+
   // 切换模式时自动匹配更合理的默认裁切比例
   useEffect(() => {
     if (mode === 'screen_cam_mic') {
@@ -956,7 +959,7 @@ export function RecordStudioModal({
     }
   };
 
-  const handleClose = () => {
+  const handleClose = async () => {
     if (status === 'finalizing') return;
     if (status === 'countdown') {
       clearCountdownTimer();
@@ -974,13 +977,43 @@ export function RecordStudioModal({
       ) {
         return;
       }
-      recordersRef.current.forEach(({ rec }) => {
-        if (rec.state !== 'inactive') rec.stop();
-      });
-      if (sessionIdRef.current) {
-        backend.recordDiscardSession(sessionIdRef.current).catch(() => {});
+      // 先等待 MediaRecorder 触发最后一次 dataavailable/onstop 且分片写入链全部落盘，再丢弃会话，
+      // 避免后端文件仍被写入时提前清理导致竞态或残留
+      setStatus('finalizing');
+      const recs = [...recordersRef.current];
+      await Promise.all(
+        recs.map(
+          ({ rec }) =>
+            new Promise<void>((resolve) => {
+              if (rec.state === 'inactive') {
+                resolve();
+                return;
+              }
+              const prevStop = rec.onstop;
+              rec.onstop = (ev) => {
+                prevStop?.call(rec, ev);
+                resolve();
+              };
+              try {
+                rec.stop();
+              } catch {
+                resolve();
+              }
+            })
+        )
+      );
+      await Promise.allSettled([
+        writeChainsRef.current.screen,
+        writeChainsRef.current.cam,
+        writeChainsRef.current.mic,
+      ]);
+      const sid = sessionIdRef.current;
+      if (sid) {
+        await backend.recordDiscardSession(sid).catch(() => {});
         sessionIdRef.current = null;
       }
+      recordersRef.current = [];
+      setStatus('idle');
     }
     onClose();
   };

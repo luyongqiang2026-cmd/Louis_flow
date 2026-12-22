@@ -76,7 +76,7 @@ export function TtsStudioModal({ open, onClose }: TtsStudioModalProps) {
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
 
-  // 加载本地保存的 API 配置与检测 TTS 运行环境
+  // 打开弹窗时加载本地保存的 API 配置并检测 TTS 运行环境
   useEffect(() => {
     if (!open) return;
     try {
@@ -92,13 +92,6 @@ export function TtsStudioModal({ open, onClose }: TtsStudioModalProps) {
       // ignore
     }
 
-    const assetMap = new Map(project.assets.map((a) => [a.id, a]));
-    const next: Record<string, string> = {};
-    for (const clip of project.timeline.mainTrack) {
-      const asset = assetMap.get(clip.assetId);
-      next[clip.id] = (clip.notes || asset?.slideNotes || asset?.slideText || '').trim();
-    }
-    setScripts(next);
     setProgress(null);
     setInstallProgress(null);
 
@@ -115,6 +108,21 @@ export function TtsStudioModal({ open, onClose }: TtsStudioModalProps) {
         })
         .catch(() => {});
     }
+  }, [open]);
+
+  // 讲稿按片段 ID 合并：保留用户本次会话已编辑的内容，仅为新出现的页面补默认备注
+  useEffect(() => {
+    if (!open) return;
+    const assetMap = new Map(project.assets.map((a) => [a.id, a]));
+    setScripts((prev) => {
+      const next: Record<string, string> = {};
+      for (const clip of project.timeline.mainTrack) {
+        const asset = assetMap.get(clip.assetId);
+        const defaultText = (clip.notes || asset?.slideNotes || asset?.slideText || '').trim();
+        next[clip.id] = prev[clip.id] !== undefined ? prev[clip.id] : defaultText;
+      }
+      return next;
+    });
   }, [open, project.assets, project.timeline.mainTrack]);
 
   useEffect(() => {
