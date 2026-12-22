@@ -767,3 +767,11 @@ pub struct PackageBundleResult {
     pub media_dir: String,
     pub copied_assets: usize,
 }
+
+/// 丢失素材重新链接映射（旧绝对路径 → 新定位到的路径）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelinkPair {
+    pub old_path: String,
+    pub new_path: String,
+}

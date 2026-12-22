@@ -336,6 +336,33 @@ async fn cmd_package_project_bundle(
         .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
 }
 
+/// 扫描素材路径，返回已丢失（文件不存在）的路径列表
+#[tauri::command]
+async fn cmd_scan_missing_assets(paths: Vec<String>) -> AppResult<Vec<String>> {
+    tokio::task::spawn_blocking(move || project_store::scan_missing_assets(paths))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))
+}
+
+/// 在指定目录下按文件名重新定位丢失素材
+#[tauri::command]
+async fn cmd_relink_missing_assets(
+    missing: Vec<String>,
+    search_dir: String,
+) -> AppResult<Vec<models::RelinkPair>> {
+    tokio::task::spawn_blocking(move || project_store::relink_missing_assets(missing, search_dir))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))
+}
+
+/// 在系统文件管理器中定位指定文件或目录
+#[tauri::command]
+async fn cmd_reveal_path(path: String) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || deps_manager::reveal_path(path))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
 /// 检查本地托管 TTS 神经语音环境与离线模型状态
 #[tauri::command]
 async fn cmd_check_tts_env() -> AppResult<TtsEnvStatus> {
@@ -418,6 +445,9 @@ pub fn run() {
             cmd_import_srt,
             cmd_export_srt,
             cmd_package_project_bundle,
+            cmd_scan_missing_assets,
+            cmd_relink_missing_assets,
+            cmd_reveal_path,
             cmd_check_tts_env,
             cmd_install_tts_runtime,
             cmd_synthesize_slides_tts,

@@ -902,3 +902,34 @@ pub fn open_models_dir() -> AppResult<String> {
     }
     Ok(dir.to_string_lossy().to_string())
 }
+
+/// 在系统文件管理器中定位并选中指定文件（目录则直接打开），用于导出完成后「打开所在文件夹」
+pub fn reveal_path(path: String) -> AppResult<String> {
+    let target = PathBuf::from(&path);
+    #[cfg(target_os = "windows")]
+    {
+        if target.is_file() {
+            // explorer /select, 需要完整路径；隐藏窗口避免闪黑框
+            hidden_command("explorer")
+                .arg(format!("/select,{}", target.display()))
+                .spawn()?;
+        } else {
+            let dir = if target.is_dir() {
+                target.clone()
+            } else {
+                target.parent().map(|p| p.to_path_buf()).unwrap_or(target.clone())
+            };
+            hidden_command("explorer").arg(&dir).spawn()?;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let dir = if target.is_dir() {
+            target.clone()
+        } else {
+            target.parent().map(|p| p.to_path_buf()).unwrap_or(target.clone())
+        };
+        let _ = Command::new("xdg-open").arg(&dir).spawn();
+    }
+    Ok(path)
+}

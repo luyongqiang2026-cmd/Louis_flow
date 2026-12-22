@@ -194,8 +194,106 @@ pub fn load_project(path: String) -> AppResult<Project> {
         return Err(AppError::InvalidInput(format!("工程文件不存在：{path}")));
     }
     let content = fs::read_to_string(&target)?;
-    let project: Project = serde_json::from_str(&content)?;
+    let mut project: Project = serde_json::from_str(&content)?;
+    // 离线打包工程中的素材为相对路径 media/xxx：统一解析为相对工程文件所在目录的绝对路径，
+    // 否则换机/换目录打开后素材全部断链
+    if let Some(dir) = target.parent() {
+        for asset in project.assets.iter_mut() {
+            let p = PathBuf::from(&asset.path);
+            if p.is_relative() && !asset.path.trim().is_empty() {
+                asset.path = dir.join(p).to_string_lossy().to_string();
+            }
+        }
+    }
     Ok(project)
+}
+
+/// 扫描素材路径，返回已丢失（文件不存在）的路径列表
+pub fn scan_missing_assets(paths: Vec<String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|p| !p.trim().is_empty() && !Path::new(p).is_file())
+        .collect()
+}
+
+/// 在指定目录（或单个文件）下按文件名匹配丢失素材，返回「旧路径 → 新路径」映射
+pub fn relink_missing_assets(
+    missing: Vec<String>,
+    search_dir: String,
+) -> Vec<crate::models::RelinkPair> {
+    use std::collections::HashMap;
+
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    // 以不区分大小写的文件名作为匹配键（同一文件可能被多个素材引用）
+    let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
+    for old in missing {
+        if let Some(name) = Path::new(&old).file_name().and_then(|n| n.to_str()) {
+            wanted.entry(name.to_lowercase()).or_default().push(old);
+        }
+    }
+
+    let root = PathBuf::from(&search_dir);
+    let mut found: HashMap<String, String> = HashMap::new();
+    if root.is_file() {
+        if let Some(name) = root.file_name().and_then(|n| n.to_str()) {
+            let key = name.to_lowercase();
+            if wanted.contains_key(&key) {
+                found.insert(key, root.to_string_lossy().to_string());
+            }
+        }
+    } else if root.is_dir() {
+        collect_matching_files(&root, &wanted, &mut found, 0);
+    }
+
+    let mut out = Vec::new();
+    for (name, olds) in wanted {
+        if let Some(new_path) = found.get(&name) {
+            for old_path in olds {
+                out.push(crate::models::RelinkPair {
+                    old_path,
+                    new_path: new_path.clone(),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.old_path.cmp(&b.old_path));
+    out
+}
+
+/// 递归扫描目录（限制深度防失控），按文件名收集命中项
+fn collect_matching_files(
+    dir: &Path,
+    wanted: &std::collections::HashMap<String, Vec<String>>,
+    found: &mut std::collections::HashMap<String, String>,
+    depth: usize,
+) {
+    if depth > 12 || found.len() >= wanted.len() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect_matching_files(&path, wanted, found, depth + 1);
+            if found.len() >= wanted.len() {
+                return;
+            }
+        } else if file_type.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                let key = name.to_lowercase();
+                if wanted.contains_key(&key) && !found.contains_key(&key) {
+                    found.insert(key, path.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
 }
 
 /// 将工程及其全部引用素材离线打包到指定目录（防移动/换机断链）
