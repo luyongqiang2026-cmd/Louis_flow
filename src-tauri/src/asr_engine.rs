@@ -771,38 +771,15 @@ pub async fn transcribe_and_align(
         if let Some(parent) = cli_clone.parent() {
             cmd.current_dir(parent);
         }
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
         let mut child = cmd.spawn()?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        // 取消看门狗：收到取消信号立即终止 whisper 子进程，避免识别无法中断
+        // 子进程放进共享互斥体：等待循环每 150ms 尝试 try_wait 并检查取消标记，
+        // 不在 wait() 期间长期持锁，保证「取消」能随时 kill 掉 whisper
         let child_arc = Arc::new(Mutex::new(child));
-        {
-            let job_for_watch = job_in_task.to_string();
-            let watch_arc = child_arc.clone();
-            std::thread::spawn(move || {
-                loop {
-                    if job_manager::is_cancelled(&job_for_watch) {
-                        if let Ok(mut c) = watch_arc.lock() {
-                            let _ = c.kill();
-                        }
-                        break;
-                    }
-                    let finished = watch_arc
-                        .lock()
-                        .ok()
-                        .and_then(|mut c| c.try_wait().ok())
-                        .map(|st| st.is_some())
-                        .unwrap_or(true);
-                    if finished {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                }
-            });
-        }
 
         // 实时解析 stderr 进度行（同时兼容 \r 与 \n 分隔），动态推送 22% -> 86% 进度事件
         let app_err = app_for_asr.clone();
@@ -895,14 +872,33 @@ pub async fn transcribe_and_align(
             }
         });
 
-        let status = { child_arc.lock().unwrap().wait()? };
+        // 轮询等待子进程结束，同时响应取消信号（避免 wait() 长期持锁导致取消失效）
+        let mut cancelled = false;
+        let status = loop {
+            let maybe_status = { child_arc.lock().unwrap().try_wait()? };
+            if let Some(st) = maybe_status {
+                break Some(st);
+            }
+            if job_manager::is_cancelled(&job_in_task) {
+                if let Ok(mut guard) = child_arc.lock() {
+                    let _ = guard.kill();
+                }
+                cancelled = true;
+                let _ = child_arc.lock().unwrap().wait();
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        };
         let stderr_tail = err_handle.join().unwrap_or_default();
         let _ = out_handle.join();
 
+        if cancelled || job_manager::is_cancelled(&job_in_task) {
+            return Err(AppError::Audio("识别任务已取消".to_string()));
+        }
+        let status = status
+            .ok_or_else(|| AppError::Audio("whisper.cpp 进程异常退出（未获取到退出状态）".to_string()))?;
+
         if !status.success() {
-            if job_manager::is_cancelled(&job_in_task) {
-                return Err(AppError::Audio("识别任务已取消".to_string()));
-            }
             return Err(AppError::Audio(format!(
                 "whisper.cpp 识别失败（退出码 {:?}）：{}",
                 status.code(),

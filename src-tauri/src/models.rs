@@ -775,3 +775,14 @@ pub struct RelinkPair {
     pub old_path: String,
     pub new_path: String,
 }
+
+/// 自动保存快照（应用数据目录下的 JSON，用于崩溃恢复）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutosaveSnapshot {
+    /// 保存时间（本地时间字符串）
+    pub saved_at: String,
+    /// 对应工程文件路径（未保存过的新工程为空）
+    pub project_path: Option<String>,
+    pub project: Project,
+}

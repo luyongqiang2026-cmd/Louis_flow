@@ -356,3 +356,48 @@ pub fn package_project_bundle(
         copied_assets,
     })
 }
+
+/// 自动保存快照文件路径（应用数据目录，避免 WebView localStorage 5MB 配额限制）
+fn autosave_file_path() -> AppResult<PathBuf> {
+    Ok(crate::deps_manager::app_data_dir()?.join("autosave").join("autosave.json"))
+}
+
+/// 写入自动保存快照（原子替换）
+pub fn save_autosave(project: Project, project_path: Option<String>) -> AppResult<String> {
+    let path = autosave_file_path()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let snapshot = crate::models::AutosaveSnapshot {
+        saved_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        project_path,
+        project,
+    };
+    let json = serde_json::to_string(&snapshot)?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json)?;
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    fs::rename(&tmp, &path)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// 读取自动保存快照（不存在或损坏时返回 None）
+pub fn load_autosave() -> AppResult<Option<crate::models::AutosaveSnapshot>> {
+    let path = autosave_file_path()?;
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(&path)?;
+    Ok(serde_json::from_str(&content).ok())
+}
+
+/// 删除自动保存快照
+pub fn clear_autosave() -> AppResult<()> {
+    let path = autosave_file_path()?;
+    if path.exists() {
+        fs::remove_file(&path)?;
+    }
+    Ok(())
+}

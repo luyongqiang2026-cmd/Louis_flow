@@ -363,6 +363,30 @@ async fn cmd_reveal_path(path: String) -> AppResult<String> {
         .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
 }
 
+/// 写入自动保存快照（应用数据目录 JSON）
+#[tauri::command]
+async fn cmd_save_autosave(project: Project, project_path: Option<String>) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || project_store::save_autosave(project, project_path))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 读取自动保存快照
+#[tauri::command]
+async fn cmd_load_autosave() -> AppResult<Option<models::AutosaveSnapshot>> {
+    tokio::task::spawn_blocking(project_store::load_autosave)
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 删除自动保存快照
+#[tauri::command]
+async fn cmd_clear_autosave() -> AppResult<()> {
+    tokio::task::spawn_blocking(project_store::clear_autosave)
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
 /// 检查本地托管 TTS 神经语音环境与离线模型状态
 #[tauri::command]
 async fn cmd_check_tts_env() -> AppResult<TtsEnvStatus> {
@@ -448,6 +472,9 @@ pub fn run() {
             cmd_scan_missing_assets,
             cmd_relink_missing_assets,
             cmd_reveal_path,
+            cmd_save_autosave,
+            cmd_load_autosave,
+            cmd_clear_autosave,
             cmd_check_tts_env,
             cmd_install_tts_runtime,
             cmd_synthesize_slides_tts,
