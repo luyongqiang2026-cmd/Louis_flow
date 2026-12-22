@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 import { AiAlignModal } from './components/AiAlignModal';
@@ -18,6 +19,7 @@ import {
   backend,
   isTauriRuntime,
   pickBundleTargetDir,
+  pickDirectory,
   pickProjectOpenPath,
   pickProjectSavePath,
 } from './lib/tauri';
@@ -46,6 +48,8 @@ export default function App() {
   const [cueStudioOpen, setCueStudioOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
   const [recoverableAutosave, setRecoverableAutosave] = useState<{ savedAt: string; project: Project } | null>(null);
+  /** 当前工程中已丢失（文件不存在）的素材路径列表 */
+  const [missingAssets, setMissingAssets] = useState<string[]>([]);
 
   useEffect(() => {
     document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
@@ -61,6 +65,72 @@ export default function App() {
   const setDepsStatus = useProjectStore((s) => s.setDepsStatus);
   const loadProject = useProjectStore((s) => s.loadProject);
   const markSaved = useProjectStore((s) => s.markSaved);
+  const updateAssetPaths = useProjectStore((s) => s.updateAssetPaths);
+
+  /** 扫描工程素材是否全部存在，缺失时在顶部提示条给出重新定位入口 */
+  const checkMissingAssets = async (project: Project) => {
+    if (!isTauriRuntime()) return;
+    try {
+      const missing = await backend.scanMissingAssets(project.assets.map((a) => a.path));
+      setMissingAssets(missing);
+    } catch {
+      // 扫描失败不阻断主流程
+    }
+  };
+
+  /** 让用户选择素材所在目录，按文件名批量重新链接 */
+  const handleRelinkAssets = async () => {
+    try {
+      const dir = await pickDirectory(bi('选择素材所在文件夹（将按文件名自动匹配）', 'Choose the folder containing the missing media'));
+      if (!dir) return;
+      const pairs = await backend.relinkMissingAssets(missingAssets, dir);
+      if (pairs.length === 0) {
+        showToast('error', bi('该目录下未找到与丢失素材同名的文件', 'No matching files found in the selected folder'));
+        return;
+      }
+      const mapping: Record<string, string> = {};
+      for (const p of pairs) mapping[p.oldPath] = p.newPath;
+      updateAssetPaths(mapping);
+      showToast(
+        'success',
+        bi(`已重新链接 ${pairs.length} 个素材`, `Relinked ${pairs.length} media file(s)`)
+      );
+      // 重新扫描剩余仍未找到的素材
+      const next = useProjectStore.getState().project;
+      const remaining = await backend.scanMissingAssets(next.assets.map((a) => a.path));
+      setMissingAssets(remaining);
+    } catch (err) {
+      showToast('error', bi(`重新定位素材失败：${String(err)}`, `Relink failed: ${String(err)}`));
+    }
+  };
+
+  // 关闭窗口前拦截未保存修改，确认后才真正销毁窗口
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    const win = getCurrentWindow();
+    win
+      .onCloseRequested((event) => {
+        const st = useProjectStore.getState();
+        if (!st.dirty) return; // 无未保存修改，允许默认关闭
+        event.preventDefault();
+        if (
+          window.confirm(
+            bi(
+              '当前工程有未保存的修改，关闭后将丢失，确定关闭吗？',
+              'The project has unsaved changes that will be lost. Close anyway?'
+            )
+          )
+        ) {
+          win.destroy().catch(() => {});
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => unlisten?.();
+  }, []);
 
   // 启动时自动检测依赖状态 + 检查是否存在未保存崩溃恢复快照
   useEffect(() => {
@@ -123,6 +193,7 @@ export default function App() {
       }
       const proj = await backend.loadProject(path);
       loadProject(proj, path);
+      checkMissingAssets(proj);
       showToast('success', bi(`已打开工程「${proj.meta.name}」`, `Opened project: ${proj.meta.name}`));
     } catch (err) {
       showToast('error', bi(`打开工程失败：${String(err)}`, `Failed to open project: ${String(err)}`));
@@ -271,8 +342,10 @@ export default function App() {
           <div className="flex items-center gap-2">
             <button
               onClick={() => {
-                loadProject(recoverableAutosave.project, null);
+                const restored = recoverableAutosave.project;
+                loadProject(restored, null);
                 setRecoverableAutosave(null);
+                checkMissingAssets(restored);
                 showToast('success', bi('已从自动快照恢复工程', 'Project restored from autosave'));
               }}
               className="px-2.5 py-0.5 rounded bg-amber-400 text-[#09090b] font-semibold hover:bg-amber-300"
@@ -284,6 +357,32 @@ export default function App() {
                 setRecoverableAutosave(null);
                 try { localStorage.removeItem(AUTOSAVE_KEY); } catch {}
               }}
+              className="px-2 py-0.5 rounded bg-[#222226] text-zinc-300 hover:text-white"
+            >
+              {bi('忽略', 'Dismiss')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 素材丢失提示：按文件名批量重新定位，避免导出时才发现断链 */}
+      {missingAssets.length > 0 && (
+        <div className="px-3 py-1.5 bg-rose-500/15 border-b border-rose-500/30 flex items-center justify-between text-[11px] text-rose-200">
+          <span className="truncate">
+            {bi(
+              `检测到 ${missingAssets.length} 个素材文件丢失（已被移动或删除），导出前请重新定位：${missingAssets[0]}`,
+              `${missingAssets.length} media file(s) missing (moved or deleted). Relink before export: ${missingAssets[0]}`
+            )}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={handleRelinkAssets}
+              className="px-2.5 py-0.5 rounded bg-rose-400 text-[#09090b] font-semibold hover:bg-rose-300"
+            >
+              {bi('重新定位', 'Relink')}
+            </button>
+            <button
+              onClick={() => setMissingAssets([])}
               className="px-2 py-0.5 rounded bg-[#222226] text-zinc-300 hover:text-white"
             >
               {bi('忽略', 'Dismiss')}

@@ -19,6 +19,7 @@ import type {
   ProgressEvent,
   Project,
   RecordSessionInfo,
+  RelinkPair,
   SilenceRegion,
   SlidesTtsRequest,
   SlidesTtsResult,
@@ -203,6 +204,16 @@ export async function pickBundleTargetDir(): Promise<string | null> {
   return typeof result === 'string' ? result : null;
 }
 
+/** 选择一个目录（用于丢失素材批量重新定位等场景） */
+export async function pickDirectory(title: string): Promise<string | null> {
+  const result = await open({
+    title,
+    directory: true,
+    multiple: false,
+  });
+  return typeof result === 'string' ? result : null;
+}
+
 /** 后端 IPC 命令封装 */
 export const backend = {
   checkDeps: () => invoke<DepsStatus>('cmd_check_deps'),
@@ -273,6 +284,11 @@ export const backend = {
     invoke<string>('cmd_export_srt', { path, subtitles }),
   packageProjectBundle: (project: Project, targetDir: string) =>
     invoke<PackageBundleResult>('cmd_package_project_bundle', { project, targetDir }),
+  scanMissingAssets: (paths: string[]) =>
+    invoke<string[]>('cmd_scan_missing_assets', { paths }),
+  relinkMissingAssets: (missing: string[], searchDir: string) =>
+    invoke<RelinkPair[]>('cmd_relink_missing_assets', { missing, searchDir }),
+  revealPath: (path: string) => invoke<string>('cmd_reveal_path', { path }),
   checkTtsEnv: () => invoke<TtsEnvStatus>('cmd_check_tts_env'),
   installTtsRuntime: (target: 'sherpa' | 'edge' | 'all', mirror = '') =>
     invoke<TtsEnvStatus>('cmd_install_tts_runtime', { target, mirror }),

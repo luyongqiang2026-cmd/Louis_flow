@@ -403,6 +403,12 @@ export interface PackageBundleResult {
   copiedAssets: number;
 }
 
+/** 丢失素材重新链接映射（旧路径 → 新定位路径） */
+export interface RelinkPair {
+  oldPath: string;
+  newPath: string;
+}
+
 /** 选中项类型（驱动右侧属性面板） */
 export type Selection =
   | { kind: 'none' }

@@ -21,6 +21,8 @@ interface ExportModalProps {
   onOpenSettings: () => void;
 }
 
+const EXPORT_PREFS_KEY = 'louisflow_export_prefs_v1';
+
 export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps) {
   const { bi } = useI18n();
   const project = useProjectStore((s) => s.project);
@@ -35,11 +37,32 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [donePath, setDonePath] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  /** 导出开始的时间戳，用于估算剩余时间（ETA） */
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  /** 已点击取消，禁用取消按钮避免重复请求 */
+  const [cancelRequested, setCancelRequested] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setDonePath(null);
     setProgress(null);
+    setCancelRequested(false);
+    // 恢复上次使用的导出偏好（编码器 / 画质 / 横竖屏双出）
+    try {
+      const raw = localStorage.getItem(EXPORT_PREFS_KEY);
+      if (raw) {
+        const prefs = JSON.parse(raw) as {
+          encoder?: string;
+          quality?: number;
+          vertical?: boolean;
+        };
+        if (prefs.encoder) setEncoder(prefs.encoder);
+        if (typeof prefs.quality === 'number') setQuality(prefs.quality);
+        if (typeof prefs.vertical === 'boolean') setExportVerticalCompanion(prefs.vertical);
+      }
+    } catch {
+      // 忽略损坏的本地偏好
+    }
     let unlisten: (() => void) | undefined;
     onProgress('export-progress', (evt) => setProgress(evt)).then((fn) => {
       unlisten = fn;
@@ -74,8 +97,19 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
 
       setExporting(true);
       setDonePath(null);
+      setCancelRequested(false);
       const jobId = uid('job');
       setActiveJobId(jobId);
+      setStartedAt(Date.now());
+      // 记住本次导出偏好，下次打开自动恢复
+      try {
+        localStorage.setItem(
+          EXPORT_PREFS_KEY,
+          JSON.stringify({ encoder, quality, vertical: exportVerticalCompanion })
+        );
+      } catch {
+        // 忽略存储失败
+      }
       setProgress({ task: 'export', percent: 1, message: bi('正在启动 FFmpeg...', 'Starting FFmpeg...'), done: false });
 
       const result = await backend.exportVideo({
@@ -103,12 +137,14 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
     } finally {
       setExporting(false);
       setActiveJobId(null);
+      setStartedAt(null);
     }
   };
 
   const handleCancelExport = async () => {
-    if (!activeJobId) return;
+    if (!activeJobId || cancelRequested) return;
     try {
+      setCancelRequested(true);
       await backend.cancelJob(activeJobId);
       setProgress((prev) =>
         prev
@@ -116,9 +152,24 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
           : prev
       );
     } catch (err) {
+      setCancelRequested(false);
       showToast('error', bi(`取消失败：${String(err)}`, `Cancel failed: ${String(err)}`));
     }
   };
+
+  // 根据已用时间与当前进度估算剩余时间（ETA）
+  const formatEta = (ms: number) => {
+    const total = Math.max(0, Math.round(ms / 1000));
+    const m = Math.floor(total / 60);
+    const sec = total % 60;
+    return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  };
+  let etaText = '';
+  if (exporting && startedAt && progress && progress.percent > 1 && progress.percent < 99.5) {
+    const elapsed = Date.now() - startedAt;
+    const remain = (elapsed * (100 - progress.percent)) / progress.percent;
+    if (Number.isFinite(remain) && remain > 0) etaText = formatEta(remain);
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
@@ -249,7 +300,10 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
             <div className="space-y-1.5">
               <div className="flex justify-between text-[11px] text-zinc-300">
                 <span className="truncate">{progress.message}</span>
-                <span className="tabular-nums">{progress.percent.toFixed(0)}%</span>
+                <span className="tabular-nums shrink-0 pl-2">
+                  {progress.percent.toFixed(0)}%
+                  {etaText && ` · ${bi('剩余', 'ETA')} ${etaText}`}
+                </span>
               </div>
               <div className="h-2 rounded-full bg-[#26262b] overflow-hidden">
                 <div
@@ -261,22 +315,39 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
           )}
 
           {donePath && (
-            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200 flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="min-w-0 break-all">
-                {bi('导出完成：', 'Exported: ')}
-                {donePath}
+            <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200 space-y-1.5">
+              <div className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="min-w-0 break-all">
+                  {bi('导出完成：', 'Exported: ')}
+                  {donePath}
+                </div>
               </div>
+              <button
+                onClick={() =>
+                  backend.revealPath(donePath).catch((err) => {
+                    showToast('error', bi(`打开文件夹失败：${String(err)}`, `Failed to open folder: ${String(err)}`));
+                  })
+                }
+                className="ml-6 px-2 py-0.5 rounded bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-400/30 text-emerald-100 text-[10px]"
+              >
+                {bi('打开所在文件夹', 'Open Containing Folder')}
+              </button>
             </div>
           )}
 
           {exporting && (
             <button
               onClick={handleCancelExport}
-              className="w-full py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-200 text-xs font-medium flex items-center justify-center gap-1.5 transition"
+              disabled={cancelRequested}
+              className="w-full py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 border border-rose-500/35 text-rose-200 text-xs font-medium flex items-center justify-center gap-1.5 transition"
             >
               <Square className="w-3.5 h-3.5" />
-              <span>{bi('取消导出', 'Cancel Export')}</span>
+              <span>
+                {cancelRequested
+                  ? bi('正在取消...', 'Cancelling...')
+                  : bi('取消导出', 'Cancel Export')}
+              </span>
             </button>
           )}
 

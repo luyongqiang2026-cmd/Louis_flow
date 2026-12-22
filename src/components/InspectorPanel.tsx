@@ -700,7 +700,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
 
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">入点裁切 (s)</label>
+                <label className="text-[11px] text-zinc-400">{bi('入点裁切 (s)', 'Trim In (s)')}</label>
                 <input
                   type="number"
                   min={0}
@@ -715,7 +715,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">出点裁切 (s)</label>
+                <label className="text-[11px] text-zinc-400">{bi('出点裁切 (s)', 'Trim Out (s)')}</label>
                 <input
                   type="number"
                   min={0.2}
@@ -734,7 +734,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
 
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">淡入 (ms)</label>
+                <label className="text-[11px] text-zinc-400">{bi('淡入 (ms)', 'Fade In (ms)')}</label>
                 <input
                   type="number"
                   min={0}
@@ -750,7 +750,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">淡出 (ms)</label>
+                <label className="text-[11px] text-zinc-400">{bi('淡出 (ms)', 'Fade Out (ms)')}</label>
                 <input
                   type="number"
                   min={0}
@@ -768,7 +768,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] text-zinc-400">时间轴起始位置 (s)</label>
+              <label className="text-[11px] text-zinc-400">{bi('时间轴起始位置 (s)', 'Timeline Start (s)')}</label>
               <input
                 type="number"
                 min={0}
@@ -1017,7 +1017,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
 
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">开始时间 (s)</label>
+                <label className="text-[11px] text-zinc-400">{bi('开始时间 (s)', 'Start Time (s)')}</label>
                 <input
                   type="number"
                   min={0}
@@ -1033,7 +1033,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">结束时间 (s)</label>
+                <label className="text-[11px] text-zinc-400">{bi('结束时间 (s)', 'End Time (s)')}</label>
                 <input
                   type="number"
                   min={0.2}
@@ -1056,7 +1056,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
             <div className="space-y-2.5">
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px] text-zinc-400">
-                  <span>字号大小</span>
+                  <span>{bi('字号大小', 'Font Size')}</span>
                   <span className="tabular-nums text-zinc-300">{selectedSubtitle.fontSize}px</span>
                 </div>
                 <input
@@ -1077,7 +1077,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
               </div>
 
               <div className="flex items-center justify-between gap-2">
-                <label className="text-[11px] text-zinc-400">文字颜色</label>
+                <label className="text-[11px] text-zinc-400">{bi('文字颜色', 'Text Color')}</label>
                 <div className="flex items-center gap-1.5">
                   {['#ffffff', '#fde047', '#7dd3fc', '#86efac'].map((hex) => (
                     <button
@@ -1104,7 +1104,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
 
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px] text-zinc-400">
-                  <span>底框不透明度</span>
+                  <span>{bi('底框不透明度', 'Background Opacity')}</span>
                   <span className="tabular-nums text-zinc-200">
                     {Math.round(selectedSubtitle.backgroundOpacity * 100)}%
                   </span>
@@ -1133,11 +1133,17 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                     color: selectedSubtitle.color,
                     backgroundOpacity: selectedSubtitle.backgroundOpacity,
                   });
-                  showToast('success', '已将当前字号/颜色/底框样式应用到全部字幕');
+                  showToast(
+                    'success',
+                    bi(
+                      '已将当前字号/颜色/底框样式应用到全部字幕',
+                      'Applied current style to all subtitles'
+                    )
+                  );
                 }}
                 className="w-full py-1.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] border border-[#323238] text-zinc-200 text-[11px] transition"
               >
-                应用样式到全部字幕
+                {bi('应用样式到全部字幕', 'Apply Style to All Subtitles')}
               </button>
             </div>
 
@@ -1147,17 +1153,21 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                 className="py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>删除此条</span>
+                <span>{bi('删除此条', 'Delete')}</span>
               </button>
               <button
                 onClick={() => {
-                  if (window.confirm('确定清空全部字幕轨道条目吗？')) {
+                  if (
+                    window.confirm(
+                      bi('确定清空全部字幕轨道条目吗？', 'Clear all subtitle entries?')
+                    )
+                  ) {
                     clearSubtitles();
                   }
                 }}
                 className="py-1.5 rounded-md bg-[#222226] hover:bg-[#2e2e34] text-zinc-300 text-[11px]"
               >
-                清空全部
+                {bi('清空全部', 'Clear All')}
               </button>
             </div>
           </>
@@ -1523,7 +1533,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
 
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px] text-zinc-400">
-                  <span>不透明度</span>
+                  <span>{bi('不透明度', 'Opacity')}</span>
                   <span className="tabular-nums text-zinc-200">
                     {Math.round(selectedOverlay.opacity * 100)}%
                   </span>
@@ -1547,7 +1557,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">水平 X</label>
+                  <label className="text-[11px] text-zinc-400">{bi('水平 X', 'Pos X')}</label>
                   <input
                     type="range"
                     min={0.05}
@@ -1565,7 +1575,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">垂直 Y</label>
+                  <label className="text-[11px] text-zinc-400">{bi('垂直 Y', 'Pos Y')}</label>
                   <input
                     type="range"
                     min={0.05}
@@ -1587,7 +1597,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
 
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">开始时间 (s)</label>
+                <label className="text-[11px] text-zinc-400">{bi('开始时间 (s)', 'Start Time (s)')}</label>
                 <input
                   type="number"
                   min={0}
@@ -1602,7 +1612,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[11px] text-zinc-400">持续时长 (s)</label>
+                <label className="text-[11px] text-zinc-400">{bi('持续时长 (s)', 'Duration (s)')}</label>
                 <input
                   type="number"
                   min={0.3}

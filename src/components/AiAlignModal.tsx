@@ -47,6 +47,8 @@ export function AiAlignModal({
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  /** 已点击取消，禁用按钮避免重复请求 */
+  const [cancelRequested, setCancelRequested] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -124,6 +126,7 @@ export function AiAlignModal({
     });
 
     setRunning(true);
+    setCancelRequested(false);
     const jobId = uid('asrjob');
     setActiveJobId(jobId);
     setProgress({ task: 'asr', percent: 3, message: bi('正在初始化识别任务...', 'Initializing transcription...'), done: false });
@@ -172,8 +175,9 @@ export function AiAlignModal({
   };
 
   const handleCancel = async () => {
-    if (!activeJobId) return;
+    if (!activeJobId || cancelRequested) return;
     try {
+      setCancelRequested(true);
       await backend.cancelJob(activeJobId);
       setProgress((prev) =>
         prev
@@ -181,6 +185,7 @@ export function AiAlignModal({
           : prev
       );
     } catch (err) {
+      setCancelRequested(false);
       showToast('error', bi(`取消失败：${String(err)}`, `Cancel failed: ${String(err)}`));
     }
   };
@@ -339,10 +344,15 @@ export function AiAlignModal({
           {running && (
             <button
               onClick={handleCancel}
-              className="w-full py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-200 text-xs font-medium flex items-center justify-center gap-1.5 transition"
+              disabled={cancelRequested}
+              className="w-full py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-50 border border-rose-500/35 text-rose-200 text-xs font-medium flex items-center justify-center gap-1.5 transition"
             >
               <X className="w-3.5 h-3.5" />
-              <span>{bi('取消识别', 'Cancel Transcription')}</span>
+              <span>
+                {cancelRequested
+                  ? bi('正在取消...', 'Cancelling...')
+                  : bi('取消识别', 'Cancel Transcription')}
+              </span>
             </button>
           )}
 

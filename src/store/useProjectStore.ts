@@ -180,6 +180,8 @@ interface EditorState {
   updateCover: (patch: Partial<CoverConfig>) => void;
   removeCover: () => void;
   removeAsset: (assetId: string) => void;
+  /** 批量更新素材路径（丢失素材重新链接） */
+  updateAssetPaths: (mapping: Record<string, string>) => void;
 
   // 一键智能操作
   autoMatchAllVoiceToSlides: () => void;
@@ -588,6 +590,17 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         },
       }))
     ),
+
+  updateAssetPaths: (mapping) =>
+    set((s) => {
+      if (Object.keys(mapping).length === 0) return s;
+      return commitProject(s, (p) => ({
+        ...p,
+        assets: p.assets.map((a) =>
+          mapping[a.path] ? { ...a, path: mapping[a.path] } : a
+        ),
+      }));
+    }),
 
   autoMatchAllVoiceToSlides: () => {
     const state = get();
