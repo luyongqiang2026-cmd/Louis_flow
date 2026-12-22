@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -81,7 +82,118 @@ fn extract_xml_text_nodes(xml_bytes: &[u8]) -> String {
         .to_string()
 }
 
+/// 从 Relationship XML（*.rels）中提取 Id -> Target 映射
+fn parse_relationship_targets(xml_bytes: &[u8]) -> HashMap<String, String> {
+    let mut reader = Reader::from_reader(xml_bytes);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut map = HashMap::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                if e.local_name().as_ref() == b"Relationship" {
+                    let mut id = None;
+                    let mut target = None;
+                    for attr in e.attributes().flatten() {
+                        // 注意匹配带命名空间前缀的完整属性名，避免与元素自身 id 混淆
+                        match attr.key.as_ref() {
+                            b"Id" => id = attr.unescape_value().ok().map(|s| s.to_string()),
+                            b"Target" => target = attr.unescape_value().ok().map(|s| s.to_string()),
+                            _ => {}
+                        }
+                    }
+                    if let (Some(i), Some(t)) = (id, target) {
+                        map.insert(i, t);
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    map
+}
+
+/// 将 rels 中的 Target 规范化为包内完整路径（如 "../notesSlides/notesSlide1.xml" -> "ppt/notesSlides/notesSlide1.xml"）
+fn normalize_part_target(target: &str) -> String {
+    let t = target.trim().replace('\\', "/");
+    let t = t.trim_start_matches('/');
+    if t.starts_with("ppt/") {
+        t.to_string()
+    } else if let Some(rest) = t.strip_prefix("../") {
+        format!("ppt/{rest}")
+    } else {
+        format!("ppt/{t}")
+    }
+}
+
+/// 按 presentation.xml 的 sldIdLst 顺序解析幻灯片部件顺序
+/// 修复：此前按 slideN.xml 文件名编号推断页序，当 PPT 经过删页/重排后
+/// 文件名编号与放映顺序不一致，导致正文与备注映射到错误的页面。
+fn parse_slide_order(
+    archive: &mut ZipArchive<File>,
+    rel_map: &HashMap<String, String>,
+) -> Vec<String> {
+    let mut ordered = Vec::new();
+    if let Ok(mut pres) = archive.by_name("ppt/presentation.xml") {
+        let mut xml = Vec::new();
+        if pres.read_to_end(&mut xml).is_ok() {
+            let mut reader = Reader::from_reader(&xml[..]);
+            reader.config_mut().trim_text(true);
+            let mut buf = Vec::new();
+            loop {
+                match reader.read_event_into(&mut buf) {
+                    Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                        if e.local_name().as_ref() == b"sldId" {
+                            for attr in e.attributes().flatten() {
+                                if attr.key.as_ref() == b"r:id" {
+                                    if let Ok(rid) = attr.unescape_value() {
+                                        if let Some(target) = rel_map.get(rid.trim()) {
+                                            ordered.push(normalize_part_target(target));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(Event::Eof) => break,
+                    Err(_) => break,
+                    _ => {}
+                }
+                buf.clear();
+            }
+        }
+    }
+
+    if !ordered.is_empty() {
+        return ordered;
+    }
+
+    // 兜底：无 presentation.xml（异常文件）时按文件名编号排序，保持旧行为
+    let mut names: Vec<(u32, String)> = Vec::new();
+    for i in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(i) {
+            let name = entry.name().to_string();
+            if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
+                if let Some(num_str) = rest.strip_suffix(".xml") {
+                    if let Ok(num) = num_str.parse::<u32>() {
+                        names.push((num, name));
+                    }
+                }
+            }
+        }
+    }
+    names.sort_by_key(|(n, _)| *n);
+    names.into_iter().map(|(_, name)| name).collect()
+}
+
 /// 解析 .pptx 文件中的每页正文文字与演讲者备注
+/// 按 presentation.xml 的放映顺序返回（键为 1 起始的页码），
+/// 备注通过每页 slideN.xml.rels 反查其关联的 notesSlide 部件，彻底对齐真实页序。
 fn parse_pptx_texts(pptx_path: &Path) -> HashMap<u32, SlideTextInfo> {
     let mut result: HashMap<u32, SlideTextInfo> = HashMap::new();
     let Ok(file) = File::open(pptx_path) else {
@@ -91,34 +203,66 @@ fn parse_pptx_texts(pptx_path: &Path) -> HashMap<u32, SlideTextInfo> {
         return result;
     };
 
-    for i in 0..archive.len() {
-        let Ok(mut entry) = archive.by_index(i) else {
-            continue;
-        };
-        let name = entry.name().to_string();
+    // 1. 读取 presentation.xml.rels 的 rId -> 部件路径映射
+    let rel_map = if let Ok(mut rels) = archive.by_name("ppt/_rels/presentation.xml.rels") {
+        let mut buf = Vec::new();
+        if rels.read_to_end(&mut buf).is_ok() {
+            parse_relationship_targets(&buf)
+        } else {
+            HashMap::new()
+        }
+    } else {
+        HashMap::new()
+    };
 
-        // 匹配幻灯片正文：ppt/slides/slide1.xml
-        if let Some(rest) = name.strip_prefix("ppt/slides/slide") {
-            if let Some(num_str) = rest.strip_suffix(".xml") {
-                if let Ok(index) = num_str.parse::<u32>() {
-                    let mut buf = Vec::new();
-                    if entry.read_to_end(&mut buf).is_ok() {
-                        result.entry(index).or_default().text = extract_xml_text_nodes(&buf);
+    // 2. 按放映顺序解析幻灯片部件路径
+    let slide_parts = parse_slide_order(&mut archive, &rel_map);
+
+    // 3. 逐页读取正文与其关联的演讲者备注
+    for (idx, part) in slide_parts.iter().enumerate() {
+        let slide_num = (idx + 1) as u32;
+        let mut info = SlideTextInfo::default();
+
+        // 正文
+        if let Ok(mut entry) = archive.by_name(part) {
+            let mut buf = Vec::new();
+            if entry.read_to_end(&mut buf).is_ok() {
+                info.text = extract_xml_text_nodes(&buf);
+            }
+        }
+
+        // 备注：通过 slideN.xml.rels 反查（而非按 notesSlideN 文件名对应）
+        let slide_file = part.rsplit('/').next().unwrap_or("");
+        let rels_name = format!("ppt/slides/_rels/{slide_file}.rels");
+        // 先在独立作用域读出 rels 内容并结束对 archive 的借用，避免后续再次借用冲突
+        let rels_bytes = {
+            let mut buf = Vec::new();
+            if let Ok(mut rels) = archive.by_name(&rels_name) {
+                if rels.read_to_end(&mut buf).is_ok() {
+                    Some(buf)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(buf) = rels_bytes {
+            for target in parse_relationship_targets(&buf).values() {
+                let norm = normalize_part_target(target);
+                if norm.contains("notesSlide") && norm.ends_with(".xml") {
+                    let mut nbuf = Vec::new();
+                    if let Ok(mut notes) = archive.by_name(&norm) {
+                        if notes.read_to_end(&mut nbuf).is_ok() {
+                            info.notes = extract_xml_text_nodes(&nbuf);
+                        }
                     }
+                    break;
                 }
             }
         }
-        // 匹配演讲者备注：ppt/notesSlides/notesSlide1.xml
-        else if let Some(rest) = name.strip_prefix("ppt/notesSlides/notesSlide") {
-            if let Some(num_str) = rest.strip_suffix(".xml") {
-                if let Ok(index) = num_str.parse::<u32>() {
-                    let mut buf = Vec::new();
-                    if entry.read_to_end(&mut buf).is_ok() {
-                        result.entry(index).or_default().notes = extract_xml_text_nodes(&buf);
-                    }
-                }
-            }
-        }
+
+        result.insert(slide_num, info);
     }
 
     result
@@ -149,15 +293,16 @@ fn create_slide_output_dir(source_path: &Path) -> AppResult<PathBuf> {
     Ok(dir)
 }
 
-/// 使用 Windows PowerPoint COM 自动化逐页导出高清 PNG
+/// 使用 Windows PowerPoint COM 自动化逐页导出高清 PNG（流式进度 + 不干扰用户已打开的 PowerPoint）
 #[cfg(target_os = "windows")]
 fn export_ppt_via_com(
+    app: &AppHandle,
     ppt_path: &Path,
     out_dir: &Path,
     width: u32,
     height: u32,
 ) -> AppResult<(u32, u32, u32)> {
-    // 通过临时 UTF-8 JSON 配置文件传参，彻底避免中文路径或空格在命令行中被错误转义
+    // 通过临时 UTF-8 配置文件传参，彻底避免中文路径或空格在命令行中被错误转义
     let script = r#"
 param(
     [Parameter(Mandatory=$true)][string]$PptPath,
@@ -168,6 +313,10 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+# 记录启动前是否已有 PowerPoint 进程：PowerPoint 为单实例 COM 应用，
+# 仅在本脚本自行启动实例时才允许退出，避免关掉用户正在编辑的演示文稿
+$wasRunning = @(Get-Process -Name POWERPNT -ErrorAction SilentlyContinue).Count -gt 0
+
 $pp = $null
 $pres = $null
 try {
@@ -177,6 +326,9 @@ try {
     $count = $pres.Slides.Count
     $slideW = [int][Math]::Round($pres.PageSetup.SlideWidth)
     $slideH = [int][Math]::Round($pres.PageSetup.SlideHeight)
+
+    Write-Output "TOTAL:$count"
+    [Console]::Out.Flush()
 
     # 按 PPT 原始宽高比计算导出像素，确保不会拉伸变形
     if ($slideW -gt 0 -and $slideH -gt 0) {
@@ -196,6 +348,8 @@ try {
     for ($i = 1; $i -le $count; $i++) {
         $outFile = Join-Path $OutDir ("slide_{0:D4}.png" -f $i)
         $pres.Slides.Item($i).Export($outFile, "PNG", $expW, $expH)
+        Write-Output "PROGRESS:$i"
+        [Console]::Out.Flush()
     }
 
     Write-Output "RESULT:$count,$expW,$expH"
@@ -204,8 +358,10 @@ try {
         try { $pres.Close() } catch {}
         [System.Runtime.Interopservices.Marshal]::ReleaseComObject($pres) | Out-Null
     }
-    if ($pp -ne $null) {
+    if ($pp -ne $null -and -not $wasRunning) {
         try { $pp.Quit() } catch {}
+    }
+    if ($pp -ne $null) {
         [System.Runtime.Interopservices.Marshal]::ReleaseComObject($pp) | Out-Null
     }
     [GC]::Collect()
@@ -214,12 +370,12 @@ try {
 "#;
 
     let script_path = out_dir.join("_export_slides.ps1");
-    // 写入 UTF-8 BOM 以确保 Windows PowerShell 5.1 正确按 UTF-8 解析中文注释
+    // 写入 UTF-8 BOM 以确保 Windows PowerShell 5.1 正确按 UTF-8 解析
     let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
     script_bytes.extend_from_slice(script.as_bytes());
     fs::write(&script_path, script_bytes)?;
 
-    let output = hidden_command("powershell")
+    let mut child = hidden_command("powershell")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -235,43 +391,85 @@ try {
             "-Height",
             &height.to_string(),
         ])
-        .output()?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
 
-    let _ = fs::remove_file(&script_path);
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    if !output.status.success() {
-        return Err(AppError::Ppt(format!(
-            "PowerPoint COM 导出失败：{}",
-            if stderr.trim().is_empty() {
-                stdout.trim()
-            } else {
-                stderr.trim()
+    // 后台线程收集 stderr，避免管道阻塞，失败时可用于返回完整原因
+    let stderr = child.stderr.take();
+    let stderr_handle = std::thread::spawn(move || -> String {
+        let mut tail = String::new();
+        if let Some(pipe) = stderr {
+            let reader = BufReader::new(pipe);
+            for line in reader.lines().map_while(Result::ok) {
+                if tail.len() < 4096 {
+                    tail.push_str(&line);
+                    tail.push('\n');
+                }
             }
-        )));
-    }
+        }
+        tail
+    });
 
-    for line in stdout.lines() {
-        if let Some(rest) = line.trim().strip_prefix("RESULT:") {
-            let parts: Vec<&str> = rest.split(',').collect();
-            if parts.len() == 3 {
-                let count = parts[0].parse::<u32>().unwrap_or(0);
-                let exp_w = parts[1].parse::<u32>().unwrap_or(width);
-                let exp_h = parts[2].parse::<u32>().unwrap_or(height);
-                return Ok((count, exp_w, exp_h));
+    // 流式读取 stdout，逐页推送真实导出进度
+    let mut total = 0u32;
+    let mut result: Option<(u32, u32, u32)> = None;
+    if let Some(out_pipe) = child.stdout.take() {
+        let reader = BufReader::new(out_pipe);
+        for line in reader.lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("TOTAL:") {
+                total = rest.split(',').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            } else if let Some(rest) = trimmed.strip_prefix("PROGRESS:") {
+                let i = rest.parse::<u32>().unwrap_or(0);
+                let pct = if total > 0 {
+                    12.0 + (i as f32 / total as f32) * 66.0
+                } else {
+                    40.0
+                };
+                let _ = app.emit(
+                    "import-progress",
+                    ProgressEvent {
+                        task: "ppt-import".to_string(),
+                        percent: pct,
+                        message: format!("PowerPoint 正在导出第 {i}/{total} 页高清画面..."),
+                        done: false,
+                    },
+                );
+            } else if let Some(rest) = trimmed.strip_prefix("RESULT:") {
+                let parts: Vec<&str> = rest.split(',').collect();
+                if parts.len() == 3 {
+                    result = Some((
+                        parts[0].parse().unwrap_or(0),
+                        parts[1].parse().unwrap_or(width),
+                        parts[2].parse().unwrap_or(height),
+                    ));
+                }
             }
         }
     }
 
-    Err(AppError::Ppt(format!(
-        "未能解析 PowerPoint 导出结果，输出内容：{stdout}"
-    )))
+    let status = child.wait()?;
+    let stderr_text = stderr_handle.join().unwrap_or_default();
+    let _ = fs::remove_file(&script_path);
+
+    if !status.success() {
+        let detail = if stderr_text.trim().is_empty() {
+            "无详细输出"
+        } else {
+            stderr_text.trim()
+        };
+        return Err(AppError::Ppt(format!("PowerPoint COM 导出失败：{detail}")));
+    }
+
+    result.ok_or_else(|| {
+        AppError::Ppt("未能解析 PowerPoint 导出结果（未收到 RESULT 行）".to_string())
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
 fn export_ppt_via_com(
+    _app: &AppHandle,
     _ppt_path: &Path,
     _out_dir: &Path,
     _width: u32,
@@ -390,6 +588,7 @@ pub async fn import_presentation(
 
     emit(10.0, "正在解析演示文稿并准备导出高清页面...", false);
 
+    let app_for_com = app.clone();
     let (png_files, width, height, texts, used_engine) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             match ext.as_str() {
@@ -399,7 +598,7 @@ pub async fn import_presentation(
                     } else {
                         HashMap::new()
                     };
-                    let (_count, w, h) = export_ppt_via_com(&src, &out_dir, target_width, target_height)?;
+                    let (_count, w, h) = export_ppt_via_com(&app_for_com, &src, &out_dir, target_width, target_height)?;
                     let files = collect_sorted_pngs(&out_dir)?;
                     if files.is_empty() {
                         return Err(AppError::Ppt("PowerPoint 未导出任何页面图片".to_string()));
@@ -512,6 +711,7 @@ const ANIMATED_SLIDE_SHIM_SECS: f64 = 0.5;
 /// 与第 i 页原样组合导出，确保淡出/推入/平滑(Morph)等原生切换在真实上一页画面上完成，彻底消除切页黑屏。
 #[cfg(target_os = "windows")]
 fn export_animated_slides_via_com(
+    app: &AppHandle,
     ppt_path: &Path,
     out_dir: &Path,
     vert_res: u32,
@@ -528,6 +728,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+# 记录启动前是否已有 PowerPoint 进程：仅在本脚本自行启动实例时才允许退出，
+# 避免关闭用户正在编辑且可能有未保存内容的演示文稿
+$wasRunning = @(Get-Process -Name POWERPNT -ErrorAction SilentlyContinue).Count -gt 0
 
 $pp = $null
 $master = $null
@@ -636,8 +840,10 @@ try {
         try { $master.Close() } catch {}
         [System.Runtime.Interopservices.Marshal]::ReleaseComObject($master) | Out-Null
     }
-    if ($pp -ne $null) {
+    if ($pp -ne $null -and -not $wasRunning) {
         try { $pp.Quit() } catch {}
+    }
+    if ($pp -ne $null) {
         [System.Runtime.Interopservices.Marshal]::ReleaseComObject($pp) | Out-Null
     }
     [GC]::Collect()
@@ -650,7 +856,7 @@ try {
     script_bytes.extend_from_slice(script.as_bytes());
     fs::write(&script_path, script_bytes)?;
 
-    let output = hidden_command("powershell")
+    let mut child = hidden_command("powershell")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -668,41 +874,85 @@ try {
             "-ShimSecs",
             &format!("{shim_secs:.3}"),
         ])
-        .output()?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
 
-    let _ = fs::remove_file(&script_path);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    if !output.status.success() {
-        return Err(AppError::Ppt(format!(
-            "PowerPoint 原生动画导出失败：{}",
-            if stderr.trim().is_empty() {
-                stdout.trim()
-            } else {
-                stderr.trim()
+    // 后台线程收集 stderr，避免管道阻塞
+    let stderr = child.stderr.take();
+    let stderr_handle = std::thread::spawn(move || -> String {
+        let mut tail = String::new();
+        if let Some(pipe) = stderr {
+            let reader = BufReader::new(pipe);
+            for line in reader.lines().map_while(Result::ok) {
+                if tail.len() < 4096 {
+                    tail.push_str(&line);
+                    tail.push('\n');
+                }
             }
-        )));
-    }
+        }
+        tail
+    });
 
-    for line in stdout.lines() {
-        if let Some(rest) = line.trim().strip_prefix("RESULT:") {
-            let parts: Vec<&str> = rest.split(',').collect();
-            if parts.len() == 3 {
-                return Ok((
-                    parts[0].parse().unwrap_or(0),
-                    parts[1].parse().unwrap_or(1920),
-                    parts[2].parse().unwrap_or(1080),
-                ));
+    // 流式读取 stdout：TOTAL 行给出总页数，DONE 行逐页推进真实进度
+    let mut total = 0u32;
+    let mut result: Option<(u32, u32, u32)> = None;
+    if let Some(out_pipe) = child.stdout.take() {
+        let reader = BufReader::new(out_pipe);
+        for line in reader.lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("TOTAL:") {
+                total = rest.split(',').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            } else if let Some(rest) = trimmed.strip_prefix("DONE:") {
+                let i = rest.parse::<u32>().unwrap_or(0);
+                let pct = if total > 0 {
+                    10.0 + (i as f32 / total as f32) * 58.0
+                } else {
+                    40.0
+                };
+                let _ = app.emit(
+                    "import-progress",
+                    ProgressEvent {
+                        task: "ppt-animated-import".to_string(),
+                        percent: pct,
+                        message: format!("PowerPoint 正在渲染第 {i}/{total} 页原生动画..."),
+                        done: false,
+                    },
+                );
+            } else if let Some(rest) = trimmed.strip_prefix("RESULT:") {
+                let parts: Vec<&str> = rest.split(',').collect();
+                if parts.len() == 3 {
+                    result = Some((
+                        parts[0].parse().unwrap_or(0),
+                        parts[1].parse().unwrap_or(1920),
+                        parts[2].parse().unwrap_or(1080),
+                    ));
+                }
             }
         }
     }
 
-    Err(AppError::Ppt(format!("未能解析动画导出结果：{stdout}")))
+    let status = child.wait()?;
+    let stderr_text = stderr_handle.join().unwrap_or_default();
+    let _ = fs::remove_file(&script_path);
+
+    if !status.success() {
+        let detail = if stderr_text.trim().is_empty() {
+            "无详细输出"
+        } else {
+            stderr_text.trim()
+        };
+        return Err(AppError::Ppt(format!("PowerPoint 原生动画导出失败：{detail}")));
+    }
+
+    result.ok_or_else(|| {
+        AppError::Ppt("未能解析动画导出结果（未收到 RESULT 行）".to_string())
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
 fn export_animated_slides_via_com(
+    _app: &AppHandle,
     _ppt_path: &Path,
     _out_dir: &Path,
     _vert_res: u32,
@@ -917,6 +1167,7 @@ pub async fn import_animated_presentation(
     );
 
     let app_for_post = app.clone();
+    let app_for_com = app.clone();
     let (mp4_files, width, height, texts) =
         tokio::task::spawn_blocking(move || -> AppResult<_> {
             let texts = if ext == "pptx" || ext == "ppsx" {
@@ -925,7 +1176,7 @@ pub async fn import_animated_presentation(
                 HashMap::new()
             };
             let (_cnt, w, h) =
-                export_animated_slides_via_com(&src, &out_dir, vert, fps, shim_secs)?;
+                export_animated_slides_via_com(&app_for_com, &src, &out_dir, vert, fps, shim_secs)?;
             let files = collect_sorted_mp4s(&out_dir)?;
             if files.is_empty() {
                 return Err(AppError::Ppt("未导出任何动画 MP4 片段".to_string()));

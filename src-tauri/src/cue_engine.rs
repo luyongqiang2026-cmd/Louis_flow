@@ -50,6 +50,9 @@ $ErrorActionPreference = 'Stop'
 
 $pp = $null
 $pres = $null
+# 记录启动前是否已有 PowerPoint 进程：仅在本脚本自行启动实例时才允许退出，
+# 避免误关用户正在编辑的 PowerPoint 演示文稿
+$wasRunning = @(Get-Process -Name POWERPNT -ErrorAction SilentlyContinue).Count -gt 0
 try {
     $pp = New-Object -ComObject PowerPoint.Application
     $pres = $pp.Presentations.Open($PptPath, $true, $false, $false)
@@ -86,8 +89,10 @@ try {
         try { $pres.Close() } catch {}
         [System.Runtime.Interopservices.Marshal]::ReleaseComObject($pres) | Out-Null
     }
-    if ($pp -ne $null) {
+    if ($pp -ne $null -and -not $wasRunning) {
         try { $pp.Quit() } catch {}
+    }
+    if ($pp -ne $null) {
         [System.Runtime.Interopservices.Marshal]::ReleaseComObject($pp) | Out-Null
     }
 }

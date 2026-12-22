@@ -63,6 +63,40 @@ pub fn probe_image_dimensions(path: &Path) -> Option<(u32, u32)> {
         }
     }
 
+    // WebP（RIFF 容器）：区分 VP8X 扩展 / VP8L 无损 / VP8 有损三种块解析宽高
+    if header[0..4] == *b"RIFF" && n >= 30 && header[8..12] == *b"WEBP" {
+        match &header[12..16] {
+            b"VP8X" => {
+                // 扩展格式：24..27 为画布宽-1、27..30 为画布高-1（24 位小端）
+                let w = 1u32
+                    + (header[24] as u32)
+                    + ((header[25] as u32) << 8)
+                    + ((header[26] as u32) << 16);
+                let h = 1u32
+                    + (header[27] as u32)
+                    + ((header[28] as u32) << 8)
+                    + ((header[29] as u32) << 16);
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            b"VP8L" => {
+                // 无损格式：载荷第 2 字节起 14 位宽-1 + 14 位高-1（共享 32 位小端位流）
+                let bits = u32::from_le_bytes([header[21], header[22], header[23], header[24]]);
+                let w = (bits & 0x3FFF) + 1;
+                let h = ((bits >> 14) & 0x3FFF) + 1;
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            b"VP8 " => {
+                // 有损格式：帧标记 3 字节后紧跟 0x9D 0x01 0x2A 起始码，随后 14 位宽 / 14 位高
+                if header[23] == 0x9D && header[24] == 0x01 && header[25] == 0x2A {
+                    let w = (u16::from_le_bytes([header[26], header[27]]) as u32) & 0x3FFF;
+                    let h = (u16::from_le_bytes([header[28], header[29]]) as u32) & 0x3FFF;
+                    return (w > 0 && h > 0).then_some((w, h));
+                }
+            }
+            _ => {}
+        }
+    }
+
     None
 }
 
@@ -131,6 +165,7 @@ pub fn import_video_files(paths: Vec<String>) -> AppResult<Vec<Asset>> {
 }
 
 /// 保存工程文档到 .lflow JSON 文件
+/// 采用「写临时文件 + 原子替换」策略，避免保存中途崩溃或断电导致工程文件损坏
 pub fn save_project(mut project: Project, path: String) -> AppResult<String> {
     let target = PathBuf::from(&path);
     if let Some(parent) = target.parent() {
@@ -140,7 +175,15 @@ pub fn save_project(mut project: Project, path: String) -> AppResult<String> {
     }
     project.meta.updated_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let json = serde_json::to_string_pretty(&project)?;
-    fs::write(&target, json)?;
+
+    // 先写同目录临时文件（保证同一分区，rename 才是原子操作），成功后再替换目标
+    let tmp = target.with_extension("lflow.tmp");
+    fs::write(&tmp, &json)?;
+    if target.exists() {
+        // Windows 下 rename 不允许覆盖已存在文件，先移除旧文件（此时新文件已完整写好）
+        let _ = fs::remove_file(&target);
+    }
+    fs::rename(&tmp, &target)?;
     Ok(target.to_string_lossy().to_string())
 }
 
@@ -184,11 +227,14 @@ pub fn package_project_bundle(
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
             .collect();
-        let dest = media_dir.join(format!("{:03}_{safe_name}", idx + 1));
+        let file_name = format!("{:03}_{safe_name}", idx + 1);
+        let dest = media_dir.join(&file_name);
         fs::copy(&src, &dest)?;
-        let dest_str = dest.to_string_lossy().to_string();
-        path_map.insert(asset.path.clone(), dest_str.clone());
-        asset.path = dest_str;
+        // 修复：此前写入目标机器的绝对路径，换一台电脑（或换盘符）后素材全部断链；
+        // 改为相对路径 media/xxx，只要保持打包目录结构即可在任何机器直接打开
+        let rel_path = format!("media/{file_name}");
+        path_map.insert(asset.path.clone(), rel_path.clone());
+        asset.path = rel_path;
         copied_assets += 1;
     }
 

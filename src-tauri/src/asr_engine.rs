@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use crate::job_manager;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -733,7 +736,16 @@ pub async fn transcribe_and_align(
     let app_for_asr = app.clone();
     let model_name_for_asr = model_name.clone();
 
-    let subtitles = tokio::task::spawn_blocking(move || -> AppResult<Vec<SubtitleItem>> {
+    // 注册任务取消标记（whisper 长任务可通过前端「取消」按钮终止）
+    let job_id = req.job_id.clone().unwrap_or_default();
+    job_manager::register(&job_id);
+    if job_manager::is_cancelled(&job_id) {
+        job_manager::finish(&job_id);
+        return Err(AppError::Audio("识别任务已取消".to_string()));
+    }
+
+    let job_in_task = job_id.clone();
+    let whisper_joined = tokio::task::spawn_blocking(move || -> AppResult<Vec<SubtitleItem>> {
         use std::io::{BufRead, BufReader};
         use std::process::Stdio;
 
@@ -764,6 +776,33 @@ pub async fn transcribe_and_align(
         let mut child = cmd.spawn()?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
+
+        // 取消看门狗：收到取消信号立即终止 whisper 子进程，避免识别无法中断
+        let child_arc = Arc::new(Mutex::new(child));
+        {
+            let job_for_watch = job_in_task.to_string();
+            let watch_arc = child_arc.clone();
+            std::thread::spawn(move || {
+                loop {
+                    if job_manager::is_cancelled(&job_for_watch) {
+                        if let Ok(mut c) = watch_arc.lock() {
+                            let _ = c.kill();
+                        }
+                        break;
+                    }
+                    let finished = watch_arc
+                        .lock()
+                        .ok()
+                        .and_then(|mut c| c.try_wait().ok())
+                        .map(|st| st.is_some())
+                        .unwrap_or(true);
+                    if finished {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            });
+        }
 
         // 实时解析 stderr 进度行（同时兼容 \r 与 \n 分隔），动态推送 22% -> 86% 进度事件
         let app_err = app_for_asr.clone();
@@ -856,11 +895,14 @@ pub async fn transcribe_and_align(
             }
         });
 
-        let status = child.wait()?;
+        let status = { child_arc.lock().unwrap().wait()? };
         let stderr_tail = err_handle.join().unwrap_or_default();
         let _ = out_handle.join();
 
         if !status.success() {
+            if job_manager::is_cancelled(&job_in_task) {
+                return Err(AppError::Audio("识别任务已取消".to_string()));
+            }
             return Err(AppError::Audio(format!(
                 "whisper.cpp 识别失败（退出码 {:?}）：{}",
                 status.code(),
@@ -870,8 +912,31 @@ pub async fn transcribe_and_align(
 
         parse_whisper_json(&json_clone, start_offset, font_size, &color, bg_opacity)
     })
-    .await
-    .map_err(|e| AppError::Audio(format!("识别线程异常：{e}")))??;
+    .await;
+
+    // 任务结束（成功/失败/取消）后注销取消标记
+    job_manager::finish(&job_id);
+    let mut subtitles = whisper_joined.map_err(|e| AppError::Audio(format!("识别线程异常：{e}")))??;
+
+    // 修复：音频片段设置了倍速时，whisper 输出的原始时间需按倍速换算到时间轴，
+    // 否则字幕与翻页点整体偏移（倍速 > 1 时字幕晚出现，< 1 时提前）
+    let speed = if req.speed > 0.01 {
+        req.speed.clamp(0.25, 4.0)
+    } else {
+        1.0
+    };
+    if (speed - 1.0).abs() > 0.001 {
+        let inv = 1.0 / speed as f64;
+        for sub in &mut subtitles {
+            let rel_start = (sub.start_ms.saturating_sub(start_offset)) as f64 * inv;
+            let rel_end = (sub.end_ms.saturating_sub(start_offset)) as f64 * inv;
+            sub.start_ms = start_offset + rel_start.round() as u64;
+            sub.end_ms = start_offset + rel_end.round() as u64;
+            if sub.end_ms <= sub.start_ms {
+                sub.end_ms = sub.start_ms + 250;
+            }
+        }
+    }
 
     // 推断整段音频持续时长（以最后一个字幕结束或 trim 参数为准）
     let inferred_total_ms = if req.trim_out_ms > req.trim_in_ms {
@@ -973,54 +1038,86 @@ fn format_srt_timestamp_ms(ms: u64) -> String {
     format!("{h:02}:{m:02}:{s:02},{millis:03}")
 }
 
+/// 将原始字节解码为字符串：优先 UTF-8，失败后回退 GBK（兼容旧版中文 Windows 字幕文件）
+fn decode_srt_bytes(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => {
+            let (cow, _, _) = encoding_rs::GBK.decode(bytes);
+            cow.into_owned()
+        }
+    }
+}
+
+/// 解析单个 SRT 时间块（已按空行切块并去除空行）
+fn parse_srt_block(lines: &[&str]) -> Option<SubtitleItem> {
+    let t_idx = lines.iter().position(|l| l.contains("-->"))?;
+    let mut range_parts = lines[t_idx].split("-->");
+    let start_ms = range_parts.next().and_then(parse_srt_timestamp_ms)?;
+    let end_ms = range_parts.next().and_then(parse_srt_timestamp_ms)?;
+    let text_lines = &lines[t_idx + 1..];
+    if text_lines.is_empty() {
+        return None;
+    }
+    let primary = text_lines[0].to_string();
+    let secondary = if text_lines.len() >= 2 {
+        Some(text_lines[1..].join(" "))
+    } else {
+        None
+    };
+    Some(SubtitleItem {
+        id: format!("sub_{}", &Uuid::new_v4().to_string()[..8]),
+        start_ms,
+        end_ms: end_ms.max(start_ms + 250),
+        text: primary,
+        secondary_text: secondary,
+        font_size: 42,
+        color: "#ffffff".to_string(),
+        background_opacity: 0.65,
+    })
+}
+
+/// 解析 SRT 文本内容（兼容 CRLF、BOM、多余空行），并将每条结束时间收紧到下一条开始时间
+pub fn parse_srt_content(raw: &str) -> Vec<SubtitleItem> {
+    let normalized = raw
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let mut items: Vec<SubtitleItem> = Vec::new();
+    let mut block_lines: Vec<&str> = Vec::new();
+
+    // 循环扫描行，遇空行（或文件结束）即结算一个时间块，避免 split("\n\n") 对连续空行不健壮的问题
+    for line in normalized.lines().chain(std::iter::once("")) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if !block_lines.is_empty() {
+                if let Some(item) = parse_srt_block(&block_lines) {
+                    items.push(item);
+                }
+                block_lines.clear();
+            }
+        } else {
+            block_lines.push(trimmed);
+        }
+    }
+
+    // 结束时间不超过下一条字幕开始时间，避免字幕区间重叠
+    for i in 0..items.len().saturating_sub(1) {
+        let next_start = items[i + 1].start_ms;
+        let cur_start = items[i].start_ms;
+        if next_start > cur_start && items[i].end_ms > next_start {
+            items[i].end_ms = next_start;
+        }
+    }
+    items
+}
+
 /// 导入外部 .srt 字幕文件（若单个时间块含两行文本，自动识别为双语主/副字幕）
 pub fn import_srt_file(path: String) -> AppResult<Vec<SubtitleItem>> {
-    let raw = std::fs::read_to_string(&path)
+    let raw_bytes = std::fs::read(&path)
         .map_err(|e| AppError::InvalidInput(format!("读取 SRT 字幕失败：{e}")))?;
-    let normalized = raw.trim_start_matches('\u{feff}').replace("\r\n", "\n");
-    let mut items = Vec::new();
-
-    for block in normalized.split("\n\n") {
-        let lines: Vec<&str> = block
-            .lines()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty())
-            .collect();
-        if lines.len() < 2 {
-            continue;
-        }
-        let time_line_idx = lines.iter().position(|l| l.contains("-->"));
-        let Some(t_idx) = time_line_idx else {
-            continue;
-        };
-        let mut range_parts = lines[t_idx].split("-->");
-        let Some(start_ms) = range_parts.next().and_then(parse_srt_timestamp_ms) else {
-            continue;
-        };
-        let Some(end_ms) = range_parts.next().and_then(parse_srt_timestamp_ms) else {
-            continue;
-        };
-        let text_lines = &lines[t_idx + 1..];
-        if text_lines.is_empty() {
-            continue;
-        }
-        let primary = text_lines[0].to_string();
-        let secondary = if text_lines.len() >= 2 {
-            Some(text_lines[1..].join(" "))
-        } else {
-            None
-        };
-        items.push(SubtitleItem {
-            id: format!("sub_{}", &Uuid::new_v4().to_string()[..8]),
-            start_ms,
-            end_ms: end_ms.max(start_ms + 250),
-            text: primary,
-            secondary_text: secondary,
-            font_size: 42,
-            color: "#ffffff".to_string(),
-            background_opacity: 0.65,
-        });
-    }
+    let raw = decode_srt_bytes(&raw_bytes);
+    let items = parse_srt_content(&raw);
 
     if items.is_empty() {
         return Err(AppError::InvalidInput("SRT 文件中未解析到有效字幕条目".to_string()));
@@ -1032,6 +1129,8 @@ pub fn import_srt_file(path: String) -> AppResult<Vec<SubtitleItem>> {
 pub fn export_srt_file(path: String, mut subtitles: Vec<SubtitleItem>) -> AppResult<String> {
     subtitles.sort_by_key(|s| s.start_ms);
     let mut out = String::new();
+    // 写入 UTF-8 BOM，避免旧版 Windows 记事本等工具打开中文 SRT 时乱码
+    out.push('\u{feff}');
     let mut idx = 1usize;
     for item in &subtitles {
         if item.text.trim().is_empty() || item.end_ms <= item.start_ms {
@@ -1174,5 +1273,51 @@ mod tests {
             Some(100.0)
         );
         assert_eq!(parse_whisper_progress_percent("unrelated log"), None);
+    }
+
+    #[test]
+    fn test_parse_srt_extra_blank_lines_and_crlf() {
+        let raw = "\u{feff}1\r\n00:00:00,000 --> 00:00:02,000\r\n第一句\r\nEnglish one\r\n\r\n\r\n2\r\n00:00:02,000 --> 00:00:04,500\r\n第二句\r\n\r\n\r\n";
+        let items = parse_srt_content(raw);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].start_ms, 0);
+        assert_eq!(items[0].end_ms, 2000);
+        assert_eq!(items[0].text, "第一句");
+        assert_eq!(items[0].secondary_text.as_deref(), Some("English one"));
+        assert_eq!(items[1].start_ms, 2000);
+        assert_eq!(items[1].end_ms, 4500);
+        assert_eq!(items[1].text, "第二句");
+    }
+
+    #[test]
+    fn test_parse_srt_clamps_overlap_to_next_start() {
+        let raw = "1\n00:00:00,000 --> 00:00:05,000\nA\n\n2\n00:00:03,000 --> 00:00:06,000\nB\n";
+        let items = parse_srt_content(raw);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].end_ms, 3000);
+        assert_eq!(items[1].end_ms, 6000);
+    }
+
+    #[test]
+    fn test_decode_srt_gbk() {
+        let (encoded, _, _) = encoding_rs::GBK.encode("1\n00:00:00,000 --> 00:00:01,000\n中文字幕\n");
+        let decoded = decode_srt_bytes(&encoded);
+        let items = parse_srt_content(&decoded);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "中文字幕");
+    }
+
+    #[test]
+    fn test_export_srt_with_bom_and_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("out.srt");
+        let subs = vec![make_sub("1", 0, 1500, "你好")];
+        export_srt_file(path.to_string_lossy().to_string(), subs).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+        let parsed = import_srt_file(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].text, "你好");
+        assert_eq!(parsed[0].end_ms, 1500);
     }
 }

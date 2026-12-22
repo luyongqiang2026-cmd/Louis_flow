@@ -1804,6 +1804,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dirs 6.0.0",
+ "encoding_rs",
  "futures-util",
  "quick-xml 0.37.5",
  "reqwest 0.12.28",

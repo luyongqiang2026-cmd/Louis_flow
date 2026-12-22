@@ -149,7 +149,7 @@ fn emit_install_progress(app: &AppHandle, percent: f32, message: impl Into<Strin
 
 fn pip_install(py: &Path, packages: &[&str]) -> AppResult<()> {
     let py_str = py.to_string_lossy().to_string();
-    let mut args = vec!["-m", "pip", "install", "--upgrade"];
+    let mut args = vec!["-m", "pip", "install", "--upgrade", "--timeout", "90"];
     args.extend_from_slice(packages);
     let out = quiet_cmd(&py_str).args(&args).output()?;
     if out.status.success() {
@@ -240,7 +240,6 @@ print("DOWNLOADING", flush=True)
 snapshot_download(
     repo_id=repo_id,
     local_dir=local_dir,
-    local_dir_use_symlinks=False,
 )
 print("OK", flush=True)
 "#;
@@ -303,28 +302,34 @@ fn synthesize_one_edge_tts(
         format!("{pct}%")
     };
 
-    let output = quiet_cmd(edge_bin)
-        .args([
-            "--voice",
-            voice,
-            "--rate",
-            &rate_str,
-            "--text",
-            text,
-            "--write-media",
-            &out_path.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| AppError::Audio(format!("启动 edge-tts 失败：{e}")))?;
+    // edge-tts 依赖微软在线服务，偶发网络抖动或限流时重试 2 次（退避 800ms / 1600ms）
+    let mut last_err = String::new();
+    for attempt in 0..3u32 {
+        let output = quiet_cmd(edge_bin)
+            .args([
+                "--voice",
+                voice,
+                "--rate",
+                &rate_str,
+                "--text",
+                text,
+                "--write-media",
+                &out_path.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| AppError::Audio(format!("启动 edge-tts 失败：{e}")))?;
 
-    if !output.status.success() || !out_path.is_file() {
+        if output.status.success() && out_path.is_file() {
+            return Ok(());
+        }
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Audio(format!(
-            "edge-tts 合成失败：{}",
-            stderr.trim()
-        )));
+        last_err = stderr.trim().to_string();
+        let _ = fs::remove_file(out_path);
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(800 * (attempt as u64 + 1)));
+        }
     }
-    Ok(())
+    Err(AppError::Audio(format!("edge-tts 合成失败：{last_err}")))
 }
 
 fn synthesize_one_windows_sapi(
@@ -335,7 +340,11 @@ fn synthesize_one_windows_sapi(
 ) -> AppResult<()> {
     let sapi_rate = (((rate.clamp(0.6, 1.8) - 1.0) * 8.0).round() as i32).clamp(-6, 6);
     let tmp_txt = out_path.with_extension("txt");
-    fs::write(&tmp_txt, text)?;
+    // 写入 UTF-8 BOM，确保 Windows PowerShell 5.1 的 Get-Content -Encoding UTF8 正确识别中文
+    let mut txt_bytes = Vec::with_capacity(text.len() + 3);
+    txt_bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    txt_bytes.extend_from_slice(text.as_bytes());
+    fs::write(&tmp_txt, txt_bytes)?;
 
     let voice_escaped = voice.replace('\'', "''");
     let txt_escaped = tmp_txt.to_string_lossy().replace('\'', "''");

@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::deps_manager::{hidden_command, resolve_ffmpeg, resolve_ffprobe};
 use crate::error::{AppError, AppResult};
+use crate::job_manager;
 use crate::models::{
     AnnotationClip, AnnotationKind, Asset, AssetKind, AudioClip, ExportRequest, FocusZoomKeyframe,
     MotionPreset, OverlayClip, OverlayShape, ProgressEvent, Project, SubtitleItem, TransitionType,
@@ -186,23 +187,32 @@ fn build_atempo_chain(speed: f32) -> String {
     parts.join(",")
 }
 
-/// 构造局部放大聚焦关键帧滤镜（使用 FFmpeg 帧级 scale + crop 平滑聚焦）
+/// 构造局部放大聚焦关键帧滤镜链（使用 FFmpeg 帧级 scale + crop 平滑聚焦）
+/// 修复：此前只渲染第一个关键帧，同一片段内添加多个聚焦点时其余全部丢失；
+/// 现按顺序串联全部关键帧（各关键帧时间区间互不重叠时逐段生效，与预览一致）。
 fn build_focus_zoom_filter(kfs: &[FocusZoomKeyframe], width: u32, height: u32) -> Option<String> {
-    let kf = kfs.iter().find(|k| k.end_ms > k.start_ms && k.zoom > 1.02)?;
-    let s = kf.start_ms as f64 / 1000.0;
-    let e = kf.end_ms as f64 / 1000.0;
-    let tr = (kf.transition_ms.max(80) as f64 / 1000.0)
-        .min((e - s) / 2.2)
-        .max(0.05);
-    let z_delta = (kf.zoom.clamp(1.1, 3.0) - 1.0) as f64;
-    let cx = kf.center_x.clamp(0.1, 0.9) as f64;
-    let cy = kf.center_y.clamp(0.1, 0.9) as f64;
-    let ramp = format!("min(max((t-{s:.3})/{tr:.3},0),1)*min(max(({e:.3}-t)/{tr:.3},0),1)");
-    let z_expr = format!("1+{z_delta:.4}*({ramp})");
-    Some(format!(
-        "scale=w='trunc({width}*({z_expr})/2)*2':h='trunc({height}*({z_expr})/2)*2':eval=frame,\
-         crop={width}:{height}:x='max(0,min(iw-{width},iw*{cx:.4}-{width}/2))':y='max(0,min(ih-{height},ih*{cy:.4}-{height}/2))'"
-    ))
+    let mut parts = Vec::new();
+    for kf in kfs.iter().filter(|k| k.end_ms > k.start_ms && k.zoom > 1.02) {
+        let s = kf.start_ms as f64 / 1000.0;
+        let e = kf.end_ms as f64 / 1000.0;
+        let tr = (kf.transition_ms.max(80) as f64 / 1000.0)
+            .min((e - s) / 2.2)
+            .max(0.05);
+        let z_delta = (kf.zoom.clamp(1.1, 3.0) - 1.0) as f64;
+        let cx = kf.center_x.clamp(0.1, 0.9) as f64;
+        let cy = kf.center_y.clamp(0.1, 0.9) as f64;
+        let ramp = format!("min(max((t-{s:.3})/{tr:.3},0),1)*min(max(({e:.3}-t)/{tr:.3},0),1)");
+        let z_expr = format!("1+{z_delta:.4}*({ramp})");
+        parts.push(format!(
+            "scale=w='trunc({width}*({z_expr})/2)*2':h='trunc({height}*({z_expr})/2)*2':eval=frame,\
+             crop={width}:{height}:x='max(0,min(iw-{width},iw*{cx:.4}-{width}/2))':y='max(0,min(ih-{height},ih*{cy:.4}-{height}/2))'"
+        ));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(","))
+    }
 }
 
 /// 将工程字幕轨与文字/箭头标注生成标准 ASS 内容（支持双语副字幕与绝对坐标标签）
@@ -343,20 +353,37 @@ fn collect_audio_clips<'a>(
     list
 }
 
-/// 解析最终选用的视频编码器（auto 模式优先尝试硬件加速）
+/// 解析最终选用的视频编码器（auto 模式逐个实测硬件编码器可用性）
+/// 修复：此前仅检查 `-encoders` 列表文本，编码器"存在"不代表"可用"
+/// （缺驱动 / 无显存 / 许可证缺失时列表包含但初始化失败，导致整次导出报错回退）；
+/// 现在真实编码一帧黑屏画面验证通过后才选用。
 fn choose_encoder(ffmpeg_path: &Path, requested: &str) -> String {
     if requested != "auto" && !requested.trim().is_empty() {
         return requested.to_string();
     }
-    let output = hidden_command(ffmpeg_path)
-        .args(["-hide_banner", "-encoders"])
-        .output();
-    if let Ok(out) = output {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for hw in ["h264_nvenc", "h264_qsv", "h264_amf"] {
-            if text.contains(hw) {
-                return hw.to_string();
-            }
+    for hw in ["h264_nvenc", "h264_qsv", "h264_amf"] {
+        let probe_ok = hidden_command(ffmpeg_path)
+            .args([
+                "-hide_banner",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=256x256:d=0.1:r=30",
+                "-frames:v",
+                "1",
+                "-c:v",
+                hw,
+                "-f",
+                "null",
+                "-",
+            ])
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false);
+        if probe_ok {
+            return hw.to_string();
         }
     }
     "libx264".to_string()
@@ -373,7 +400,7 @@ fn encoder_quality_args(encoder: &str, quality: u32) -> Vec<String> {
     }
 }
 
-/// 异步执行视频导出，支持自动降级到 libx264 并实时推送进度事件
+/// 异步执行视频导出，支持自动降级到 libx264、任务取消并实时推送进度事件
 pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResult<String> {
     let ffmpeg_path = resolve_ffmpeg()?;
     let output_path = PathBuf::from(&req.output_path);
@@ -387,9 +414,13 @@ pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResu
     let app_clone = app.clone();
     let req_clone = req.clone();
     let ffmpeg_clone = ffmpeg_path.clone();
+    let job_id = req.job_id.clone().unwrap_or_default();
+    // 注册协作式取消标记（旧版前端未传 job_id 时为空字符串，行为不变）
+    job_manager::register(&job_id);
+    let job_id_in = job_id.clone();
 
     let result = tokio::task::spawn_blocking(move || -> AppResult<String> {
-        let (primary_out, final_enc) = match run_ffmpeg_export(&app_clone, &ffmpeg_clone, &req_clone, &selected_encoder) {
+        let (primary_out, final_enc) = match run_ffmpeg_export(&app_clone, &ffmpeg_clone, &req_clone, &selected_encoder, &job_id_in) {
             Ok(out) => (out, selected_encoder.clone()),
             Err(err) if selected_encoder != "libx264" && req_clone.encoder == "auto" => {
                 let _ = app_clone.emit(
@@ -404,7 +435,7 @@ pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResu
                     },
                 );
                 (
-                    run_ffmpeg_export(&app_clone, &ffmpeg_clone, &req_clone, "libx264")?,
+                    run_ffmpeg_export(&app_clone, &ffmpeg_clone, &req_clone, "libx264", &job_id_in)?,
                     "libx264".to_string(),
                 )
             }
@@ -414,6 +445,9 @@ pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResu
         if req_clone.export_vertical_companion
             && req_clone.project.meta.width > req_clone.project.meta.height
         {
+            if job_manager::is_cancelled(&job_id_in) {
+                return Err(AppError::Render("导出任务已取消".to_string()));
+            }
             let src = PathBuf::from(&primary_out);
             let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
             let vert_path = src.with_file_name(format!("{stem}_9x16.mp4"));
@@ -475,10 +509,12 @@ pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResu
 
         Ok(primary_out)
     })
-    .await
-    .map_err(|e| AppError::Render(format!("导出线程异常中断：{e}")))??;
+    .await;
 
-    Ok(result)
+    // 无论成功或失败（含取消），都注销任务标记，避免注册表累积
+    job_manager::finish(&job_id);
+    let result = result.map_err(|e| AppError::Render(format!("导出线程异常中断：{e}")))?;
+    result
 }
 
 /// 构建并执行单次 FFmpeg 渲染任务
@@ -487,6 +523,7 @@ fn run_ffmpeg_export(
     ffmpeg_path: &Path,
     req: &ExportRequest,
     encoder: &str,
+    job_id: &str,
 ) -> AppResult<String> {
     let project = &req.project;
     let width = project.meta.width.max(320) & !1; // 保证偶数分辨率兼容 yuv420p
@@ -516,7 +553,19 @@ fn run_ffmpeg_export(
         })
         .collect();
     let total_video_ms: u64 = video_segs.iter().map(|s| s.duration_ms).sum();
-    let total_secs = (total_video_ms as f64 / 1000.0).max(0.2);
+    // 修复：输出总时长此前锁死为主轨总长，配音/BGM 超出最后一页的部分会被静默截断；
+    // 现取「主轨总长」与「音频轨最远结束点」的较大值（音频时长已按片段倍速折算到时间轴），
+    // 多出的部分由末帧定格补齐视频流，保证音频完整输出。
+    let audio_total_ms: u64 = audio_clips
+        .iter()
+        .map(|(clip, _, _)| {
+            let spd = clip.speed.clamp(0.25, 4.0) as f64;
+            clip.start_ms + (((clip.trim_out_ms - clip.trim_in_ms) as f64 / spd).round() as u64)
+        })
+        .max()
+        .unwrap_or(0);
+    let total_ms = total_video_ms.max(audio_total_ms).max(200);
+    let total_secs = total_ms as f64 / 1000.0;
 
     // 判断是否需要把封面作为 MP4 缩略图元数据（attached_pic）嵌入
     let thumb_path: Option<String> = if project.cover.embed_as_thumbnail {
@@ -713,7 +762,9 @@ fn run_ffmpeg_export(
                 String::new()
             };
             let speed_filter = if (seg.speed - 1.0).abs() >= 0.01 {
-                format!("setpts=PTS/{:.4},", seg.speed.clamp(0.25, 4.0))
+                // 变速后必须重新归一帧率：setpts 拉伸时间戳会改变有效帧率，
+                // 若不补 fps 滤镜，xfade/concat 会因前后段帧率不一致而直接报错
+                format!("setpts=PTS/{:.4},fps={fps},", seg.speed.clamp(0.25, 4.0))
             } else {
                 String::new()
             };
@@ -957,6 +1008,18 @@ fn run_ffmpeg_export(
         composed_v_label
     };
 
+    // 音频比主画面更长时（如口播结尾拖尾），对最终视频流做末帧定格补齐，
+    // 避免画面提前结束导致播放器黑屏或音频被截
+    let final_vout_label = if audio_total_ms > total_video_ms + 150 {
+        let pad_s = (audio_total_ms - total_video_ms) as f64 / 1000.0;
+        filters.push(format!(
+            "{final_v_label}tpad=stop_mode=clone:stop_duration={pad_s:.3}[vpad]"
+        ));
+        "[vpad]".to_string()
+    } else {
+        final_v_label
+    };
+
     // 5c. 音频轨道裁切、降噪、响度归一化、变速、音量增益、淡入淡出、时间轴延迟定位、BGM 自动闪避与混音
     let final_a_label = if audio_clips.is_empty() {
         format!("[{}:a]", dummy_silence_idx.unwrap())
@@ -1084,7 +1147,7 @@ fn run_ffmpeg_export(
 
     // 映射视频与音频主输出
     args.push("-map".into());
-    args.push(final_v_label);
+    args.push(final_vout_label);
     args.push("-map".into());
     args.push(final_a_label);
 
@@ -1161,6 +1224,12 @@ fn run_ffmpeg_export(
     if let Some(out_pipe) = stdout {
         let reader = BufReader::new(out_pipe);
         for line in reader.lines().map_while(Result::ok) {
+            // 协作式取消：渲染过程中轮询取消标记，命中后立即终止 FFmpeg 子进程
+            if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+                let _ = child.kill();
+                emit(0.0, "导出已取消", false);
+                return Err(AppError::Render("导出任务已取消".to_string()));
+            }
             if let Some(val) = line.strip_prefix("out_time_us=") {
                 if let Ok(us) = val.trim().parse::<u64>() {
                     let cur_secs = us as f64 / 1_000_000.0;
@@ -1177,6 +1246,11 @@ fn run_ffmpeg_export(
 
     let status = child.wait()?;
     let stderr_text = stderr_handle.join().unwrap_or_default();
+
+    if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+        emit(0.0, "导出已取消", false);
+        return Err(AppError::Render("导出任务已取消".to_string()));
+    }
 
     if !status.success() {
         return Err(AppError::Render(format!(

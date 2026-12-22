@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde_json::Value;
@@ -336,15 +338,48 @@ fn detect_h264_encoders(ffmpeg_path: &Path) -> Vec<String> {
     result
 }
 
-/// 检测本机是否安装 PowerPoint 并可通过 COM 自动化调用
+/// PowerPoint COM 检测结果缓存（60 秒 TTL）：COM 探测需启动 PowerShell + PowerPoint 实例，
+/// 耗时可达数秒，且 check_deps_status 在启动与每次设置保存后都会调用
+#[cfg(target_os = "windows")]
+static POWERPOINT_CACHE: OnceLock<Mutex<Option<(Option<String>, Instant)>>> = OnceLock::new();
+
+/// 检测本机是否安装 PowerPoint 并可通过 COM 自动化调用（带 60 秒缓存）
 #[cfg(target_os = "windows")]
 pub fn check_powerpoint_com() -> Option<String> {
+    // 命中未过期缓存时直接返回，避免重复启动 PowerShell 探测
+    if let Some(cache) = POWERPOINT_CACHE.get() {
+        if let Ok(guard) = cache.lock() {
+            if let Some((version, at)) = guard.as_ref() {
+                if at.elapsed() < Duration::from_secs(60) {
+                    return version.clone();
+                }
+            }
+        }
+    }
+
+    let result = check_powerpoint_com_uncached();
+
+    if let Some(cache) = POWERPOINT_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((result.clone(), Instant::now()));
+        }
+    }
+    result
+}
+
+/// 实际执行 PowerPoint COM 探测（不读缓存）
+#[cfg(target_os = "windows")]
+fn check_powerpoint_com_uncached() -> Option<String> {
     let script = r#"
 $ErrorActionPreference = 'Stop'
+# 仅在本脚本自行启动 PowerPoint 实例时才退出，避免误关用户正在编辑的演示文稿
+$wasRunning = @(Get-Process -Name POWERPNT -ErrorAction SilentlyContinue).Count -gt 0
 try {
     $pp = New-Object -ComObject PowerPoint.Application
     $ver = $pp.Version
-    $pp.Quit()
+    if (-not $wasRunning) {
+        $pp.Quit()
+    }
     [System.Runtime.Interopservices.Marshal]::ReleaseComObject($pp) | Out-Null
     Write-Output "OK:$ver"
 } catch {
@@ -515,6 +550,10 @@ async fn stream_download_to_file(
 ) -> AppResult<()> {
     let client = reqwest::Client::builder()
         .user_agent("LouisFlow/0.2.0")
+        // 大文件下载不能设总超时（会把慢速大模型下载掐断），
+        // 改用连接超时 + 读取空闲超时：仅在网络真正卡死时失败
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(45))
         .build()?;
     let resp = client.get(url).send().await?.error_for_status()?;
     let total_size = resp.content_length().unwrap_or(0);

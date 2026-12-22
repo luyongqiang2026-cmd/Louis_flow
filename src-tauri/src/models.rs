@@ -527,6 +527,12 @@ pub struct TranscribeRequest {
     pub trim_out_ms: u64,
     /// 识别语言："auto"（中英混合推荐） | "zh" | "en"
     pub language: String,
+    /// 音频片段播放倍速（0.25 ~ 4.0，默认 1.0）：字幕与翻页时间需按倍速换算到时间轴
+    #[serde(default = "default_speed")]
+    pub speed: f32,
+    /// 可选任务取消标识（与前端 job_manager 协作）
+    #[serde(default)]
+    pub job_id: Option<String>,
     /// 指定使用的模型 ID（留空使用当前激活模型）
     pub model_id: Option<String>,
     /// 待对齐的 PPT 页面文本摘要（按主轨道顺序）
@@ -578,6 +584,9 @@ pub struct ExportRequest {
     /// 是否同时导出 9:16 竖屏伴随版（*_9x16.mp4，用于视频号/抖音）
     #[serde(default)]
     pub export_vertical_companion: bool,
+    /// 可选任务取消标识（与前端 job_manager 协作）
+    #[serde(default)]
+    pub job_id: Option<String>,
 }
 
 /// 导出进度事件载荷

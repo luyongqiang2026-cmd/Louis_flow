@@ -5,6 +5,7 @@ mod deps_manager;
 mod error;
 mod faceswap_engine;
 mod gcp_auth;
+mod job_manager;
 mod models;
 mod ppt_engine;
 mod project_store;
@@ -368,6 +369,12 @@ async fn cmd_export_video(app: AppHandle, request: ExportRequest) -> AppResult<S
     render_engine::export_project_video(app, request).await
 }
 
+/// 取消一个进行中的后台长任务（视频导出 / 离线语音识别等）
+#[tauri::command]
+async fn cmd_cancel_job(job_id: String) -> AppResult<bool> {
+    Ok(job_manager::cancel(&job_id))
+}
+
 /// 构建并运行 Tauri 桌面应用
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -415,6 +422,7 @@ pub fn run() {
             cmd_install_tts_runtime,
             cmd_synthesize_slides_tts,
             cmd_export_video,
+            cmd_cancel_job,
         ])
         .run(tauri::generate_context!())
         .expect("启动 LouisFlow 桌面应用失败");

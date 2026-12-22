@@ -32,6 +32,9 @@ const FACESWAP_SCRIPT: &str = r#"# -*- coding: utf-8 -*-
 import os
 import sys
 import argparse
+import shutil
+import tempfile
+import numpy as np
 
 def main():
     parser = argparse.ArgumentParser()
@@ -60,7 +63,8 @@ def main():
     app = FaceAnalysis(name="buffalo_l", providers=providers)
     app.prepare(ctx_id=ctx_id, det_size=(640, 640))
 
-    src_img = cv2.imread(args.source)
+    src_raw = np.fromfile(args.source, dtype=np.uint8)
+    src_img = cv2.imdecode(src_raw, cv2.IMREAD_COLOR)
     if src_img is None:
         sys.stderr.write("无法读取源人脸图片\n")
         sys.exit(2)
@@ -74,8 +78,24 @@ def main():
     print("PROGRESS:12", flush=True)
     swapper = insightface.model_zoo.get_model(args.model, providers=providers)
 
-    cap = cv2.VideoCapture(args.target)
+    # OpenCV 在 Windows 下对 Unicode 路径支持不佳：非 ASCII 路径先复制到临时目录再处理
+    tmp_dir = None
+    target_path = args.target
+    out_tmp_path = args.output
+    if not args.target.isascii() or not args.output.isascii():
+        tmp_dir = tempfile.mkdtemp(prefix="lf_faceswap_")
+    if not args.target.isascii():
+        ext = os.path.splitext(args.target)[1] or ".mp4"
+        target_copy = os.path.join(tmp_dir, "target" + ext)
+        shutil.copy2(args.target, target_copy)
+        target_path = target_copy
+    if not args.output.isascii():
+        out_tmp_path = os.path.join(tmp_dir, "output.mp4")
+
+    cap = cv2.VideoCapture(target_path)
     if not cap.isOpened():
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
         sys.stderr.write("无法打开目标视频文件\n")
         sys.exit(4)
 
@@ -85,7 +105,7 @@ def main():
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
 
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(args.output, fourcc, fps, (width, height))
+    writer = cv2.VideoWriter(out_tmp_path, fourcc, fps, (width, height))
 
     frame_idx = 0
     last_pct = 12
@@ -106,6 +126,10 @@ def main():
 
     cap.release()
     writer.release()
+    if out_tmp_path != args.output:
+        shutil.move(out_tmp_path, args.output)
+    if tmp_dir:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
     print("PROGRESS:90", flush=True)
 
 if __name__ == "__main__":
@@ -738,7 +762,9 @@ pub async fn install_offline_faceswap_env(
 
         emit_progress(&app, 62.0, "正在下载 inswapper_128.onnx 模型（约 554 MB）...", false);
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(600))
+            // 大文件下载改用 connect/read 分离超时，避免 600 秒总超时掐断慢速网络下载
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .read_timeout(std::time::Duration::from_secs(45))
             .build()?;
 
         let mut downloaded = false;
@@ -754,9 +780,19 @@ pub async fn install_offline_faceswap_env(
                     let mut last_pct = 62.0f32;
                     use futures_util::StreamExt;
                     use std::io::Write;
+                    let mut stream_err: Option<String> = None;
                     while let Some(chunk) = stream.next().await {
-                        let data = chunk?;
-                        file.write_all(&data)?;
+                        let data = match chunk {
+                            Ok(d) => d,
+                            Err(e) => {
+                                stream_err = Some(e.to_string());
+                                break;
+                            }
+                        };
+                        if let Err(e) = file.write_all(&data) {
+                            stream_err = Some(e.to_string());
+                            break;
+                        }
                         received += data.len() as u64;
                         let pct = 62.0 + ((received as f64 / total.max(1) as f64) * 34.0) as f32;
                         if pct - last_pct >= 1.5 {
@@ -774,7 +810,17 @@ pub async fn install_offline_faceswap_env(
                         }
                     }
                     drop(file);
-                    fs::rename(&tmp_path, &model_dest)?;
+                    if let Some(e) = stream_err {
+                        // 下载中断或写入失败时清理临时 .part 文件，避免残留损坏文件
+                        let _ = fs::remove_file(&tmp_path);
+                        last_err = e;
+                        continue;
+                    }
+                    if let Err(e) = fs::rename(&tmp_path, &model_dest) {
+                        let _ = fs::remove_file(&tmp_path);
+                        last_err = e.to_string();
+                        continue;
+                    }
                     downloaded = true;
                     break;
                 }
