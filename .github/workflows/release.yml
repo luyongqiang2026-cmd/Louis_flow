@@ -1,12 +1,15 @@
 name: Release
 
 # 触发方式：
-# 1. 推送形如 v0.1.0 的标签（标签版本必须与 tauri.conf.json / Cargo.toml 中的 version 一致）
-# 2. 在 GitHub Actions 页面手动运行（workflow_dispatch）
+# 1. 推送大版本标签才自动发布：仅匹配尾号为 .0 的正式版（如 v0.1.0、v0.2.0、v1.0.0），
+#    小版本补丁标签（如 v0.1.1、v0.1.2）不会触发构建，避免每个小版本都发一遍 Release。
+#    标签版本必须与 tauri.conf.json / Cargo.toml 中的 version 一致。
+# 2. 在 GitHub Actions 页面手动运行（workflow_dispatch）可绕过标签过滤，
+#    用于紧急补丁等特殊情况的单独发版。
 on:
   push:
     tags:
-      - 'v*'
+      - 'v*.*.0'
   workflow_dispatch:
 
 # 创建 GitHub Release 与上传安装包需要写权限
