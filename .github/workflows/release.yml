@@ -18,19 +18,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-release:
-    name: Build ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Windows (x64)
-            platform: windows-latest
-            args: ''
-          - name: macOS (Universal)
-            platform: macos-latest
-            args: '--target universal-apple-darwin'
-    runs-on: ${{ matrix.platform }}
+  # 当前仅支持 Windows：PowerPoint COM、PowerShell 脚本、一键下载引擎等均为 Windows 专属实现，
+  # macOS 差异较大暂不纳入发布，后续如需支持再单独扩展构建矩阵。
+  build-windows:
+    name: Build Windows (x64)
+    runs-on: windows-latest
     steps:
       - name: 检出源码
         uses: actions/checkout@v4
@@ -49,16 +41,12 @@ jobs:
       - name: 安装 Rust 稳定工具链
         uses: dtolnay/rust-toolchain@stable
 
-      - name: 补充 macOS 双架构编译目标
-        if: matrix.platform == 'macos-latest'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
       - name: 缓存 Rust 构建产物
         uses: Swatinem/rust-cache@v2
         with:
           # Tauri 构建产物目录在 src-tauri/target，告知缓存动作正确路径
           workspaces: './src-tauri -> target'
-          key: ${{ matrix.platform }}
+          key: windows-latest
 
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
@@ -74,18 +62,10 @@ jobs:
           releaseBody: |
             LouisFlow v__VERSION__ 自动构建发布。
 
-            ## 安装包
-            - Windows：`LouisFlow_*_x64-setup.exe`（NSIS 安装包）与 `.msi`
-            - macOS：`LouisFlow_*_universal.dmg`（同时支持 Apple Silicon 与 Intel）
+            ## 安装包（仅 Windows x64）
+            - `LouisFlow_*_x64-setup.exe`（NSIS 安装包）与 `.msi`
 
             ## 安装提示
-            - Windows：如出现 SmartScreen 提示，点击「更多信息 -> 仍要运行」。
-            - macOS：当前为未公证的开发者签名构建，首次打开请右键点击 App 选择「打开」，
-              或执行 `xattr -dr com.apple.quarantine /Applications/LouisFlow.app`。
-
-            ## 平台功能差异
-            - PowerPoint COM 实时卡点 / 动画导出、一键下载 FFmpeg / whisper-cli 仅在 Windows 可用。
-            - macOS 请通过 `brew install ffmpeg whisper-cpp` 安装外部引擎后在「引擎设置」中指定路径。
+            - 如出现 SmartScreen 提示，点击「更多信息 -> 仍要运行」。
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}

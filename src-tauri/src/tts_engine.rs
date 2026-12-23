@@ -52,28 +52,11 @@ fn venv_dir() -> AppResult<PathBuf> {
 }
 
 fn venv_python_path() -> AppResult<PathBuf> {
-    // Windows 虚拟环境位于 Scripts\python.exe，macOS / Linux 位于 bin/python
-    let dir = venv_dir()?;
-    #[cfg(target_os = "windows")]
-    {
-        return Ok(dir.join("Scripts").join("python.exe"));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Ok(dir.join("bin").join("python"))
-    }
+    Ok(venv_dir()?.join("Scripts").join("python.exe"))
 }
 
 fn venv_edge_tts_path() -> AppResult<PathBuf> {
-    let dir = venv_dir()?;
-    #[cfg(target_os = "windows")]
-    {
-        return Ok(dir.join("Scripts").join("edge-tts.exe"));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Ok(dir.join("bin").join("edge-tts"))
-    }
+    Ok(venv_dir()?.join("Scripts").join("edge-tts.exe"))
 }
 
 fn sherpa_model_dir() -> AppResult<PathBuf> {
