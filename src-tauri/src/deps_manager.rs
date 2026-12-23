@@ -605,7 +605,17 @@ async fn stream_download_to_file(
     Ok(())
 }
 
+/// 一键下载便携版 FFmpeg 并解压到托管目录（仅 Windows：下载源为 Windows 便携压缩包）
+#[cfg(not(target_os = "windows"))]
+pub async fn download_ffmpeg(_app: AppHandle) -> AppResult<DepsStatus> {
+    Err(AppError::Dependency(
+        "macOS / Linux 暂不支持一键下载便携版 FFmpeg，请先使用 Homebrew 安装（brew install ffmpeg），再在「引擎设置」中手动指定 ffmpeg 路径。"
+            .to_string(),
+    ))
+}
+
 /// 一键下载便携版 FFmpeg 并解压到托管目录
+#[cfg(target_os = "windows")]
 pub async fn download_ffmpeg(app: AppHandle) -> AppResult<DepsStatus> {
     let emit = |percent: f32, message: &str, done: bool| {
         let _ = app.emit(
@@ -684,7 +694,17 @@ pub async fn download_ffmpeg(app: AppHandle) -> AppResult<DepsStatus> {
     check_deps_status()
 }
 
+/// 一键下载 whisper.cpp 运行时（仅 Windows：官方 release 提供 Windows x64 预编译包）
+#[cfg(not(target_os = "windows"))]
+pub async fn download_whisper_cli(_app: AppHandle) -> AppResult<DepsStatus> {
+    Err(AppError::Dependency(
+        "macOS / Linux 暂不支持一键下载 whisper-cli，请先使用 Homebrew 安装（brew install whisper-cpp），再在「引擎设置」中手动指定 whisper-cli 路径。"
+            .to_string(),
+    ))
+}
+
 /// 一键下载 whisper.cpp Windows x64 运行时（动态查询官方 latest release）
+#[cfg(target_os = "windows")]
 pub async fn download_whisper_cli(app: AppHandle) -> AppResult<DepsStatus> {
     let emit = |percent: f32, message: &str, done: bool| {
         let _ = app.emit(
@@ -889,17 +909,27 @@ pub async fn download_whisper_model(
     check_deps_status()
 }
 
+/// 使用系统文件管理器打开指定目录（Windows 资源管理器 / macOS Finder / Linux xdg-open）
+fn open_dir_in_file_manager(dir: &Path) -> AppResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        hidden_command("explorer").arg(dir).spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(dir).spawn()?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open").arg(dir).spawn()?;
+    }
+    Ok(())
+}
+
 /// 在系统文件管理器中打开托管模型目录，方便用户手动拖入已下载的 .bin 模型
 pub fn open_models_dir() -> AppResult<String> {
     let dir = managed_models_dir()?;
-    #[cfg(target_os = "windows")]
-    {
-        hidden_command("explorer").arg(&dir).spawn()?;
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = Command::new("xdg-open").arg(&dir).spawn();
-    }
+    open_dir_in_file_manager(&dir)?;
     Ok(dir.to_string_lossy().to_string())
 }
 
@@ -922,7 +952,21 @@ pub fn reveal_path(path: String) -> AppResult<String> {
             hidden_command("explorer").arg(&dir).spawn()?;
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if target.is_file() {
+            // Finder 的 -R 参数可在窗口中选中目标文件
+            Command::new("open").arg("-R").arg(&target).spawn()?;
+        } else {
+            let dir = if target.is_dir() {
+                target.clone()
+            } else {
+                target.parent().map(|p| p.to_path_buf()).unwrap_or(target.clone())
+            };
+            Command::new("open").arg(&dir).spawn()?;
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         let dir = if target.is_dir() {
             target.clone()

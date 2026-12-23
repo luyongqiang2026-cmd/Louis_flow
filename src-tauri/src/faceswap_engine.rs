@@ -674,7 +674,12 @@ pub async fn install_offline_faceswap_env(
 
     let app_dir = deps_manager::app_data_dir()?;
     let venv_dir = app_dir.join("venv_faceswap");
-    let venv_python = venv_dir.join("Scripts").join("python.exe");
+    // Windows 虚拟环境位于 Scripts\python.exe，macOS / Linux 位于 bin/python
+    let venv_python = if cfg!(target_os = "windows") {
+        venv_dir.join("Scripts").join("python.exe")
+    } else {
+        venv_dir.join("bin").join("python")
+    };
     let models_dir = app_dir.join("models");
     fs::create_dir_all(&models_dir)?;
     let model_dest = models_dir.join("inswapper_128.onnx");
