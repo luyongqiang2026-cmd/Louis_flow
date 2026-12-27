@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 import { AiAlignModal } from './components/AiAlignModal';
+import { CreatorWidgetsModal } from './components/CreatorWidgetsModal';
 import { CueStudioModal } from './components/CueStudioModal';
 import { ExportModal } from './components/ExportModal';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -13,6 +14,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { TemplateModal } from './components/TemplateModal';
 import { Timeline } from './components/Timeline';
+import { TitleCardModal } from './components/TitleCardModal';
 import { TopToolbar } from './components/TopToolbar';
 import { TtsStudioModal } from './components/TtsStudioModal';
 import { usePlaybackEngine } from './hooks/usePlaybackEngine';
@@ -51,6 +53,8 @@ export default function App() {
   const [ttsOpen, setTtsOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [titleCardOpen, setTitleCardOpen] = useState(false);
+  const [widgetsOpen, setWidgetsOpen] = useState(false);
   const [recoverableAutosave, setRecoverableAutosave] = useState<{ savedAt: string; project: Project } | null>(null);
   /** 当前工程中已丢失（文件不存在）的素材路径列表 */
   const [missingAssets, setMissingAssets] = useState<string[]>([]);
@@ -377,6 +381,10 @@ export default function App() {
         e.preventDefault();
         s.setExportRangeOut(s.playheadMs);
         s.showToast('info', bi('已标记试导出出点 (Out)', 'Export Out point set'));
+      } else if (!mod && key === 'm') {
+        e.preventDefault();
+        s.addMarkerAtPlayhead();
+        s.showToast('info', bi('已在当前指针处添加标记点 (M)', 'Timeline marker added (M)'));
       } else if (!mod && (e.key === '?' || (e.shiftKey && e.key === '/'))) {
         e.preventDefault();
         setShortcutsOpen((prev) => !prev);
@@ -385,6 +393,102 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // 全局剪贴板截图粘贴（Ctrl+V 直接导入图片到主轨道）
+  useEffect(() => {
+    const onPaste = async (e: ClipboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (!blob) continue;
+          e.preventDefault();
+          const reader = new FileReader();
+          reader.onload = async () => {
+            try {
+              const dataUrl = String(reader.result || '');
+              if (!dataUrl.startsWith('data:image/')) return;
+              const asset = await backend.importImageDataUrl(dataUrl, '剪贴板截图');
+              const st = useProjectStore.getState();
+              st.addAssetsAndSlides([asset], true);
+              st.showToast('success', bi('已粘贴剪贴板截图并加入主轨道', 'Pasted screenshot to Main track'));
+            } catch (err) {
+              useProjectStore
+                .getState()
+                .showToast('error', bi(`粘贴截图失败：${String(err)}`, `Paste image failed: ${String(err)}`));
+            }
+          };
+          reader.readAsDataURL(blob);
+          break;
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, []);
+
+  // 桌面原生文件拖放导入（支持直接拖入 PPT/PDF、图片、视频、音频）
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    getCurrentWindow()
+      .onDragDropEvent(async (event) => {
+        if (event.payload.type !== 'drop') return;
+        const paths = event.payload.paths ?? [];
+        if (paths.length === 0) return;
+        const st = useProjectStore.getState();
+        const pptPaths: string[] = [];
+        const imgPaths: string[] = [];
+        const vidPaths: string[] = [];
+        const audPaths: string[] = [];
+        for (const p of paths) {
+          const ext = p.split('.').pop()?.toLowerCase() ?? '';
+          if (['pptx', 'ppt', 'pdf'].includes(ext)) pptPaths.push(p);
+          else if (['png', 'jpg', 'jpeg', 'webp', 'bmp'].includes(ext)) imgPaths.push(p);
+          else if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(ext)) vidPaths.push(p);
+          else if (['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'].includes(ext)) audPaths.push(p);
+        }
+        let importedCount = 0;
+        try {
+          for (const ppt of pptPaths) {
+            const res = await backend.importPpt(ppt, st.project.meta.width, st.project.meta.height);
+            st.addAssetsAndSlides(res.slideAssets, true);
+            importedCount += res.slideAssets.length;
+          }
+          if (imgPaths.length > 0) {
+            const imgs = await backend.importImages(imgPaths);
+            st.addAssetsAndSlides(imgs, true);
+            importedCount += imgs.length;
+          }
+          if (vidPaths.length > 0) {
+            const vids = await backend.importVideos(vidPaths);
+            st.addAssetsAndSlides(vids, true);
+            importedCount += vids.length;
+          }
+          if (audPaths.length > 0) {
+            const auds = await backend.importAudio(audPaths);
+            st.addAudioAssets(auds, false);
+            importedCount += auds.length;
+          }
+          if (importedCount > 0) {
+            st.showToast(
+              'success',
+              bi(`已通过拖放导入 ${importedCount} 个素材`, `Imported ${importedCount} dropped file(s)`)
+            );
+          }
+        } catch (err) {
+          st.showToast('error', bi(`拖放导入失败：${String(err)}`, `Drag & drop import failed: ${String(err)}`));
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => unlisten?.();
   }, []);
 
   return (
@@ -470,6 +574,8 @@ export default function App() {
         <MediaBin
           onOpenCueStudio={() => setCueStudioOpen(true)}
           onOpenTtsStudio={() => setTtsOpen(true)}
+          onOpenTitleCard={() => setTitleCardOpen(true)}
+          onOpenWidgets={() => setWidgetsOpen(true)}
         />
         <PreviewCanvas />
         <InspectorPanel
@@ -530,6 +636,14 @@ export default function App() {
       <ShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+      <TitleCardModal
+        open={titleCardOpen}
+        onClose={() => setTitleCardOpen(false)}
+      />
+      <CreatorWidgetsModal
+        open={widgetsOpen}
+        onClose={() => setWidgetsOpen(false)}
       />
 
       {/* 全局悬浮消息提示 */}

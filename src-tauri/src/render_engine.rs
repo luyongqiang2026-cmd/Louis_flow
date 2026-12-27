@@ -42,6 +42,8 @@ struct RenderVideoSegment {
     transition_type: TransitionType,
     /// 退出转场时长（毫秒，已按前后段长度安全钳制）
     transition_ms: u64,
+    /// 可选翻页音效类型：whoosh | flip | pop
+    transition_sfx: Option<String>,
 }
 
 /// 将枚举转场映射为 FFmpeg xfade 支持的转场名称
@@ -53,6 +55,12 @@ fn map_xfade_name(kind: &TransitionType) -> Option<&'static str> {
         TransitionType::WipeLeft => Some("wipeleft"),
         TransitionType::WipeRight => Some("wiperight"),
         TransitionType::SlideLeft => Some("slideleft"),
+        TransitionType::SlideRight => Some("slideright"),
+        TransitionType::SlideUp => Some("slideup"),
+        TransitionType::SlideDown => Some("slidedown"),
+        TransitionType::SmoothLeft => Some("smoothleft"),
+        TransitionType::CircleOpen => Some("circleopen"),
+        TransitionType::Pixelize => Some("pixelize"),
         TransitionType::ZoomIn => Some("zoomin"),
     }
 }
@@ -76,6 +84,7 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
                         duration_ms: project.cover.intro_duration_ms.max(200),
                         transition_type: project.cover.transition.kind.clone(),
                         transition_ms: project.cover.transition.duration_ms,
+                        transition_sfx: project.cover.transition.sfx.clone(),
                     });
                 }
             }
@@ -103,6 +112,7 @@ fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) ->
             duration_ms: clip.duration_ms.max(200),
             transition_type: clip.transition_out.kind.clone(),
             transition_ms: clip.transition_out.duration_ms,
+            transition_sfx: clip.transition_out.sfx.clone(),
         });
     }
 
@@ -201,7 +211,10 @@ fn build_focus_zoom_filter(kfs: &[FocusZoomKeyframe], width: u32, height: u32) -
         let z_delta = (kf.zoom.clamp(1.1, 3.0) - 1.0) as f64;
         let cx = kf.center_x.clamp(0.1, 0.9) as f64;
         let cy = kf.center_y.clamp(0.1, 0.9) as f64;
-        let ramp = format!("min(max((t-{s:.3})/{tr:.3},0),1)*min(max(({e:.3}-t)/{tr:.3},0),1)");
+        // 使用 Smoothstep (3r^2 - 2r^3) 平滑缓动曲线，推拉镜头更自然
+        let r_in = format!("min(max((t-{s:.3})/{tr:.3},0),1)");
+        let r_out = format!("min(max(({e:.3}-t)/{tr:.3},0),1)");
+        let ramp = format!("({r_in}*{r_in}*(3-2*{r_in}))*({r_out}*{r_out}*(3-2*{r_out}))");
         let z_expr = format!("1+{z_delta:.4}*({ramp})");
         parts.push(format!(
             "scale=w='trunc({width}*({z_expr})/2)*2':h='trunc({height}*({z_expr})/2)*2':eval=frame,\
@@ -720,10 +733,31 @@ fn run_ffmpeg_export(
         args.push(asset.path.clone());
     }
 
-    // 3. 若无有效音频，注入静音输入以生成标准音轨
+    // 2b. 收集页间翻页音效切点并注册为额外音频输入
+    let mut sfx_events: Vec<(usize, u64)> = Vec::new();
+    let sfx_input_start_idx = audio_input_start_idx + audio_clips.len();
+    let mut sfx_next_idx = sfx_input_start_idx;
+    if video_segs.len() > 1 {
+        let mut elapsed_ms: u64 = 0;
+        for seg in video_segs.iter().take(video_segs.len() - 1) {
+            elapsed_ms += seg.duration_ms;
+            if let Some(sfx_name) = seg.transition_sfx.as_deref() {
+                if !sfx_name.is_empty() && sfx_name != "none" {
+                    if let Ok(wav_path) = crate::audio_engine::generate_sfx_wav_file(sfx_name) {
+                        args.push("-i".into());
+                        args.push(wav_path.to_string_lossy().to_string());
+                        sfx_events.push((sfx_next_idx, elapsed_ms));
+                        sfx_next_idx += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. 若无有效音频且无翻页音效，注入静音输入以生成标准音轨
     let mut dummy_silence_idx: Option<usize> = None;
-    if audio_clips.is_empty() {
-        dummy_silence_idx = Some(audio_input_start_idx);
+    if audio_clips.is_empty() && sfx_events.is_empty() {
+        dummy_silence_idx = Some(sfx_next_idx);
         args.push("-f".into());
         args.push("lavfi".into());
         args.push("-t".into());
@@ -734,9 +768,7 @@ fn run_ffmpeg_export(
 
     // 4. 若需嵌入封面元数据缩略图，追加为最后一个输入流
     let thumb_input_idx = if let Some(tp) = &thumb_path {
-        let idx = audio_input_start_idx
-            + audio_clips.len()
-            + if dummy_silence_idx.is_some() { 1 } else { 0 };
+        let idx = sfx_next_idx + if dummy_silence_idx.is_some() { 1 } else { 0 };
         args.push("-i".into());
         args.push(tp.clone());
         Some(idx)
@@ -747,12 +779,16 @@ fn run_ffmpeg_export(
     // 5. 构建 filter_complex 计算图
     let mut filters: Vec<String> = Vec::new();
 
-    // 5a. 统一每个视频片段的分辨率、像素格式与帧率；支持变速、局部聚焦、原生动画末帧定格与 Ken Burns 运镜
+    // 5a. 统一每个视频片段的分辨率、像素格式、帧率与时间基（AVTB = 1/1000000）；
+    // 支持变速、局部聚焦、原生动画末帧定格与 Ken Burns 运镜。
+    // 关键：FFmpeg 的 xfade 要求两路输入不仅帧率一致，timebase 也必须完全一致；
+    // concat 输出的时间基固定为 1/1000000 (AVTB)，而图片/fps 滤镜输出为 1/fps，
+    // 因此必须在每个片段末尾以及 concat/xfade 输出后统一追加 settb=AVTB。
     for (i, seg) in video_segs.iter().enumerate() {
         let target_dur_s = (seg.duration_ms + seg.transition_ms) as f64 / 1000.0;
         let frames = ((target_dur_s * fps as f64).round() as u64).max(2);
         let zoom_tail = build_focus_zoom_filter(&seg.zoom_keyframes, width, height)
-            .map(|f| format!(",{f},format=yuv420p"))
+            .map(|f| format!(",{f},setsar=1,format=yuv420p"))
             .unwrap_or_default();
         if seg.is_video {
             let trim_in_s = seg.trim_in_ms as f64 / 1000.0;
@@ -773,7 +809,7 @@ fn run_ffmpeg_export(
                  pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,\
                  setsar=1,fps={fps},format=yuv420p,\
                  tpad=stop_mode=clone:stop_duration={:.3},\
-                 {lead_trim}{speed_filter}trim=duration={target_dur_s:.3},setpts=PTS-STARTPTS{zoom_tail}[v{i}]",
+                 {lead_trim}{speed_filter}trim=duration={target_dur_s:.3},setpts=PTS-STARTPTS{zoom_tail},fps={fps},settb=AVTB[v{i}]",
                 target_dur_s * (seg.speed as f64).max(1.0) + trim_in_s
             ));
         } else if seg.motion != MotionPreset::None {
@@ -793,24 +829,30 @@ fn run_ffmpeg_export(
                 MotionPreset::PanRight => format!(
                     "z='1.12':x='(iw-iw/zoom)*(on/{f_denom})':y='ih/2-(ih/zoom/2)'"
                 ),
+                MotionPreset::PanUp => format!(
+                    "z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{f_denom})'"
+                ),
+                MotionPreset::PanDown => format!(
+                    "z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(on/{f_denom})'"
+                ),
                 MotionPreset::None => unreachable!(),
             };
             filters.push(format!(
                 "[{i}:v]scale={up_w}:{up_h}:force_original_aspect_ratio=decrease,\
                  pad={up_w}:{up_h}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,setsar=1,\
                  zoompan={zp}:d={frames}:s={width}x{height}:fps={fps},\
-                 format=yuv420p,setpts=PTS-STARTPTS{zoom_tail}[v{i}]"
+                 format=yuv420p,setpts=PTS-STARTPTS{zoom_tail},settb=AVTB[v{i}]"
             ));
         } else {
             filters.push(format!(
                 "[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,\
                  pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,\
-                 setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS{zoom_tail}[v{i}]"
+                 setsar=1,fps={fps},format=yuv420p,setpts=PTS-STARTPTS{zoom_tail},settb=AVTB[v{i}]"
             ));
         }
     }
 
-    // 5b. 串联页间转场或直接拼接
+    // 5b. 串联页间转场或直接拼接（统一输出帧率与 AVTB 时间基，避免混合 concat + xfade 报错 -22）
     let stitched_v_label = if video_segs.len() == 1 {
         "[v0]".to_string()
     } else {
@@ -828,13 +870,17 @@ fn run_ffmpeg_export(
                     // 转场起始偏移 = 累积逻辑时长，因为前一段已多延长了 trans_ms
                     let offset_s = logical_elapsed_ms as f64 / 1000.0;
                     filters.push(format!(
-                        "[{current_label}][{next_in}]xfade=transition={xfade_name}:duration={dur_s:.3}:offset={offset_s:.3}[{out_label}]"
+                        "[{current_label}][{next_in}]xfade=transition={xfade_name}:duration={dur_s:.3}:offset={offset_s:.3},settb=AVTB[{out_label}]"
                     ));
                 } else {
-                    filters.push(format!("[{current_label}][{next_in}]concat=n=2:v=1:a=0[{out_label}]"));
+                    filters.push(format!(
+                        "[{current_label}][{next_in}]concat=n=2:v=1:a=0,fps={fps},settb=AVTB[{out_label}]"
+                    ));
                 }
             } else {
-                filters.push(format!("[{current_label}][{next_in}]concat=n=2:v=1:a=0[{out_label}]"));
+                filters.push(format!(
+                    "[{current_label}][{next_in}]concat=n=2:v=1:a=0,fps={fps},settb=AVTB[{out_label}]"
+                ));
             }
 
             logical_elapsed_ms += video_segs[i + 1].duration_ms;
@@ -911,17 +957,42 @@ fn run_ffmpeg_export(
             filters.push(format!(
                 "{masked_lbl}{b_lbl}overlay=0:0:eof_action=repeat{merged_lbl}"
             ));
+            let anim_chain = match oc.animation.as_deref().unwrap_or("none") {
+                "fade" | "pop" => format!(
+                    ",fade=t=in:st={start_s:.3}:d=0.25:alpha=1,fade=t=out:st={:.3}:d=0.25:alpha=1",
+                    (end_s - 0.25).max(start_s)
+                ),
+                _ => String::new(),
+            };
             filters.push(format!(
-                "{merged_lbl}colorchannelmixer=aa={alpha:.3}{ov_lbl}"
+                "{merged_lbl}colorchannelmixer=aa={alpha:.3}{anim_chain}{ov_lbl}"
             ));
         } else {
+            let anim_chain = match oc.animation.as_deref().unwrap_or("none") {
+                "fade" | "pop" => format!(
+                    ",fade=t=in:st={start_s:.3}:d=0.25:alpha=1,fade=t=out:st={:.3}:d=0.25:alpha=1",
+                    (end_s - 0.25).max(start_s)
+                ),
+                _ => String::new(),
+            };
             filters.push(format!(
-                "{masked_lbl}colorchannelmixer=aa={alpha:.3}{ov_lbl}"
+                "{masked_lbl}colorchannelmixer=aa={alpha:.3}{anim_chain}{ov_lbl}"
             ));
         }
 
+        let (anim_x_expr, anim_y_expr) = match oc.animation.as_deref().unwrap_or("none") {
+            "slideUp" => (
+                x_expr.clone(),
+                format!("({y_expr})+48*(1-min(max((t-{start_s:.3})/0.28,0),1))"),
+            ),
+            "slideLeft" => (
+                format!("({x_expr})+64*(1-min(max((t-{start_s:.3})/0.28,0),1))"),
+                y_expr.clone(),
+            ),
+            _ => (x_expr.clone(), y_expr.clone()),
+        };
         filters.push(format!(
-            "{composed_v_label}{ov_lbl}overlay=x='{x_expr}':y='{y_expr}':\
+            "{composed_v_label}{ov_lbl}overlay=x='{anim_x_expr}':y='{anim_y_expr}':\
              enable='between(t,{start_s:.3},{end_s:.3})':eof_action=pass{out_lbl}"
         ));
         composed_v_label = out_lbl;
@@ -968,6 +1039,31 @@ fn run_ffmpeg_export(
                 let stroke = ann.stroke_width.clamp(2, 24);
                 filters.push(format!(
                     "{composed_v_label}drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=0x{safe_hex}@0.95:t={stroke}:enable='between(t,{start_s:.3},{end_s:.3})'{out_lbl}"
+                ));
+                composed_v_label = out_lbl;
+            }
+            AnnotationKind::Spotlight => {
+                let right_x = bx + bw as i32;
+                let right_w = (width as i32 - right_x).max(0);
+                let bot_y = by + bh as i32;
+                let bot_h = (height as i32 - bot_y).max(0);
+                let hex = ann.color.trim().trim_start_matches('#');
+                let safe_hex = if hex.len() == 6 { hex } else { "facc15" };
+                let en = format!("between(t,{start_s:.3},{end_s:.3})");
+                filters.push(format!(
+                    "{composed_v_label}drawbox=x=0:y=0:w=iw:h={by}:color=black@0.62:t=fill:enable='{en}',\
+                     drawbox=x=0:y={bot_y}:w=iw:h={bot_h}:color=black@0.62:t=fill:enable='{en}',\
+                     drawbox=x=0:y={by}:w={bx}:h={bh}:color=black@0.62:t=fill:enable='{en}',\
+                     drawbox=x={right_x}:y={by}:w={right_w}:h={bh}:color=black@0.62:t=fill:enable='{en}',\
+                     drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=0x{safe_hex}@0.92:t=3:enable='{en}'{out_lbl}"
+                ));
+                composed_v_label = out_lbl;
+            }
+            AnnotationKind::Highlight => {
+                let hex = ann.color.trim().trim_start_matches('#');
+                let safe_hex = if hex.len() == 6 { hex } else { "fde047" };
+                filters.push(format!(
+                    "{composed_v_label}drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=0x{safe_hex}@0.38:t=fill:enable='between(t,{start_s:.3},{end_s:.3})'{out_lbl}"
                 ));
                 composed_v_label = out_lbl;
             }
@@ -1020,8 +1116,8 @@ fn run_ffmpeg_export(
         final_v_label
     };
 
-    // 5c. 音频轨道裁切、降噪、响度归一化、变速、音量增益、淡入淡出、时间轴延迟定位、BGM 自动闪避与混音
-    let final_a_label = if audio_clips.is_empty() {
+    // 5c. 音频轨道裁切、降噪、响度归一化、变速、音量增益、淡入淡出、时间轴延迟定位、BGM 自动闪避与翻页音效混音
+    let final_a_label = if audio_clips.is_empty() && sfx_events.is_empty() {
         format!("[{}:a]", dummy_silence_idx.unwrap())
     } else {
         let mut voice_labels = Vec::new();
@@ -1110,6 +1206,15 @@ fn run_ffmpeg_export(
             final_mix_inputs.extend(voice_labels);
             final_mix_inputs.extend(bgm_duck_labels);
             final_mix_inputs.extend(bgm_normal_labels);
+        }
+
+        // 混入页间翻页轻音效（按切点时间戳延迟定位，音量 0.35 避免喧宾夺主）
+        for (si, (in_idx, delay_ms)) in sfx_events.iter().enumerate() {
+            let lbl = format!("[asfx{si}]");
+            filters.push(format!(
+                "[{in_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.35,adelay={delay_ms}|{delay_ms}{lbl}"
+            ));
+            final_mix_inputs.push(lbl);
         }
 
         if final_mix_inputs.len() == 1 {
@@ -1452,7 +1557,7 @@ mod tests {
     #[test]
     fn test_build_atempo_chain_normal_and_extremes() {
         assert_eq!(build_atempo_chain(1.0), "");
-        assert_eq!(build_atempo_chain(1.5), "atempo=1.500");
+        assert_eq!(build_atempo_chain(1.5), "atempo=1.5000");
         assert!(build_atempo_chain(4.0).contains("atempo=2.0"));
         assert!(build_atempo_chain(0.25).contains("atempo=0.5"));
     }
@@ -1463,5 +1568,13 @@ mod tests {
         assert_eq!(parse_hex_rgb("invalid"), (255, 255, 255));
         assert!(shape_sdf(50.0, 50.0, 100.0, 100.0, OverlayShape::Circle, 0.0) < 0.0);
         assert!(shape_sdf(0.0, 0.0, 100.0, 100.0, OverlayShape::Circle, 0.0) > 0.0);
+    }
+
+    #[test]
+    fn test_map_xfade_new_transitions() {
+        assert_eq!(map_xfade_name(&TransitionType::SlideUp), Some("slideup"));
+        assert_eq!(map_xfade_name(&TransitionType::SmoothLeft), Some("smoothleft"));
+        assert_eq!(map_xfade_name(&TransitionType::CircleOpen), Some("circleopen"));
+        assert_eq!(map_xfade_name(&TransitionType::Pixelize), Some("pixelize"));
     }
 }

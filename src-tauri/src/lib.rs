@@ -197,6 +197,152 @@ async fn cmd_import_audio(paths: Vec<String>) -> AppResult<Vec<Asset>> {
     audio_engine::import_audio_files(paths).await
 }
 
+/// 将前端剪贴板截图或生成的章节标题卡 Data URL 落盘为本地图片素材
+#[tauri::command]
+async fn cmd_import_image_data_url(data_url: String, label: Option<String>) -> AppResult<Asset> {
+    use base64::Engine as _;
+    tokio::task::spawn_blocking(move || {
+        let (meta, b64) = data_url
+            .split_once(',')
+            .ok_or_else(|| error::AppError::Io(std::io::Error::other("无效的图片 Data URL")))?;
+        let ext = if meta.contains("jpeg") || meta.contains("jpg") {
+            "jpg"
+        } else if meta.contains("webp") {
+            "webp"
+        } else {
+            "png"
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| error::AppError::Io(std::io::Error::other(format!("图片 Base64 解码失败：{e}"))))?;
+        let dir = dirs::data_local_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("LouisFlow")
+            .join("generated_assets");
+        std::fs::create_dir_all(&dir)?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let safe_name = label
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("截图素材")
+            .to_string();
+        let file_path = dir.join(format!("asset_{id}.{ext}"));
+        std::fs::write(&file_path, &bytes)?;
+        Ok(Asset {
+            id: format!("img_{id}"),
+            name: format!("{safe_name}.{ext}"),
+            kind: models::AssetKind::Image,
+            path: file_path.to_string_lossy().to_string(),
+            duration_ms: None,
+            width: None,
+            height: None,
+            waveform: None,
+            slide_index: None,
+            slide_text: None,
+            slide_notes: None,
+            source_deck_id: None,
+        })
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 生成内置离线轻音效 WAV 素材（whoosh / flip / ding / pop）
+#[tauri::command]
+async fn cmd_generate_sfx_asset(sfx_kind: String) -> AppResult<Asset> {
+    audio_engine::generate_sfx_asset(sfx_kind).await
+}
+
+fn builtin_videos_user_dir() -> std::path::PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("LouisFlow")
+        .join("builtin_videos")
+}
+
+fn collect_builtin_video_paths() -> Vec<String> {
+    let mut dirs_to_scan = vec![builtin_videos_user_dir()];
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs_to_scan.push(cwd.join("public").join("builtin_media").join("videos"));
+        if let Some(parent) = cwd.parent() {
+            dirs_to_scan.push(parent.join("public").join("builtin_media").join("videos"));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut paths = Vec::new();
+    for dir in dirs_to_scan {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let ext = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv") {
+                    continue;
+                }
+                let fname = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if seen.insert(fname) {
+                    paths.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    paths.sort();
+    paths
+}
+
+/// 列出常驻内置动态片头/片尾视频素材（扫描应用数据目录与 public/builtin_media/videos）
+#[tauri::command]
+async fn cmd_list_builtin_videos() -> AppResult<Vec<Asset>> {
+    tokio::task::spawn_blocking(|| {
+        let paths = collect_builtin_video_paths();
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        project_store::import_video_files(paths)
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 将用户选择的 MP4 片头/片尾视频复制到常驻内置素材库目录并返回刷新后的列表
+#[tauri::command]
+async fn cmd_add_builtin_videos(paths: Vec<String>) -> AppResult<Vec<Asset>> {
+    tokio::task::spawn_blocking(move || {
+        let dest_dir = builtin_videos_user_dir();
+        std::fs::create_dir_all(&dest_dir)?;
+        for src in paths {
+            let src_path = std::path::Path::new(&src);
+            if !src_path.is_file() {
+                continue;
+            }
+            if let Some(fname) = src_path.file_name() {
+                let dst = dest_dir.join(fname);
+                if src_path != dst {
+                    let _ = std::fs::copy(src_path, &dst);
+                }
+            }
+        }
+        let all_paths = collect_builtin_video_paths();
+        if all_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        project_store::import_video_files(all_paths)
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
 /// 保存工程到 .lflow JSON 文件
 #[tauri::command]
 async fn cmd_save_project(project: Project, path: String) -> AppResult<String> {
@@ -596,6 +742,10 @@ pub fn run() {
             cmd_import_images,
             cmd_import_videos,
             cmd_import_audio,
+            cmd_import_image_data_url,
+            cmd_generate_sfx_asset,
+            cmd_list_builtin_videos,
+            cmd_add_builtin_videos,
             cmd_save_project,
             cmd_load_project,
             cmd_record_start_session,

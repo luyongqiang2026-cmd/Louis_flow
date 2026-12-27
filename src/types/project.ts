@@ -27,11 +27,20 @@ export type TransitionType =
   | 'wipeLeft'
   | 'wipeRight'
   | 'slideLeft'
+  | 'slideRight'
+  | 'slideUp'
+  | 'slideDown'
+  | 'smoothLeft'
+  | 'circleOpen'
+  | 'pixelize'
   | 'zoomIn';
+
+export type TransitionSfxType = 'none' | 'whoosh' | 'flip' | 'pop';
 
 export interface TransitionConfig {
   type: TransitionType;
   durationMs: number;
+  sfx?: TransitionSfxType | null;
 }
 
 export interface CoverConfig {
@@ -63,7 +72,9 @@ export type MotionPreset =
   | 'zoomInSlow'
   | 'zoomOutSlow'
   | 'panLeft'
-  | 'panRight';
+  | 'panRight'
+  | 'panUp'
+  | 'panDown';
 
 export interface FocusZoomKeyframe {
   id: string;
@@ -125,6 +136,7 @@ export interface OverlayClip {
   borderRadius?: number;
   borderWidth?: number;
   borderColor?: string;
+  animation?: 'none' | 'fade' | 'pop' | 'slideUp' | 'slideLeft';
 }
 
 export type RecordingMode = 'screen_cam_mic' | 'cam_only' | 'screen_mic';
@@ -170,7 +182,7 @@ export interface SubtitleItem {
   backgroundOpacity: number;
 }
 
-export type AnnotationKind = 'blur' | 'box' | 'arrow' | 'text';
+export type AnnotationKind = 'blur' | 'box' | 'arrow' | 'text' | 'spotlight' | 'highlight';
 
 export interface AnnotationClip {
   id: string;
@@ -186,6 +198,13 @@ export interface AnnotationClip {
   strokeWidth: number;
   text?: string | null;
   blurStrength: number;
+  animation?: 'none' | 'fade' | 'pop' | 'slideUp';
+}
+
+export interface TimelineMarker {
+  id: string;
+  timeMs: number;
+  label: string;
 }
 
 export interface Timeline {
@@ -195,6 +214,7 @@ export interface Timeline {
   overlayTrack: OverlayClip[];
   subtitleTrack: SubtitleItem[];
   annotationTrack?: AnnotationClip[];
+  markers?: TimelineMarker[];
 }
 
 export interface Project {
@@ -499,6 +519,12 @@ export const TRANSITION_LABELS: Record<TransitionType, string> = {
   wipeLeft: '向左擦除',
   wipeRight: '向右擦除',
   slideLeft: '向左推移',
+  slideRight: '向右推移',
+  slideUp: '向上翻页',
+  slideDown: '向下翻页',
+  smoothLeft: '丝滑推镜',
+  circleOpen: '圆形展开',
+  pixelize: '像素溶解',
   zoomIn: '缩放切入',
 };
 
@@ -509,4 +535,6 @@ export const MOTION_LABELS: Record<MotionPreset, string> = {
   zoomOutSlow: '缓慢拉远',
   panLeft: '缓慢左移',
   panRight: '缓慢右移',
+  panUp: '向上摇镜',
+  panDown: '向下摇镜',
 };

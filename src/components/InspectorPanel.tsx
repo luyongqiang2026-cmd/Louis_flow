@@ -39,6 +39,7 @@ import {
   type FocusZoomKeyframe,
   type MotionPreset,
   type ProgressEvent,
+  type TransitionSfxType,
   type TransitionType,
 } from '../types/project';
 
@@ -392,6 +393,38 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   />
                 </div>
               )}
+              <div className="space-y-1">
+                <label className="text-[11px] text-zinc-400 block">
+                  {bi('翻页轻音效 (SFX)', 'Page-Turn SFX')}
+                </label>
+                <div className="grid grid-cols-4 gap-1">
+                  {([
+                    { v: 'none', zh: '无', en: 'None' },
+                    { v: 'whoosh', zh: '轻风', en: 'Whoosh' },
+                    { v: 'flip', zh: '翻纸', en: 'Flip' },
+                    { v: 'pop', zh: '气泡', en: 'Pop' },
+                  ] as { v: TransitionSfxType; zh: string; en: string }[]).map((opt) => {
+                    const active = (selectedMain.transitionOut.sfx ?? 'none') === opt.v;
+                    return (
+                      <button
+                        key={opt.v}
+                        onClick={() =>
+                          updateMainClip(selectedMain.id, {
+                            transitionOut: { ...selectedMain.transitionOut, sfx: opt.v },
+                          })
+                        }
+                        className={`py-1 rounded border text-[10px] transition ${
+                          active
+                            ? 'bg-amber-400 border-amber-400 text-[#09090b] font-semibold'
+                            : 'bg-[#1a1a1e] border-[#2c2c32] text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        {bi(opt.zh, opt.en)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <button
                 onClick={() => applyTransitionToAllMainClips(selectedMain.transitionOut)}
                 className="w-full py-1.5 rounded-md bg-[#222226] hover:bg-[#2a2a30] border border-[#323238] text-zinc-200 text-[11px] flex items-center justify-center gap-1.5 transition"
@@ -1367,6 +1400,37 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
               </div>
             )}
 
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-400 block">
+                {bi('入场 / 出场动画', 'In / Out Animation')}
+              </label>
+              <div className="grid grid-cols-4 gap-1">
+                {([
+                  { v: 'none', zh: '无', en: 'None' },
+                  { v: 'fade', zh: '淡入', en: 'Fade' },
+                  { v: 'pop', zh: '弹出', en: 'Pop' },
+                  { v: 'slideUp', zh: '上滑', en: 'Slide' },
+                ] as const).map((opt) => {
+                  const active = (selectedAnnotation.animation ?? 'none') === opt.v;
+                  return (
+                    <button
+                      key={opt.v}
+                      onClick={() =>
+                        updateAnnotationClip(selectedAnnotation.id, { animation: opt.v })
+                      }
+                      className={`py-1 rounded border text-[10px] transition ${
+                        active
+                          ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-semibold'
+                          : 'bg-[#1a1a1e] border-[#2c2c32] text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {bi(opt.zh, opt.en)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <button
               onClick={() => deleteAnnotationClip(selectedAnnotation.id)}
               className="w-full py-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[11px] flex items-center justify-center gap-1 transition"
@@ -1663,6 +1727,38 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   }
                   className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-xs tabular-nums outline-none"
                 />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-zinc-400 block">
+                {bi('入场 / 出场动画', 'In / Out Animation')}
+              </label>
+              <div className="grid grid-cols-5 gap-1">
+                {([
+                  { v: 'none', zh: '无', en: 'None' },
+                  { v: 'fade', zh: '淡入', en: 'Fade' },
+                  { v: 'pop', zh: '弹出', en: 'Pop' },
+                  { v: 'slideUp', zh: '上滑', en: 'Up' },
+                  { v: 'slideLeft', zh: '左滑', en: 'Left' },
+                ] as const).map((opt) => {
+                  const active = (selectedOverlay.animation ?? 'none') === opt.v;
+                  return (
+                    <button
+                      key={opt.v}
+                      onClick={() =>
+                        updateOverlayClip(selectedOverlay.id, { animation: opt.v })
+                      }
+                      className={`py-1 rounded border text-[10px] transition ${
+                        active
+                          ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-semibold'
+                          : 'bg-[#1a1a1e] border-[#2c2c32] text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {bi(opt.zh, opt.en)}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

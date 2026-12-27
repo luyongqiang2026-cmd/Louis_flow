@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef } from 'react';
 import {
   ArrowUpRight,
   EyeOff,
+  Focus,
+  Highlighter,
   Image as ImageIcon,
   Monitor,
   Pause,
@@ -360,10 +362,16 @@ export function PreviewCanvas() {
         } else if (motionType === 'panRight') {
           mScale = 1.12;
           mOffsetX = -cw * 0.06 * (1 - 2 * spanProgress);
+        } else if (motionType === 'panUp') {
+          mScale = 1.12;
+          mOffsetY = ch * 0.06 * (1 - 2 * spanProgress);
+        } else if (motionType === 'panDown') {
+          mScale = 1.12;
+          mOffsetY = -ch * 0.06 * (1 - 2 * spanProgress);
         }
       }
 
-      // 计算局部聚焦放大关键帧（Focus Zoom Keyframes）实时变换
+      // 计算局部聚焦放大关键帧（Focus Zoom Keyframes）实时变换（Smoothstep S曲线缓动）
       let focusScale = 1;
       let focusX = 0.5;
       let focusY = 0.5;
@@ -371,8 +379,6 @@ export function PreviewCanvas() {
         const localMs = playheadMs - current.startMs;
         for (const kf of current.clip.zoomKeyframes) {
           if (localMs >= kf.startMs && localMs <= kf.endMs && kf.zoom > 1.01) {
-            // 与导出 build_focus_zoom_filter 的线性 ramp 保持一致：
-            // tr = max(50ms, min(max(transitionMs, 80ms), duration / 2.2))
             const trMs = Math.max(
               50,
               Math.min(
@@ -382,7 +388,8 @@ export function PreviewCanvas() {
             );
             const rise = Math.min(Math.max((localMs - kf.startMs) / trMs, 0), 1);
             const fall = Math.min(Math.max((kf.endMs - localMs) / trMs, 0), 1);
-            const smooth = rise * fall;
+            const smoothStep = (v: number) => v * v * (3 - 2 * v);
+            const smooth = smoothStep(rise) * smoothStep(fall);
             const zoom = Math.max(1.1, Math.min(3.0, kf.zoom));
             focusScale = 1 + (zoom - 1) * smooth;
             focusX = Math.max(0.1, Math.min(0.9, kf.centerX));
@@ -398,7 +405,19 @@ export function PreviewCanvas() {
         ctx.fillStyle = '#0b0d11';
         ctx.fillRect(0, 0, cw, ch);
 
-        const outSlideX = inTransition && transCfg?.type === 'slideLeft' ? -cw * transProgress : 0;
+        let outSlideX = 0;
+        let outSlideY = 0;
+        if (inTransition && transCfg) {
+          if (transCfg.type === 'slideLeft' || transCfg.type === 'smoothLeft') {
+            outSlideX = -cw * transProgress;
+          } else if (transCfg.type === 'slideRight') {
+            outSlideX = cw * transProgress;
+          } else if (transCfg.type === 'slideUp') {
+            outSlideY = -ch * transProgress;
+          } else if (transCfg.type === 'slideDown') {
+            outSlideY = ch * transProgress;
+          }
+        }
         const applyFocusTransform = () => {
           if (focusScale > 1.001) {
             const tx = Math.max(cw - cw * focusScale, Math.min(0, cw / 2 - focusX * cw * focusScale));
@@ -412,7 +431,7 @@ export function PreviewCanvas() {
           if (inTransition && transCfg?.type === 'fade') {
             ctx.globalAlpha = Math.max(0, 1 - transProgress * 2);
           }
-          if (outSlideX !== 0) ctx.translate(outSlideX, 0);
+          if (outSlideX !== 0 || outSlideY !== 0) ctx.translate(outSlideX, outSlideY);
           applyFocusTransform();
           drawVideoFit(ctx, currentVid, cw, ch);
           ctx.restore();
@@ -422,7 +441,7 @@ export function PreviewCanvas() {
             ctx.globalAlpha = Math.max(0, 1 - transProgress * 2);
           }
           applyFocusTransform();
-          drawCoverFit(ctx, currentImg, cw, ch, mScale, mOffsetX + outSlideX, mOffsetY);
+          drawCoverFit(ctx, currentImg, cw, ch, mScale, mOffsetX + outSlideX, mOffsetY + outSlideY);
           ctx.restore();
         }
 
@@ -451,7 +470,15 @@ export function PreviewCanvas() {
         const nextVid = nextAsset?.kind === 'video' ? ensureVideo(nextSpan.assetId) : null;
         const drawNext = (scale = 1, ox = 0, oy = 0) => {
           if (nextVid && nextVid.readyState >= 2 && nextVid.videoWidth > 0) {
+            ctx.save();
+            if (ox !== 0 || oy !== 0) ctx.translate(ox, oy);
+            if (scale !== 1) {
+              ctx.translate(cw / 2, ch / 2);
+              ctx.scale(scale, scale);
+              ctx.translate(-cw / 2, -ch / 2);
+            }
             drawVideoFit(ctx, nextVid, cw, ch);
+            ctx.restore();
           } else if (nextImg) {
             drawCoverFit(ctx, nextImg, cw, ch, scale, ox, oy);
           }
@@ -460,6 +487,7 @@ export function PreviewCanvas() {
           ctx.save();
           switch (transCfg.type) {
             case 'dissolve':
+            case 'pixelize':
               ctx.globalAlpha = transProgress;
               drawNext();
               break;
@@ -484,6 +512,27 @@ export function PreviewCanvas() {
             case 'slideLeft':
               drawNext(1, cw * (1 - transProgress), 0);
               break;
+            case 'slideRight':
+              drawNext(1, -cw * (1 - transProgress), 0);
+              break;
+            case 'slideUp':
+              drawNext(1, 0, ch * (1 - transProgress));
+              break;
+            case 'slideDown':
+              drawNext(1, 0, -ch * (1 - transProgress));
+              break;
+            case 'smoothLeft':
+              ctx.globalAlpha = Math.min(1, 0.25 + transProgress * 0.75);
+              drawNext(1, cw * (1 - transProgress), 0);
+              break;
+            case 'circleOpen': {
+              const maxR = Math.hypot(cw, ch) * 0.55;
+              ctx.beginPath();
+              ctx.arc(cw / 2, ch / 2, maxR * transProgress, 0, Math.PI * 2);
+              ctx.clip();
+              drawNext();
+              break;
+            }
             case 'zoomIn':
               ctx.globalAlpha = transProgress;
               drawNext(0.85 + 0.15 * transProgress);
@@ -501,9 +550,25 @@ export function PreviewCanvas() {
         const ovAsset = assetMap.get(oc.assetId);
         if (!ovAsset) continue;
 
-        const targetW = cw * Math.max(0.05, Math.min(1, oc.scale));
-        const cx = cw * Math.max(0, Math.min(1, oc.x));
-        const cy = ch * Math.max(0, Math.min(1, oc.y));
+        const anim = oc.animation ?? 'none';
+        let animAlpha = 1;
+        let animScale = 1;
+        let animDx = 0;
+        let animDy = 0;
+        if (anim !== 'none') {
+          const rampMs = Math.min(260, Math.max(60, oc.durationMs / 2.2));
+          const tIn = Math.min(1, Math.max(0, (playheadMs - oc.startMs) / rampMs));
+          const tOut = Math.min(1, Math.max(0, (oc.startMs + oc.durationMs - playheadMs) / rampMs));
+          const p = Math.min(tIn, tOut);
+          const ease = p * p * (3 - 2 * p);
+          animAlpha = ease;
+          if (anim === 'pop') animScale = 0.72 + 0.28 * ease;
+          else if (anim === 'slideUp') animDy = ch * 0.05 * (1 - ease);
+          else if (anim === 'slideLeft') animDx = cw * 0.05 * (1 - ease);
+        }
+        const targetW = cw * Math.max(0.05, Math.min(1, oc.scale)) * animScale;
+        const cx = cw * Math.max(0, Math.min(1, oc.x)) + animDx;
+        const cy = ch * Math.max(0, Math.min(1, oc.y)) + animDy;
         const shape = oc.shape ?? 'rect';
         const radiusRatio = Math.max(0, Math.min(0.5, oc.borderRadius ?? 0.12));
         const borderW = Math.max(0, Math.min(24, oc.borderWidth ?? 0));
@@ -573,7 +638,7 @@ export function PreviewCanvas() {
         };
 
         ctx.save();
-        ctx.globalAlpha = Math.max(0.05, Math.min(1, oc.opacity));
+        ctx.globalAlpha = Math.max(0, Math.min(1, oc.opacity * animAlpha));
 
         if (ovAsset.kind === 'video') {
           const ovVid = ensureVideo(ovAsset.id);
@@ -617,14 +682,28 @@ export function PreviewCanvas() {
         ctx.restore();
       }
 
-      // 实时渲染隐私打码与画面标注（blur / box / arrow / text）
+      // 实时渲染隐私打码与画面标注（blur / box / arrow / text / spotlight / highlight）
       for (const ann of project.timeline.annotationTrack ?? []) {
         if (playheadMs < ann.startMs || playheadMs > ann.startMs + ann.durationMs) continue;
-        const aw = Math.max(0.02, Math.min(1, ann.width)) * cw;
-        const ah = Math.max(0.02, Math.min(1, ann.height)) * ch;
+        const annAnim = ann.animation ?? 'none';
+        let annAlpha = 1;
+        let annScale = 1;
+        let annDy = 0;
+        if (annAnim !== 'none') {
+          const rampMs = Math.min(260, Math.max(60, ann.durationMs / 2.2));
+          const tIn = Math.min(1, Math.max(0, (playheadMs - ann.startMs) / rampMs));
+          const tOut = Math.min(1, Math.max(0, (ann.startMs + ann.durationMs - playheadMs) / rampMs));
+          const p = Math.min(tIn, tOut);
+          const ease = p * p * (3 - 2 * p);
+          annAlpha = ease;
+          if (annAnim === 'pop') annScale = 0.78 + 0.22 * ease;
+          else if (annAnim === 'slideUp') annDy = ch * 0.04 * (1 - ease);
+        }
+        const aw = Math.max(0.02, Math.min(1, ann.width)) * cw * annScale;
+        const ah = Math.max(0.02, Math.min(1, ann.height)) * ch * annScale;
         // 与导出统一为中心锚点（导出 bx = x*w - bw/2, by = y*h - bh/2），并限制在画布内
         const annCenterX = Math.max(0, Math.min(1, ann.x)) * cw;
-        const annCenterY = Math.max(0, Math.min(1, ann.y)) * ch;
+        const annCenterY = Math.max(0, Math.min(1, ann.y)) * ch + annDy;
         const ax = Math.max(0, Math.min(cw - aw, annCenterX - aw / 2));
         const ay = Math.max(0, Math.min(ch - ah, annCenterY - ah / 2));
         const color = ann.color || '#ef4444';
@@ -632,6 +711,7 @@ export function PreviewCanvas() {
 
         if (ann.kind === 'blur') {
           ctx.save();
+          ctx.globalAlpha = annAlpha;
           ctx.beginPath();
           ctx.roundRect(ax, ay, aw, ah, 6);
           ctx.clip();
@@ -655,6 +735,7 @@ export function PreviewCanvas() {
           ctx.fillRect(ax, ay, aw, ah);
           ctx.restore();
           ctx.save();
+          ctx.globalAlpha = annAlpha;
           ctx.strokeStyle = 'rgba(255,255,255,0.25)';
           ctx.setLineDash([4, 4]);
           ctx.lineWidth = 1;
@@ -662,9 +743,30 @@ export function PreviewCanvas() {
           ctx.restore();
         } else if (ann.kind === 'box') {
           ctx.save();
+          ctx.globalAlpha = annAlpha;
           ctx.strokeStyle = color;
           ctx.lineWidth = strokeW;
           ctx.strokeRect(ax, ay, aw, ah);
+          ctx.restore();
+        } else if (ann.kind === 'spotlight') {
+          ctx.save();
+          ctx.globalAlpha = annAlpha;
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
+          if (ay > 0) ctx.fillRect(0, 0, cw, ay);
+          if (ay + ah < ch) ctx.fillRect(0, ay + ah, cw, ch - (ay + ah));
+          if (ax > 0) ctx.fillRect(0, ay, ax, ah);
+          if (ax + aw < cw) ctx.fillRect(ax + aw, ay, cw - (ax + aw), ah);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = Math.max(2, strokeW * 0.75);
+          ctx.strokeRect(ax, ay, aw, ah);
+          ctx.restore();
+        } else if (ann.kind === 'highlight') {
+          ctx.save();
+          ctx.globalAlpha = annAlpha * 0.38;
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.roundRect(ax, ay, aw, ah, 4);
+          ctx.fill();
           ctx.restore();
         } else {
           // 文字/箭头标注与导出一致以 (x, y) 为中心锚点绘制胶囊
@@ -674,6 +776,7 @@ export function PreviewCanvas() {
               : ann.text || '标注';
           const fontSize = Math.max(13, Math.round(34 * (cw / Math.max(1, project.meta.width))));
           ctx.save();
+          ctx.globalAlpha = annAlpha;
           ctx.font = `600 ${fontSize}px "Microsoft YaHei UI", "PingFang SC", sans-serif`;
           const textW = ctx.measureText(label).width;
           const padX = 12;
@@ -910,6 +1013,8 @@ export function PreviewCanvas() {
           <div className="hidden xl:flex items-center gap-1 mr-1">
             {(
               [
+                { kind: 'spotlight', zh: '聚光灯', en: 'Spot', icon: Focus },
+                { kind: 'highlight', zh: '荧光笔', en: 'Mark', icon: Highlighter },
                 { kind: 'blur', zh: '打码', en: 'Blur', icon: EyeOff },
                 { kind: 'box', zh: '红框', en: 'Box', icon: Square },
                 { kind: 'arrow', zh: '箭头', en: 'Arrow', icon: ArrowUpRight },

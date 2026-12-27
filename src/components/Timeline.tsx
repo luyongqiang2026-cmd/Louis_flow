@@ -4,7 +4,9 @@ import {
   Captions,
   Copy,
   EyeOff,
+  FastForward,
   Film,
+  Flag,
   Layers,
   Link2,
   Magnet,
@@ -30,7 +32,7 @@ import {
   formatRulerTick,
 } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
-import { TRANSITION_LABELS, type TransitionType } from '../types/project';
+import { TRANSITION_LABELS, type TransitionSfxType, type TransitionType } from '../types/project';
 import { WaveformView } from './WaveformView';
 
 /**
@@ -95,6 +97,10 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const autoMatchAllVoiceToSlides = useProjectStore(
     (s) => s.autoMatchAllVoiceToSlides
   );
+  const addMarkerAtPlayhead = useProjectStore((s) => s.addMarkerAtPlayhead);
+  const deleteMarker = useProjectStore((s) => s.deleteMarker);
+  const clearMarkers = useProjectStore((s) => s.clearMarkers);
+  const alignMainTrackToMarkers = useProjectStore((s) => s.alignMainTrackToMarkers);
   const getTotalDurationMs = useProjectStore((s) => s.getTotalDurationMs);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -148,6 +154,9 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     }
     for (const s of state.project.timeline.subtitleTrack) {
       if (s.id !== excludeId) pts.push(s.startMs, s.endMs);
+    }
+    for (const m of state.project.timeline.markers ?? []) {
+      pts.push(m.timeMs);
     }
 
     const thresholdMs = Math.max(60, pxToMs(8));
@@ -672,6 +681,34 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
               </button>
             )}
           </div>
+          <div className="h-3.5 w-px bg-[#2e2e34] mx-1" />
+          <button
+            onClick={() => addMarkerAtPlayhead()}
+            className="px-1.5 py-1 rounded text-[11px] text-amber-200 hover:bg-amber-500/15 border border-transparent hover:border-amber-500/35 flex items-center gap-1 transition"
+            title={bi('在播放指针处打标记点 (快捷键 M)', 'Add timeline marker at playhead (Shortcut M)')}
+          >
+            <Flag className="w-3 h-3 text-amber-400" />
+            <span className="hidden xl:inline">{bi('打点', 'Mark')}</span>
+          </button>
+          {(project.timeline.markers ?? []).length > 0 && (
+            <>
+              <button
+                onClick={alignMainTrackToMarkers}
+                className="px-1.5 py-1 rounded text-[10px] bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 flex items-center gap-1 transition"
+                title={bi('按时间轴上的所有标记点一键对齐各页 PPT 翻页切点', 'Align slide cuts to timeline markers')}
+              >
+                <FastForward className="w-3 h-3" />
+                <span>{bi('按标记翻页', 'Align Marks')}</span>
+              </button>
+              <button
+                onClick={clearMarkers}
+                className="p-1 rounded text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 transition"
+                title={bi('清除所有标记点', 'Clear all markers')}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </>
+          )}
         </div>
 
         {/* 右侧缩放控制：适配全片 + 缩放滑块 + 倍率显示（支持 Ctrl+滚轮） */}
@@ -730,7 +767,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
               )
             ),
           }}
-          className="absolute bottom-[200px] z-50 w-[238px] rounded-xl bg-[#1c1c1f]/98 border border-[#383840] shadow-2xl shadow-black/75 p-3 space-y-2.5 backdrop-blur-md"
+          className="absolute bottom-[188px] z-50 w-[264px] rounded-xl bg-[#1c1c1f]/98 border border-[#383840] shadow-2xl shadow-black/75 p-3 space-y-2.5 backdrop-blur-md"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -758,12 +795,15 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                       t === 'none'
                         ? 0
                         : Math.max(300, activeTransConfig.config.durationMs || 400);
+                    const nextCfg = {
+                      ...activeTransConfig.config,
+                      type: t,
+                      durationMs: nextDur,
+                    };
                     if (transPopover.kind === 'cover') {
-                      updateCover({ transition: { type: t, durationMs: nextDur } });
+                      updateCover({ transition: nextCfg });
                     } else {
-                      updateMainClip(transPopover.clipId, {
-                        transitionOut: { type: t, durationMs: nextDur },
-                      });
+                      updateMainClip(transPopover.clipId, { transitionOut: nextCfg });
                     }
                   }}
                   className={`py-1 px-1.5 rounded-md text-[10px] border text-left truncate transition ${
@@ -812,6 +852,44 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
               />
             </div>
           )}
+
+          {/* 翻页自动轻音效 */}
+          <div className="space-y-1">
+            <div className="text-[10px] text-zinc-400">
+              {bi('翻页轻音效（导出自动混音）', 'Page-Turn SFX (Auto Mix)')}
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {([
+                { v: 'none', zh: '无', en: 'None' },
+                { v: 'whoosh', zh: '轻风', en: 'Whoosh' },
+                { v: 'flip', zh: '翻纸', en: 'Flip' },
+                { v: 'pop', zh: '气泡', en: 'Pop' },
+              ] as { v: TransitionSfxType; zh: string; en: string }[]).map((opt) => {
+                const curSfx = activeTransConfig.config.sfx ?? 'none';
+                const active = curSfx === opt.v;
+                return (
+                  <button
+                    key={opt.v}
+                    onClick={() => {
+                      const nextCfg = { ...activeTransConfig.config, sfx: opt.v };
+                      if (transPopover.kind === 'cover') {
+                        updateCover({ transition: nextCfg });
+                      } else {
+                        updateMainClip(transPopover.clipId, { transitionOut: nextCfg });
+                      }
+                    }}
+                    className={`py-1 rounded text-[10px] border transition ${
+                      active
+                        ? 'bg-amber-400 border-amber-400 text-[#09090b] font-semibold'
+                        : 'bg-[#131315] border-[#2b2b30] text-zinc-300 hover:border-zinc-500'
+                    }`}
+                  >
+                    {bi(opt.zh, opt.en)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {!activeTransConfig.isCover && (
             <button
@@ -906,6 +984,24 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                   className="absolute top-0 bottom-0 w-0.5 bg-indigo-400 pointer-events-none"
                 />
               )}
+              {/* 时间轴黄色菱形标记点（单击跳转，双击删除） */}
+              {(project.timeline.markers ?? []).map((m) => (
+                <button
+                  key={m.id}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPlayheadMs(m.timeMs);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    deleteMarker(m.id);
+                  }}
+                  style={{ left: msToPx(m.timeMs) - 5 }}
+                  title={`${m.label} (${formatRulerTick(m.timeMs)}) · ${bi('单击跳转 / 双击删除', 'Click to seek / Double-click to delete')}`}
+                  className="absolute bottom-0.5 w-2.5 h-2.5 rotate-45 bg-amber-400 border border-amber-100 shadow hover:scale-125 transition z-20"
+                />
+              ))}
             </div>
 
             {/* 字幕轨道（可交互拖拽/左右边缘调时长/选中编辑） */}
@@ -1022,8 +1118,8 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
               {(project.timeline.annotationTrack ?? []).length === 0 ? (
                 <div className="h-full px-3 flex items-center text-[10px] text-zinc-600">
                   {bi(
-                    '点击预览画布上方「打码 / 红框 / 箭头 / 标签」可在此添加隐私遮挡与演示标注',
-                    'Use Blur / Box / Arrow / Text above the preview canvas to add annotations'
+                    '点击预览画布上方「聚光灯 / 荧光笔 / 打码 / 红框 / 箭头 / 标签」可添加知识演示标注',
+                    'Use Spot / Mark / Blur / Box / Arrow / Text above preview to add annotations'
                   )}
                 </div>
               ) : (
@@ -1033,13 +1129,17 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                   const isSelected =
                     selection.kind === 'annotation' && selection.id === ann.id;
                   const kindTag =
-                    ann.kind === 'blur'
-                      ? bi('打码', 'Blur')
-                      : ann.kind === 'box'
-                        ? bi('红框', 'Box')
-                        : ann.kind === 'arrow'
-                          ? bi('箭头', 'Arrow')
-                          : bi('标签', 'Text');
+                    ann.kind === 'spotlight'
+                      ? bi('聚光灯', 'Spot')
+                      : ann.kind === 'highlight'
+                        ? bi('荧光笔', 'Mark')
+                        : ann.kind === 'blur'
+                          ? bi('打码', 'Blur')
+                          : ann.kind === 'box'
+                            ? bi('红框', 'Box')
+                            : ann.kind === 'arrow'
+                              ? bi('箭头', 'Arrow')
+                              : bi('标签', 'Text');
                   return (
                     <div
                       key={ann.id}

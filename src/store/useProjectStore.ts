@@ -238,8 +238,19 @@ interface EditorState {
   clearSubtitles: () => void;
   replaceSubtitles: (subtitles: SubtitleItem[]) => void;
 
-  // 覆盖轨道（Logo 水印 / 图片叠加 / 外部视频画中画）
+  // 覆盖轨道（Logo 水印 / 图片叠加 / 外部视频画中画 / 弹出信息条）
   addOverlayClip: (assetId: string) => void;
+  addOverlayAssetWithOptions: (
+    asset: Asset,
+    options?: Partial<Omit<OverlayClip, 'id' | 'assetId'>>
+  ) => void;
+  insertMainAssetAt: (
+    asset: Asset,
+    position: 'start' | 'end',
+    durationMs?: number,
+    transition?: TransitionConfig
+  ) => void;
+  addSfxAtPlayhead: (asset: Asset, startMs?: number) => void;
   updateOverlayClip: (id: string, patch: Partial<OverlayClip>, recordHistory?: boolean) => void;
   fitOverlayToFullTimeline: (id: string) => void;
   deleteOverlayClip: (id: string) => void;
@@ -267,6 +278,15 @@ interface EditorState {
 
   // 离线照片换脸后原地替换片段素材（保留时间、位置、圆形边框等全部属性）
   replaceClipAsset: (kind: 'main' | 'overlay', clipId: string, newAsset: Asset) => void;
+
+  // 素材库单页原位热替换（保留引用该素材的所有主轨/覆盖轨/封面的时长、转场、放大关键帧与关联配音）
+  replaceAssetInProject: (oldAssetId: string, newAsset: Asset) => void;
+
+  // 时间轴打点标记（M 键随手打点 + 一键按标记对齐主轨翻页）
+  addMarkerAtPlayhead: (label?: string) => void;
+  deleteMarker: (id: string) => void;
+  clearMarkers: () => void;
+  alignMainTrackToMarkers: () => number;
 
   // 便捷计算
   getTotalDurationMs: () => number;
@@ -1197,6 +1217,96 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       };
     }),
 
+  addOverlayAssetWithOptions: (asset, options = {}) =>
+    set((s) => {
+      const id = uid('ov');
+      const clip: OverlayClip = {
+        id,
+        assetId: asset.id,
+        label: options.label ?? asset.name,
+        startMs: options.startMs ?? Math.round(s.playheadMs),
+        durationMs: options.durationMs ?? 4000,
+        x: options.x ?? 0.5,
+        y: options.y ?? 0.84,
+        scale: options.scale ?? 0.42,
+        opacity: options.opacity ?? 1,
+        shape: options.shape ?? 'rect',
+        animation: options.animation ?? 'slideUp',
+      };
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          assets: p.assets.some((a) => a.id === asset.id) ? p.assets : [...p.assets, asset],
+          timeline: {
+            ...p.timeline,
+            overlayTrack: [...p.timeline.overlayTrack, clip],
+          },
+        })),
+        selection: { kind: 'overlay', id },
+      };
+    }),
+
+  insertMainAssetAt: (asset, position, durationMs = 3500, transition) =>
+    set((s) => {
+      const id = uid('main');
+      const safeDur = Math.max(1000, Math.round(durationMs));
+      const newClip: MainClip = {
+        id,
+        assetId: asset.id,
+        clipType: asset.kind === 'video' ? 'video' : 'slide',
+        label: asset.name,
+        durationMs: safeDur,
+        trimInMs: 0,
+        trimOutMs: safeDur,
+        motion: 'none',
+        transitionOut: transition ?? { type: 'dissolve', durationMs: 500 },
+      };
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          assets: p.assets.some((a) => a.id === asset.id) ? p.assets : [...p.assets, asset],
+          timeline: {
+            ...p.timeline,
+            mainTrack:
+              position === 'start'
+                ? [newClip, ...p.timeline.mainTrack]
+                : [...p.timeline.mainTrack, newClip],
+          },
+        })),
+        selection: { kind: 'main', id },
+      };
+    }),
+
+  addSfxAtPlayhead: (asset, startMs) =>
+    set((s) => {
+      const dur = Math.max(200, asset.durationMs ?? 500);
+      const id = uid('voice');
+      const clip: AudioClip = {
+        id,
+        assetId: asset.id,
+        label: asset.name,
+        startMs: Math.max(0, Math.round(startMs ?? s.playheadMs)),
+        trimInMs: 0,
+        trimOutMs: dur,
+        volume: 0.65,
+        fadeInMs: 0,
+        fadeOutMs: 0,
+        muted: false,
+        loopEnabled: false,
+        duckingEnabled: false,
+      };
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          assets: p.assets.some((a) => a.id === asset.id) ? p.assets : [...p.assets, asset],
+          timeline: {
+            ...p.timeline,
+            voiceTrack: [...p.timeline.voiceTrack, clip],
+          },
+        })),
+      };
+    }),
+
   updateOverlayClip: (id, patch, recordHistory = true) =>
     set((s) => {
       const updater = (p: Project): Project => ({
@@ -1400,6 +1510,8 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         box: '红框高亮',
         arrow: '指引箭头',
         text: '步骤标注',
+        spotlight: '聚光灯高亮',
+        highlight: '荧光笔重点',
       };
       const startMs = Math.max(0, Math.round(s.playheadMs));
       const clip: AnnotationClip = {
@@ -1410,12 +1522,38 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         durationMs: 3500,
         x: 0.5,
         y: 0.5,
-        width: kind === 'blur' ? 0.24 : kind === 'box' ? 0.28 : 0.18,
-        height: kind === 'blur' ? 0.1 : kind === 'box' ? 0.18 : 0.1,
-        color: kind === 'text' ? '#2563eb' : '#ef4444',
+        width:
+          kind === 'spotlight'
+            ? 0.34
+            : kind === 'highlight'
+              ? 0.32
+              : kind === 'blur'
+                ? 0.24
+                : kind === 'box'
+                  ? 0.28
+                  : 0.18,
+        height:
+          kind === 'spotlight'
+            ? 0.24
+            : kind === 'highlight'
+              ? 0.06
+              : kind === 'blur'
+                ? 0.1
+                : kind === 'box'
+                  ? 0.18
+                  : 0.1,
+        color:
+          kind === 'spotlight'
+            ? '#facc15'
+            : kind === 'highlight'
+              ? '#fde047'
+              : kind === 'text'
+                ? '#2563eb'
+                : '#ef4444',
         strokeWidth: 4,
         text: kind === 'arrow' ? '➜' : kind === 'text' ? '步骤 1' : null,
         blurStrength: 22,
+        animation: 'fade',
       };
       return {
         ...commitProject(s, (p) => ({
@@ -1428,6 +1566,95 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         selection: { kind: 'annotation', id },
       };
     }),
+
+  replaceAssetInProject: (oldAssetId, newAsset) =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        assets: p.assets.map((a) =>
+          a.id === oldAssetId
+            ? {
+                ...newAsset,
+                id: oldAssetId,
+                slideIndex: a.slideIndex,
+                slideText: a.slideText,
+                slideNotes: a.slideNotes,
+                sourceDeckId: a.sourceDeckId,
+              }
+            : a
+        ),
+      }))
+    ),
+
+  addMarkerAtPlayhead: (label) =>
+    set((s) => {
+      const existing = s.project.timeline.markers ?? [];
+      const timeMs = Math.max(0, Math.round(s.playheadMs));
+      if (existing.some((m) => Math.abs(m.timeMs - timeMs) < 120)) return s;
+      const next = [
+        ...existing,
+        {
+          id: uid('mk'),
+          timeMs,
+          label: label?.trim() || `M${existing.length + 1}`,
+        },
+      ].sort((a, b) => a.timeMs - b.timeMs);
+      return commitProject(s, (p) => ({
+        ...p,
+        timeline: { ...p.timeline, markers: next },
+      }));
+    }),
+
+  deleteMarker: (id) =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          markers: (p.timeline.markers ?? []).filter((m) => m.id !== id),
+        },
+      }))
+    ),
+
+  clearMarkers: () =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        timeline: { ...p.timeline, markers: [] },
+      }))
+    ),
+
+  alignMainTrackToMarkers: () => {
+    const s = get();
+    const markers = [...(s.project.timeline.markers ?? [])].sort((a, b) => a.timeMs - b.timeMs);
+    const main = s.project.timeline.mainTrack;
+    if (markers.length === 0 || main.length < 2) return 0;
+    const coverDur = s.project.cover.assetId ? s.project.cover.introDurationMs : 0;
+    // 过滤出位于封面之后的打点作为翻页切点
+    const cuts = markers.map((m) => m.timeMs).filter((t) => t > coverDur + 200);
+    if (cuts.length === 0) return 0;
+    let applied = 0;
+    set((st) =>
+      commitProject(st, (p) => {
+        let cursor = coverDur;
+        const nextMain = p.timeline.mainTrack.map((clip, idx) => {
+          if (idx < cuts.length) {
+            const targetEnd = cuts[idx];
+            const dur = Math.max(400, targetEnd - cursor);
+            cursor += dur;
+            applied += 1;
+            return { ...clip, durationMs: dur };
+          }
+          return clip;
+        });
+        return {
+          ...p,
+          timeline: { ...p.timeline, mainTrack: nextMain },
+        };
+      })
+    );
+    return applied;
+  },
 
   updateAnnotationClip: (id, patch, recordHistory = true) =>
     set((s) => {

@@ -50,6 +50,12 @@ pub enum TransitionType {
     WipeLeft,
     WipeRight,
     SlideLeft,
+    SlideRight,
+    SlideUp,
+    SlideDown,
+    SmoothLeft,
+    CircleOpen,
+    Pixelize,
     ZoomIn,
 }
 
@@ -61,6 +67,9 @@ pub struct TransitionConfig {
     pub kind: TransitionType,
     /// 转场时长（毫秒）
     pub duration_ms: u64,
+    /// 可选翻页提示音效：none | whoosh | flip | pop
+    #[serde(default)]
+    pub sfx: Option<String>,
 }
 
 /// 封面设置（支持作为片头展示与嵌入 MP4 缩略图元数据）
@@ -107,7 +116,7 @@ pub struct Asset {
     pub source_deck_id: Option<String>,
 }
 
-/// 静态画面运镜模式（为 Milestone 4 Ken Burns 预留）
+/// 静态画面运镜模式（Ken Burns 运镜与上下长图摇镜）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MotionPreset {
@@ -116,6 +125,8 @@ pub enum MotionPreset {
     ZoomOutSlow,
     PanLeft,
     PanRight,
+    PanUp,
+    PanDown,
 }
 
 fn default_speed() -> f32 {
@@ -247,6 +258,9 @@ pub struct OverlayClip {
     pub border_width: u32,
     #[serde(default = "default_overlay_border_color")]
     pub border_color: String,
+    /// 入场/出场动画：none | fade | pop | slideUp | slideLeft
+    #[serde(default)]
+    pub animation: Option<String>,
 }
 
 /// 多路录制会话创建返回
@@ -318,6 +332,8 @@ pub enum AnnotationKind {
     Box,
     Arrow,
     Text,
+    Spotlight,
+    Highlight,
 }
 
 fn default_annotation_color() -> String {
@@ -358,6 +374,18 @@ pub struct AnnotationClip {
     pub text: Option<String>,
     #[serde(default = "default_blur_strength")]
     pub blur_strength: u32,
+    /// 入场/出场动画：none | fade | pop | slideUp
+    #[serde(default)]
+    pub animation: Option<String>,
+}
+
+/// 时间轴打点标记（用于边听边按 M 键记录翻页点）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineMarker {
+    pub id: String,
+    pub time_ms: u64,
+    pub label: String,
 }
 
 /// 多轨道时间轴集合
@@ -371,6 +399,8 @@ pub struct Timeline {
     pub subtitle_track: Vec<SubtitleItem>,
     #[serde(default)]
     pub annotation_track: Vec<AnnotationClip>,
+    #[serde(default)]
+    pub markers: Vec<TimelineMarker>,
 }
 
 /// 完整工程文档（持久化为 .lflow JSON）

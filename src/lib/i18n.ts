@@ -71,6 +71,12 @@ export const TRANSITION_LABELS_I18N: Record<Locale, Record<TransitionType, strin
     wipeLeft: '向左擦除',
     wipeRight: '向右擦除',
     slideLeft: '向左推移',
+    slideRight: '向右推移',
+    slideUp: '向上翻页',
+    slideDown: '向下翻页',
+    smoothLeft: '丝滑推镜',
+    circleOpen: '圆形展开',
+    pixelize: '像素溶解',
     zoomIn: '缩放切入',
   },
   en: {
@@ -80,6 +86,12 @@ export const TRANSITION_LABELS_I18N: Record<Locale, Record<TransitionType, strin
     wipeLeft: 'Wipe Left',
     wipeRight: 'Wipe Right',
     slideLeft: 'Slide Left',
+    slideRight: 'Slide Right',
+    slideUp: 'Slide Up',
+    slideDown: 'Slide Down',
+    smoothLeft: 'Smooth Push',
+    circleOpen: 'Circle Open',
+    pixelize: 'Pixelize',
     zoomIn: 'Zoom In',
   },
 };
@@ -92,6 +104,8 @@ export const MOTION_LABELS_I18N: Record<Locale, Record<MotionPreset, string>> = 
     zoomOutSlow: '缓慢拉远',
     panLeft: '缓慢左移',
     panRight: '缓慢右移',
+    panUp: '向上摇镜',
+    panDown: '向下摇镜',
   },
   en: {
     none: 'Static',
@@ -99,5 +113,7 @@ export const MOTION_LABELS_I18N: Record<Locale, Record<MotionPreset, string>> = 
     zoomOutSlow: 'Slow Zoom Out',
     panLeft: 'Slow Pan Left',
     panRight: 'Slow Pan Right',
+    panUp: 'Slow Pan Up',
+    panDown: 'Slow Pan Down',
   },
 };

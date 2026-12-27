@@ -254,6 +254,24 @@ export const backend = {
   importImages: (paths: string[]) => invoke<Asset[]>('cmd_import_images', { paths }),
   importVideos: (paths: string[]) => invoke<Asset[]>('cmd_import_videos', { paths }),
   importAudio: (paths: string[]) => invoke<Asset[]>('cmd_import_audio', { paths }),
+  importImageDataUrl: (dataUrl: string, label?: string | null) =>
+    invoke<Asset>('cmd_import_image_data_url', { dataUrl, label: label ?? null }),
+  listBuiltinVideos: () => invoke<Asset[]>('cmd_list_builtin_videos'),
+  addBuiltinVideos: (paths: string[]) => invoke<Asset[]>('cmd_add_builtin_videos', { paths }),
+  generateSfxAsset: (
+    sfxKind:
+      | 'whoosh'
+      | 'flip'
+      | 'ding'
+      | 'pop'
+      | 'intro_tech'
+      | 'intro_warm'
+      | 'intro_cinematic'
+      | 'intro_minimal'
+      | 'outro_resolve'
+      | 'outro_upbeat'
+  ) =>
+    invoke<Asset>('cmd_generate_sfx_asset', { sfxKind }),
   saveProject: (project: Project, path: string) =>
     invoke<string>('cmd_save_project', { project, path }),
   loadProject: (path: string) => invoke<Project>('cmd_load_project', { path }),

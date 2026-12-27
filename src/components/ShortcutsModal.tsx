@@ -33,14 +33,16 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
       title: bi('剪辑与区间试导出', 'Editing & Range Export'),
       items: [
         { keys: 'S / Ctrl + B', desc: bi('在指针处分割选中片段', 'Split Selected Clip at Playhead') },
+        { keys: 'M', desc: bi('在播放指针处打标记点（可一键按标记翻页）', 'Add Timeline Marker at Playhead') },
         { keys: 'I / O', desc: bi('标记区间试导出入点 / 出点', 'Set Export Range In / Out') },
         { keys: 'Alt + 拖拽', desc: bi('临时关闭时间轴磁吸对齐', 'Temporarily Bypass Snapping') },
         { keys: 'Delete', desc: bi('删除当前选中片段/标注/字幕', 'Delete Selected Item') },
       ],
     },
     {
-      title: bi('工程与历史', 'Project & History'),
+      title: bi('素材、工程与历史', 'Media, Project & History'),
       items: [
+        { keys: 'Ctrl + V', desc: bi('粘贴剪贴板截图并直接插入主轨道', 'Paste Clipboard Screenshot to Main Track') },
         { keys: 'Ctrl + S', desc: bi('保存当前工程', 'Save Project') },
         { keys: 'Ctrl + Z / Y', desc: bi('撤销 / 重做', 'Undo / Redo') },
         { keys: '?', desc: bi('打开 / 关闭快捷键速查表', 'Toggle Shortcuts Cheat Sheet') },
