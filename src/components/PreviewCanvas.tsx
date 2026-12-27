@@ -20,6 +20,7 @@ import { backend, pickImageFiles, toMediaUrl } from '../lib/tauri';
 import { buildMainSpans, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 import type { AspectRatio } from '../types/project';
+import { CanvasOverlayHandles } from './CanvasOverlayHandles';
 
 /**
  * 中央实时预览画布与播控条
@@ -791,6 +792,23 @@ export function PreviewCanvas() {
         }
         ctx.restore();
       }
+
+      // 顶部章节进度条（知识/课程视频进度可视化）
+      if (project.meta.showChapterBar && totalDurationMs > 0) {
+        const barH = Math.max(4, Math.round(ch * 0.008));
+        ctx.save();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.fillRect(0, 0, cw, barH);
+        const pct = Math.max(0, Math.min(1, playheadMs / totalDurationMs));
+        ctx.fillStyle = '#6366f1';
+        ctx.fillRect(0, 0, cw * pct, barH);
+        ctx.fillStyle = 'rgba(9, 9, 11, 0.75)';
+        for (let i = 1; i < spans.length; i++) {
+          const sx = (spans[i].startMs / totalDurationMs) * cw;
+          ctx.fillRect(Math.round(sx) - 1, 0, 2, barH);
+        }
+        ctx.restore();
+      }
     };
 
     renderLatestRef.current = render;
@@ -799,9 +817,11 @@ export function PreviewCanvas() {
     spans,
     playheadMs,
     isPlaying,
+    totalDurationMs,
     project.cover.transition,
     project.meta.width,
     project.meta.height,
+    project.meta.showChapterBar,
     project.timeline.overlayTrack,
     project.timeline.annotationTrack,
     project.timeline.subtitleTrack,
@@ -945,10 +965,14 @@ export function PreviewCanvas() {
         </div>
       </div>
 
-      {/* 画布舞台区：纯黑中性底色保证画面校色准确 */}
-      <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[#09090b]">
+      {/* 画布舞台区：随主题自适应柔和衬底色，清晰承托画面与空工程引导 */}
+      <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[var(--bg-stage)]">
         <div
-          className="relative rounded-sm overflow-hidden shadow-2xl shadow-black ring-1 ring-white/[0.08] flex items-center justify-center bg-black"
+          className={`relative rounded-md overflow-hidden flex items-center justify-center ${
+            spans.length === 0
+              ? 'bg-[#161618] border border-[#2e2e34] shadow-lg'
+              : 'bg-black shadow-xl shadow-black/25 ring-1 ring-black/15'
+          }`}
           style={{
             aspectRatio: `${metaW} / ${metaH}`,
             height: isTallCanvas ? '100%' : undefined,
@@ -964,16 +988,19 @@ export function PreviewCanvas() {
             className="w-full h-full block"
           />
 
-          {/* 空工程克制引导层 */}
+          {/* WYSIWYG 画布直接拖拽与缩放交互层 */}
+          {spans.length > 0 && <CanvasOverlayHandles />}
+
+          {/* 空工程引导层（实底隔离底部黑色 canvas，确保浅色/深色主题下文字均清晰） */}
           {spans.length === 0 && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0c0c0e]/95">
-              <div className="w-10 h-10 rounded-md bg-[#18181b] border border-[#2a2a2f] flex items-center justify-center mb-3">
-                <Monitor className="w-5 h-5 text-zinc-400 stroke-[1.5]" />
+            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#161618]">
+              <div className="w-10 h-10 rounded-md bg-[#1f1f23] border border-[#2e2e34] flex items-center justify-center mb-3">
+                <Monitor className="w-5 h-5 text-zinc-300 stroke-[1.5]" />
               </div>
-              <h2 className="text-[13px] font-medium text-zinc-200 tracking-tight">
+              <h2 className="text-[13px] font-semibold text-zinc-100 tracking-tight">
                 {bi('导入素材或开始录制以创建画面', 'Import media or start recording')}
               </h2>
-              <p className="text-[11px] text-zinc-500 mt-1 max-w-[290px] leading-relaxed">
+              <p className="text-[11px] text-zinc-300 mt-1 max-w-[290px] leading-relaxed">
                 {bi(
                   '从左侧导入 PPT、图片、视频与配音，或点击右上角「录制」采集屏幕与人像',
                   'Import slides, video & audio on the left, or click Record above.'
@@ -982,9 +1009,9 @@ export function PreviewCanvas() {
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 <button
                   onClick={handleQuickPickCover}
-                  className="px-3 py-1.5 rounded bg-[#1f1f23] hover:bg-[#2a2a30] border border-[#323238] text-zinc-200 text-xs font-medium flex items-center gap-1.5 transition"
+                  className="px-3 py-1.5 rounded bg-[#222226] hover:bg-[#2a2a30] border border-[#323238] text-zinc-100 text-xs font-medium flex items-center gap-1.5 transition"
                 >
-                  <ImageIcon className="w-3.5 h-3.5 text-zinc-400" />
+                  <ImageIcon className="w-3.5 h-3.5 text-zinc-300" />
                   <span>{bi('设置首页封面', 'Set Cover Image')}</span>
                 </button>
               </div>
@@ -996,7 +1023,7 @@ export function PreviewCanvas() {
                     className={`px-2 py-0.5 rounded text-[10px] border transition ${
                       project.meta.aspectRatio === p.key
                         ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-medium'
-                        : 'bg-[#161618] border-[#28282d] text-zinc-400 hover:text-zinc-200'
+                        : 'bg-[#1f1f23] border-[#2e2e34] text-zinc-300 hover:text-zinc-100'
                     }`}
                   >
                     {p.label}

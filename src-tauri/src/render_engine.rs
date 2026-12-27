@@ -1128,6 +1128,35 @@ fn run_ffmpeg_export(
         "[aout]".to_string()
     };
 
+    // 5d. 若启用顶部章节进度条，在最终视频流顶部叠加一条高对比度进度条
+    let mut final_vout_label = final_vout_label;
+    let mut final_a_label = final_a_label;
+    if req.project.meta.show_chapter_bar && total_secs > 0.1 {
+        filters.push(format!(
+            "{final_vout_label}drawbox=x=0:y=0:w=iw:h=6:color=black@0.45:t=fill,\
+             drawbox=x=0:y=0:w='iw*min(1,t/{total_secs:.3})':h=6:color=0x38bdf8@0.95:t=fill[vchap]"
+        ));
+        final_vout_label = "[vchap]".to_string();
+    }
+
+    // 5e. 局部区间试导出（In/Out Range Export）：仅裁切导出选定的时间范围
+    let mut export_secs = total_secs;
+    if let (Some(rs_ms), Some(re_ms)) = (req.range_start_ms, req.range_end_ms) {
+        if re_ms > rs_ms + 100 {
+            let start_s = (rs_ms as f64 / 1000.0).clamp(0.0, (total_secs - 0.1).max(0.0));
+            let end_s = (re_ms as f64 / 1000.0).clamp(start_s + 0.1, total_secs);
+            filters.push(format!(
+                "{final_vout_label}trim=start={start_s:.3}:end={end_s:.3},setpts=PTS-STARTPTS[vrange]"
+            ));
+            filters.push(format!(
+                "{final_a_label}atrim=start={start_s:.3}:end={end_s:.3},asetpts=PTS-STARTPTS[arange]"
+            ));
+            final_vout_label = "[vrange]".to_string();
+            final_a_label = "[arange]".to_string();
+            export_secs = (end_s - start_s).max(0.1);
+        }
+    }
+
     // 兼容 FFmpeg 4/5/6/7/8：FFmpeg 8.0 已移除 -filter_complex_script（改为 -/filter_complex）；
     // 常规滤镜图直接走通用的 -filter_complex，仅超长滤镜图时再落盘使用 -/filter_complex
     let filter_graph = filters.join(";");
@@ -1176,9 +1205,9 @@ fn run_ffmpeg_export(
     args.push("-ar".into());
     args.push("44100".into());
 
-    // 输出时长严格锁死为时间轴总时长，并启用网页秒开 faststart
+    // 输出时长严格锁死为目标导出时长，并启用网页秒开 faststart
     args.push("-t".into());
-    args.push(format!("{total_secs:.3}"));
+    args.push(format!("{export_secs:.3}"));
     args.push("-movflags".into());
     args.push("+faststart".into());
 
@@ -1233,10 +1262,10 @@ fn run_ffmpeg_export(
             if let Some(val) = line.strip_prefix("out_time_us=") {
                 if let Ok(us) = val.trim().parse::<u64>() {
                     let cur_secs = us as f64 / 1_000_000.0;
-                    let pct = ((cur_secs / total_secs) * 96.0).clamp(2.0, 98.0) as f32;
+                    let pct = ((cur_secs / export_secs) * 96.0).clamp(2.0, 98.0) as f32;
                     emit(
                         pct,
-                        &format!("正在渲染输出 ({cur_secs:.1}s / {total_secs:.1}s)..."),
+                        &format!("正在渲染输出 ({cur_secs:.1}s / {export_secs:.1}s)..."),
                         false,
                     );
                 }
@@ -1414,4 +1443,25 @@ fn write_overlay_border_pam(
     let path = file.into_temp_path();
     std::fs::write(&path, buf)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_build_atempo_chain_normal_and_extremes() {
+        assert_eq!(build_atempo_chain(1.0), "");
+        assert_eq!(build_atempo_chain(1.5), "atempo=1.500");
+        assert!(build_atempo_chain(4.0).contains("atempo=2.0"));
+        assert!(build_atempo_chain(0.25).contains("atempo=0.5"));
+    }
+
+    #[test]
+    fn test_parse_hex_rgb_and_shape_sdf() {
+        assert_eq!(parse_hex_rgb("#38bdf8"), (56, 189, 248));
+        assert_eq!(parse_hex_rgb("invalid"), (255, 255, 255));
+        assert!(shape_sdf(50.0, 50.0, 100.0, 100.0, OverlayShape::Circle, 0.0) < 0.0);
+        assert!(shape_sdf(0.0, 0.0, 100.0, 100.0, OverlayShape::Circle, 0.0) > 0.0);
+    }
 }

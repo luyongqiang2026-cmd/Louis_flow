@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::deps_manager;
 use crate::error::{AppError, AppResult};
+use crate::job_manager;
 use crate::models::{
     Asset, FaceSwapConfig, FaceSwapHardwareReport, OfflineFaceSwapRequest, ProgressEvent,
 };
@@ -433,9 +434,17 @@ pub async fn run_offline_face_swap(
     app: AppHandle,
     request: OfflineFaceSwapRequest,
 ) -> AppResult<Asset> {
-    tokio::task::spawn_blocking(move || run_offline_face_swap_blocking(&app, request))
+    let jid = request.job_id.clone().unwrap_or_default();
+    if !jid.is_empty() {
+        job_manager::register(&jid);
+    }
+    let res = tokio::task::spawn_blocking(move || run_offline_face_swap_blocking(&app, request))
         .await
-        .map_err(|e| AppError::Render(format!("离线换脸任务线程异常：{e}")))?
+        .map_err(|e| AppError::Render(format!("离线换脸任务线程异常：{e}")))?;
+    if !jid.is_empty() {
+        job_manager::finish(&jid);
+    }
+    res
 }
 
 fn run_offline_face_swap_blocking(
@@ -581,10 +590,17 @@ fn run_offline_face_swap_blocking(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        let job_id = request.job_id.as_deref().unwrap_or("");
         let mut child = cmd.spawn()?;
         if let Some(stdout) = child.stdout.take() {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
+                if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+                    let _ = child.kill();
+                    let _ = fs::remove_file(&raw_video_out);
+                    emit_progress(app, 0.0, "离线换脸已取消", false);
+                    return Err(AppError::Render("离线换脸任务已取消".to_string()));
+                }
                 if let Some(rest) = line.strip_prefix("PROGRESS:") {
                     if let Ok(pct) = rest.trim().parse::<f32>() {
                         emit_progress(
@@ -598,6 +614,10 @@ fn run_offline_face_swap_blocking(
             }
         }
         let status = child.wait_with_output()?;
+        if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+            let _ = fs::remove_file(&raw_video_out);
+            return Err(AppError::Render("离线换脸任务已取消".to_string()));
+        }
         if !status.status.success() {
             let _ = fs::remove_file(&raw_video_out);
             let err = String::from_utf8_lossy(&status.stderr);

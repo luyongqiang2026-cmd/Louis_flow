@@ -18,11 +18,12 @@ use tauri::{AppHandle, State};
 use cue_engine::CueManager;
 use error::AppResult;
 use models::{
-    Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest, FaceSwapConfig,
-    FaceSwapHardwareReport, FinalizeRecordingRequest, FinalizeRecordingResult, GcloudStatus,
-    OfflineFaceSwapRequest, PackageBundleResult, PptImportResult, Project, RecordSessionInfo,
-    SilenceRegion, SlidesTtsRequest, SlidesTtsResult, SubtitleItem, TranscribeRequest,
-    TranscribeResult, TtsEnvStatus,
+    AppUpdateInfo, Asset, CloudApiConfig, CueSessionState, DepsStatus, ExportRequest,
+    FaceSwapConfig, FaceSwapHardwareReport, FinalizeRecordingRequest, FinalizeRecordingResult,
+    GcloudStatus, OfflineFaceSwapRequest, PackageBundleResult, PptImportResult, Project,
+    ProjectTemplate, ProjectTemplateSummary, RecordHotkeyStatus, RecordSessionInfo, SilenceRegion,
+    SlidesTtsRequest, SlidesTtsResult, SubtitleItem, TranscribeRequest, TranscribeResult,
+    TtsEnvStatus, TtsPreviewRequest,
 };
 
 /**
@@ -247,6 +248,14 @@ async fn cmd_record_finalize(
     record_engine::finalize_recording_session(app, request).await
 }
 
+/// 启用或注销录制全局快捷键（Alt+Shift+P 暂停/继续，Alt+Shift+S 停止录制）
+#[tauri::command]
+async fn cmd_record_set_hotkeys(app: AppHandle, enabled: bool) -> AppResult<RecordHotkeyStatus> {
+    tokio::task::spawn_blocking(move || record_engine::set_recording_hotkeys(app, enabled))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
 /// 检测本机 GPU / 显存 / CPU 算力档位并返回换脸推荐配置
 #[tauri::command]
 async fn cmd_detect_faceswap_hardware() -> AppResult<FaceSwapHardwareReport> {
@@ -401,8 +410,15 @@ async fn cmd_install_tts_runtime(
     app: AppHandle,
     target: String,
     mirror: String,
+    job_id: Option<String>,
 ) -> AppResult<TtsEnvStatus> {
-    tts_engine::install_tts_runtime(app, target, mirror).await
+    tts_engine::install_tts_runtime(app, target, mirror, job_id).await
+}
+
+/// 单句 TTS 试听，返回临时音频路径供前端试听
+#[tauri::command]
+async fn cmd_preview_tts_line(app: AppHandle, request: TtsPreviewRequest) -> AppResult<String> {
+    tts_engine::preview_tts_line(app, request).await
 }
 
 /// 批量将 PPT 页面备注合成配音（Sherpa-ONNX / Edge-TTS / 本地克隆 API / Windows SAPI）
@@ -414,13 +430,133 @@ async fn cmd_synthesize_slides_tts(
     tts_engine::synthesize_slides_tts(app, request).await
 }
 
+/// 将当前工程样式存为可复用模板
+#[tauri::command]
+async fn cmd_save_project_template(
+    name: String,
+    project: Project,
+) -> AppResult<ProjectTemplateSummary> {
+    tokio::task::spawn_blocking(move || project_store::save_project_template(name, project))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 列出所有已保存的系列视频工程模板
+#[tauri::command]
+async fn cmd_list_project_templates() -> AppResult<Vec<ProjectTemplateSummary>> {
+    tokio::task::spawn_blocking(project_store::list_project_templates)
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 读取指定 ID 的完整工程模板
+#[tauri::command]
+async fn cmd_load_project_template(id: String) -> AppResult<ProjectTemplate> {
+    tokio::task::spawn_blocking(move || project_store::load_project_template(id))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 删除指定 ID 的工程模板
+#[tauri::command]
+async fn cmd_delete_project_template(id: String) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || project_store::delete_project_template(id))
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 检查 GitHub Releases 最新版本（传入 owner/repo 或使用编译期默认值）
+#[tauri::command]
+async fn cmd_check_app_update(repo: Option<String>) -> AppResult<AppUpdateInfo> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let slug = repo
+        .map(|s| s.trim().trim_matches('/').to_string())
+        .filter(|s| s.contains('/'))
+        .or_else(|| option_env!("LOUISFLOW_UPDATE_REPO").map(|s| s.to_string()));
+
+    let Some(repo_slug) = slug else {
+        return Ok(AppUpdateInfo {
+            current_version: current.clone(),
+            latest_version: Some(current),
+            has_update: false,
+            release_url: None,
+            notes: None,
+            message: "当前已为本地构建版本；如需在线检查 GitHub Release，请填入 owner/repo。".to_string(),
+        });
+    };
+
+    let api_url = format!("https://api.github.com/repos/{repo_slug}/releases/latest");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .user_agent("LouisFlow-Updater/0.1")
+        .build()
+        .map_err(|e| error::AppError::Dependency(format!("初始化更新客户端失败：{e}")))?;
+
+    let resp = match client.get(&api_url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(AppUpdateInfo {
+                current_version: current,
+                latest_version: None,
+                has_update: false,
+                release_url: None,
+                notes: None,
+                message: format!("无法连接更新服务器（可能处于离线状态）：{e}"),
+            });
+        }
+    };
+
+    if !resp.status().is_success() {
+        return Ok(AppUpdateInfo {
+            current_version: current,
+            latest_version: None,
+            has_update: false,
+            release_url: None,
+            notes: None,
+            message: format!("未找到已发布的 Release（HTTP {}）", resp.status().as_u16()),
+        });
+    }
+
+    let json: serde_json::Value = resp.json().await.unwrap_or_default();
+    let tag = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_start_matches('v')
+        .to_string();
+    let html_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let body = json
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(|s| s.chars().take(600).collect::<String>());
+
+    let has_update = !tag.is_empty() && tag != current;
+    let message = if has_update {
+        format!("发现新版本 v{tag}（当前 v{current}）")
+    } else {
+        format!("当前已是最新版本 v{current}")
+    };
+
+    Ok(AppUpdateInfo {
+        current_version: current,
+        latest_version: if tag.is_empty() { None } else { Some(tag) },
+        has_update,
+        release_url: html_url,
+        notes: body,
+        message,
+    })
+}
+
 /// 执行时间轴到 MP4 视频的离线渲染导出
 #[tauri::command]
 async fn cmd_export_video(app: AppHandle, request: ExportRequest) -> AppResult<String> {
     render_engine::export_project_video(app, request).await
 }
 
-/// 取消一个进行中的后台长任务（视频导出 / 离线语音识别等）
+/// 取消一个进行中的后台长任务（视频导出 / 离线语音识别 / TTS 合成 / 离线换脸）
 #[tauri::command]
 async fn cmd_cancel_job(job_id: String) -> AppResult<bool> {
     Ok(job_manager::cancel(&job_id))
@@ -433,6 +569,12 @@ pub fn run() {
         .manage(CueManager::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .on_window_event(|_window, event| {
+            // 窗口销毁时兜底注销录制全局热键，避免残留系统级热键占用
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                record_engine::disable_recording_hotkeys();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             cmd_check_deps,
             cmd_download_ffmpeg,
@@ -460,6 +602,7 @@ pub fn run() {
             cmd_record_append_chunk,
             cmd_record_discard_session,
             cmd_record_finalize,
+            cmd_record_set_hotkeys,
             cmd_detect_faceswap_hardware,
             cmd_get_faceswap_config,
             cmd_save_faceswap_config,
@@ -477,7 +620,13 @@ pub fn run() {
             cmd_clear_autosave,
             cmd_check_tts_env,
             cmd_install_tts_runtime,
+            cmd_preview_tts_line,
             cmd_synthesize_slides_tts,
+            cmd_save_project_template,
+            cmd_list_project_templates,
+            cmd_load_project_template,
+            cmd_delete_project_template,
+            cmd_check_app_update,
             cmd_export_video,
             cmd_cancel_job,
         ])

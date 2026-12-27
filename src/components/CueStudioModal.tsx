@@ -336,7 +336,10 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
 
           {/* 实时监视舞台 */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="md:col-span-2 rounded-lg bg-[#09090b] border border-[#2e2e34] overflow-hidden relative aspect-video flex items-center justify-center">
+            <div
+              data-keep-dark
+              className="md:col-span-2 rounded-lg bg-[#09090b] border border-[#2e2e34] overflow-hidden relative aspect-video flex items-center justify-center"
+            >
               {activeAsset ? (
                 activeAsset.kind === 'video' ? (
                   <video
@@ -355,7 +358,7 @@ export function CueStudioModal({ open, onClose }: CueStudioModalProps) {
                   />
                 )
               ) : (
-                <span className="text-zinc-500">
+                <span className="text-zinc-300">
                   {bi('请先导入 PPT 页面到主轨道', 'Import PPT slides to the main track first')}
                 </span>
               )}

@@ -401,3 +401,130 @@ pub fn clear_autosave() -> AppResult<()> {
     }
     Ok(())
 }
+
+/// 系列视频工程模板存储目录
+fn templates_dir() -> AppResult<PathBuf> {
+    let dir = crate::deps_manager::app_data_dir()?.join("templates");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// 将当前工程的画幅/封面/Logo水印/BGM/字幕默认样式保存为可复用模板
+pub fn save_project_template(
+    name: String,
+    project: Project,
+) -> AppResult<crate::models::ProjectTemplateSummary> {
+    let dir = templates_dir()?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let created_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    // 仅收集封面、覆盖轨和 BGM 引用到的素材，避免把正片 PPT/口播素材带入模板
+    let mut keep_ids = std::collections::HashSet::new();
+    if let Some(cid) = &project.cover.asset_id {
+        keep_ids.insert(cid.clone());
+    }
+    for ov in &project.timeline.overlay_track {
+        keep_ids.insert(ov.asset_id.clone());
+    }
+    for bgm in &project.timeline.bgm_track {
+        keep_ids.insert(bgm.asset_id.clone());
+    }
+    let kept_assets: Vec<crate::models::Asset> = project
+        .assets
+        .iter()
+        .filter(|a| keep_ids.contains(&a.id))
+        .cloned()
+        .collect();
+
+    let first_sub = project.timeline.subtitle_track.first();
+    let clean_name = if name.trim().is_empty() {
+        project.meta.name.clone()
+    } else {
+        name.trim().to_string()
+    };
+
+    let tpl = crate::models::ProjectTemplate {
+        id: id.clone(),
+        name: clean_name.clone(),
+        created_at: created_at.clone(),
+        meta: project.meta.clone(),
+        cover: project.cover.clone(),
+        assets: kept_assets,
+        overlay_track: project.timeline.overlay_track.clone(),
+        bgm_track: project.timeline.bgm_track.clone(),
+        subtitle_font_size: first_sub.map(|s| s.font_size),
+        subtitle_color: first_sub.map(|s| s.color.clone()),
+        subtitle_bg_opacity: first_sub.map(|s| s.background_opacity),
+    };
+
+    let file_path = dir.join(format!("{id}.json"));
+    fs::write(&file_path, serde_json::to_string_pretty(&tpl)?)?;
+
+    Ok(crate::models::ProjectTemplateSummary {
+        id,
+        name: clean_name,
+        aspect_ratio: tpl.meta.aspect_ratio,
+        width: tpl.meta.width,
+        height: tpl.meta.height,
+        fps: tpl.meta.fps,
+        created_at,
+        has_cover: tpl.cover.asset_id.is_some(),
+        overlay_count: tpl.overlay_track.len(),
+        bgm_count: tpl.bgm_track.len(),
+    })
+}
+
+/// 列出所有已保存的工程模板摘要
+pub fn list_project_templates() -> AppResult<Vec<crate::models::ProjectTemplateSummary>> {
+    let dir = templates_dir()?;
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&dir)?.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(content) = fs::read_to_string(&p) {
+            if let Ok(tpl) = serde_json::from_str::<crate::models::ProjectTemplate>(&content) {
+                out.push(crate::models::ProjectTemplateSummary {
+                    id: tpl.id,
+                    name: tpl.name,
+                    aspect_ratio: tpl.meta.aspect_ratio,
+                    width: tpl.meta.width,
+                    height: tpl.meta.height,
+                    fps: tpl.meta.fps,
+                    created_at: tpl.created_at,
+                    has_cover: tpl.cover.asset_id.is_some(),
+                    overlay_count: tpl.overlay_track.len(),
+                    bgm_count: tpl.bgm_track.len(),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(out)
+}
+
+/// 按 ID 读取完整工程模板
+pub fn load_project_template(id: String) -> AppResult<crate::models::ProjectTemplate> {
+    let safe_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let file_path = templates_dir()?.join(format!("{safe_id}.json"));
+    let content = fs::read_to_string(&file_path)?;
+    let tpl: crate::models::ProjectTemplate = serde_json::from_str(&content)?;
+    Ok(tpl)
+}
+
+/// 按 ID 删除工程模板
+pub fn delete_project_template(id: String) -> AppResult<()> {
+    let safe_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let file_path = templates_dir()?.join(format!("{safe_id}.json"));
+    if file_path.exists() {
+        fs::remove_file(file_path)?;
+    }
+    Ok(())
+}

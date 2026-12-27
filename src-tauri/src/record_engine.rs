@@ -9,7 +9,8 @@ use crate::audio_engine;
 use crate::deps_manager::{app_data_dir, hidden_command, resolve_ffmpeg, resolve_ffprobe};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Asset, FinalizeRecordingRequest, FinalizeRecordingResult, ProgressEvent, RecordSessionInfo,
+    Asset, FinalizeRecordingRequest, FinalizeRecordingResult, ProgressEvent, RecordHotkeyStatus,
+    RecordSessionInfo,
 };
 use crate::project_store;
 
@@ -311,4 +312,207 @@ pub async fn finalize_recording_session(
         mode: req.mode,
         camera_shape: req.camera_shape,
     })
+}
+
+/// 暂停/继续录制全局快捷键文案
+const PAUSE_SHORTCUT_LABEL: &str = "Alt+Shift+P";
+/// 停止录制全局快捷键文案
+const STOP_SHORTCUT_LABEL: &str = "Alt+Shift+S";
+
+#[cfg(target_os = "windows")]
+mod win_hotkey {
+    use std::sync::{mpsc, Mutex, OnceLock};
+    use std::thread::{self, JoinHandle};
+
+    use tauri::{AppHandle, Emitter};
+
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_SHIFT: u32 = 0x0004;
+    const MOD_NOREPEAT: u32 = 0x4000;
+    const VK_P: u32 = 0x50;
+    const VK_S: u32 = 0x53;
+    const HOTKEY_ID_PAUSE: i32 = 1001;
+    const HOTKEY_ID_STOP: i32 = 1002;
+    const WM_HOTKEY: u32 = 0x0312;
+    const WM_QUIT: u32 = 0x0012;
+    const PM_NOREMOVE: u32 = 0x0000;
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: Point,
+        l_private: u32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterHotKey(hwnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+        fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
+        fn PeekMessageW(
+            lp_msg: *mut Msg,
+            hwnd: isize,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+            w_remove_msg: u32,
+        ) -> i32;
+        fn GetMessageW(
+            lp_msg: *mut Msg,
+            hwnd: isize,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+        ) -> i32;
+        fn PostThreadMessageW(
+            id_thread: u32,
+            msg: u32,
+            w_param: usize,
+            l_param: isize,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    struct HotkeyHandle {
+        thread_id: u32,
+        join_handle: JoinHandle<()>,
+    }
+
+    fn state() -> &'static Mutex<Option<HotkeyHandle>> {
+        static HOTKEY_STATE: OnceLock<Mutex<Option<HotkeyHandle>>> = OnceLock::new();
+        HOTKEY_STATE.get_or_init(|| Mutex::new(None))
+    }
+
+    /// 停止现有热键监听线程并等待注销完成
+    pub fn stop() {
+        let existing = state().lock().ok().and_then(|mut guard| guard.take());
+        if let Some(handle) = existing {
+            unsafe {
+                PostThreadMessageW(handle.thread_id, WM_QUIT, 0, 0);
+            }
+            let _ = handle.join_handle.join();
+        }
+    }
+
+    /// 启动专用 Windows 消息循环线程并注册录制全局热键
+    pub fn start(app: AppHandle) -> (bool, bool) {
+        stop();
+        let (tx, rx) = mpsc::sync_channel::<(u32, bool, bool)>(1);
+        let join_handle = thread::spawn(move || unsafe {
+            let tid = GetCurrentThreadId();
+            let mut msg = Msg {
+                hwnd: 0,
+                message: 0,
+                w_param: 0,
+                l_param: 0,
+                time: 0,
+                pt: Point { x: 0, y: 0 },
+                l_private: 0,
+            };
+            // 先调用 PeekMessageW 强制初始化本线程消息队列，确保外部 WM_QUIT 能可靠投递
+            PeekMessageW(&mut msg, 0, 0, 0, PM_NOREMOVE);
+
+            let mods = MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+            let pause_ok = RegisterHotKey(0, HOTKEY_ID_PAUSE, mods, VK_P) != 0;
+            let stop_ok = RegisterHotKey(0, HOTKEY_ID_STOP, mods, VK_S) != 0;
+            let _ = tx.send((tid, pause_ok, stop_ok));
+
+            if !pause_ok && !stop_ok {
+                return;
+            }
+
+            while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+                if msg.message == WM_HOTKEY {
+                    match msg.w_param as i32 {
+                        HOTKEY_ID_PAUSE => {
+                            let _ = app.emit("record-hotkey", "toggle-pause");
+                        }
+                        HOTKEY_ID_STOP => {
+                            let _ = app.emit("record-hotkey", "stop");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // 在同一线程释放已注册的全局热键
+            if pause_ok {
+                UnregisterHotKey(0, HOTKEY_ID_PAUSE);
+            }
+            if stop_ok {
+                UnregisterHotKey(0, HOTKEY_ID_STOP);
+            }
+        });
+
+        match rx.recv() {
+            Ok((tid, pause_ok, stop_ok)) => {
+                if pause_ok || stop_ok {
+                    if let Ok(mut guard) = state().lock() {
+                        *guard = Some(HotkeyHandle {
+                            thread_id: tid,
+                            join_handle,
+                        });
+                    }
+                } else {
+                    let _ = join_handle.join();
+                }
+                (pause_ok, stop_ok)
+            }
+            Err(_) => {
+                let _ = join_handle.join();
+                (false, false)
+            }
+        }
+    }
+}
+
+/// 启用或注销录制期间的全局快捷键（Windows 下支持窗口最小化时响应）
+pub fn set_recording_hotkeys(app: AppHandle, enabled: bool) -> AppResult<RecordHotkeyStatus> {
+    #[cfg(target_os = "windows")]
+    {
+        if enabled {
+            let (pause_registered, stop_registered) = win_hotkey::start(app);
+            return Ok(RecordHotkeyStatus {
+                pause_registered,
+                stop_registered,
+                pause_shortcut: PAUSE_SHORTCUT_LABEL.to_string(),
+                stop_shortcut: STOP_SHORTCUT_LABEL.to_string(),
+            });
+        }
+        win_hotkey::stop();
+        return Ok(RecordHotkeyStatus {
+            pause_registered: false,
+            stop_registered: false,
+            pause_shortcut: PAUSE_SHORTCUT_LABEL.to_string(),
+            stop_shortcut: STOP_SHORTCUT_LABEL.to_string(),
+        });
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, enabled);
+        Ok(RecordHotkeyStatus {
+            pause_registered: false,
+            stop_registered: false,
+            pause_shortcut: PAUSE_SHORTCUT_LABEL.to_string(),
+            stop_shortcut: STOP_SHORTCUT_LABEL.to_string(),
+        })
+    }
+}
+
+/// 窗口销毁时安全注销录制全局快捷键
+pub fn disable_recording_hotkeys() {
+    #[cfg(target_os = "windows")]
+    win_hotkey::stop();
 }

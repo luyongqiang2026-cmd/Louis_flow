@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 
 import type {
+  AppUpdateInfo,
   Asset,
   AutosaveSnapshot,
   CloudApiConfig,
@@ -19,6 +20,9 @@ import type {
   PptImportResult,
   ProgressEvent,
   Project,
+  ProjectTemplate,
+  ProjectTemplateSummary,
+  RecordHotkeyStatus,
   RecordSessionInfo,
   RelinkPair,
   SilenceRegion,
@@ -28,6 +32,7 @@ import type {
   TranscribeRequest,
   TranscribeResult,
   TtsEnvStatus,
+  TtsPreviewRequest,
 } from '../types/project';
 
 /**
@@ -259,6 +264,8 @@ export const backend = {
     invoke<void>('cmd_record_discard_session', { sessionId }),
   recordFinalize: (request: FinalizeRecordingRequest) =>
     invoke<FinalizeRecordingResult>('cmd_record_finalize', { request }),
+  recordSetHotkeys: (enabled: boolean) =>
+    invoke<RecordHotkeyStatus>('cmd_record_set_hotkeys', { enabled }),
   detectFaceSwapHardware: () =>
     invoke<FaceSwapHardwareReport>('cmd_detect_faceswap_hardware'),
   getFaceSwapConfig: () => invoke<FaceSwapConfig>('cmd_get_faceswap_config'),
@@ -295,10 +302,23 @@ export const backend = {
   loadAutosave: () => invoke<AutosaveSnapshot | null>('cmd_load_autosave'),
   clearAutosave: () => invoke<void>('cmd_clear_autosave'),
   checkTtsEnv: () => invoke<TtsEnvStatus>('cmd_check_tts_env'),
-  installTtsRuntime: (target: 'sherpa' | 'edge' | 'all', mirror = '') =>
-    invoke<TtsEnvStatus>('cmd_install_tts_runtime', { target, mirror }),
+  installTtsRuntime: (
+    target: 'sherpa' | 'sherpa-kokoro' | 'edge' | 'all',
+    mirror = '',
+    jobId?: string | null
+  ) => invoke<TtsEnvStatus>('cmd_install_tts_runtime', { target, mirror, jobId: jobId ?? null }),
+  previewTtsLine: (request: TtsPreviewRequest) =>
+    invoke<string>('cmd_preview_tts_line', { request }),
   synthesizeSlidesTts: (request: SlidesTtsRequest) =>
     invoke<SlidesTtsResult>('cmd_synthesize_slides_tts', { request }),
+  saveProjectTemplate: (name: string, project: Project) =>
+    invoke<ProjectTemplateSummary>('cmd_save_project_template', { name, project }),
+  listProjectTemplates: () => invoke<ProjectTemplateSummary[]>('cmd_list_project_templates'),
+  loadProjectTemplate: (id: string) =>
+    invoke<ProjectTemplate>('cmd_load_project_template', { id }),
+  deleteProjectTemplate: (id: string) => invoke<void>('cmd_delete_project_template', { id }),
+  checkAppUpdate: (repo?: string | null) =>
+    invoke<AppUpdateInfo>('cmd_check_app_update', { repo: repo ?? null }),
   exportVideo: (request: ExportRequest) =>
     invoke<string>('cmd_export_video', { request }),
   cancelJob: (jobId: string) => invoke<boolean>('cmd_cancel_job', { jobId }),
@@ -318,4 +338,15 @@ export async function onProgress(
   handler: (payload: ProgressEvent) => void
 ): Promise<UnlistenFn> {
   return listen<ProgressEvent>(eventName, (event) => handler(event.payload));
+}
+
+/** 监听后端触发的录制全局快捷键事件（最小化时也可响应） */
+export async function onRecordHotkey(
+  handler: (action: 'toggle-pause' | 'stop') => void
+): Promise<UnlistenFn> {
+  return listen<string>('record-hotkey', (event) => {
+    if (event.payload === 'toggle-pause' || event.payload === 'stop') {
+      handler(event.payload);
+    }
+  });
 }

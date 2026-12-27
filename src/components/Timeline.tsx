@@ -6,6 +6,8 @@ import {
   EyeOff,
   Film,
   Layers,
+  Link2,
+  Magnet,
   Maximize2,
   Mic,
   Music,
@@ -59,10 +61,19 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const playheadMs = useProjectStore((s) => s.playheadMs);
   const pxPerSecond = useProjectStore((s) => s.pxPerSecond);
   const selection = useProjectStore((s) => s.selection);
+  const snapEnabled = useProjectStore((s) => s.snapEnabled);
+  const rippleEnabled = useProjectStore((s) => s.rippleEnabled);
+  const exportRangeInMs = useProjectStore((s) => s.exportRangeInMs);
+  const exportRangeOutMs = useProjectStore((s) => s.exportRangeOutMs);
 
   const setPlayheadMs = useProjectStore((s) => s.setPlayheadMs);
   const setPxPerSecond = useProjectStore((s) => s.setPxPerSecond);
   const setSelection = useProjectStore((s) => s.setSelection);
+  const toggleSnap = useProjectStore((s) => s.toggleSnap);
+  const toggleRipple = useProjectStore((s) => s.toggleRipple);
+  const setExportRangeIn = useProjectStore((s) => s.setExportRangeIn);
+  const setExportRangeOut = useProjectStore((s) => s.setExportRangeOut);
+  const clearExportRange = useProjectStore((s) => s.clearExportRange);
   const updateCover = useProjectStore((s) => s.updateCover);
   const updateMainClip = useProjectStore((s) => s.updateMainClip);
   const applyTransitionToAllMainClips = useProjectStore(
@@ -90,6 +101,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const [dragMainIdx, setDragMainIdx] = useState<number | null>(null);
   const [dropMainIdx, setDropMainIdx] = useState<number | null>(null);
   const [transPopover, setTransPopover] = useState<TransitionPopoverTarget | null>(null);
+  const [snapGuideMs, setSnapGuideMs] = useState<number | null>(null);
 
   const spans = useMemo(
     () => buildMainSpans(project.cover, project.timeline.mainTrack),
@@ -106,6 +118,55 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const msToPx = (ms: number) => (ms / 1000) * pxPerSecond;
   const pxToMs = (px: number) => (px / pxPerSecond) * 1000;
   const timelineWidth = Math.max(820, msToPx(totalMs));
+
+  // 磁吸对齐计算：收集主轨切点、播放指针、出入点与其他轨道边缘，8px 阈值内自动吸附（按住 Alt 临时关闭）
+  const snapMs = (rawMs: number, excludeId?: string, bypassAlt = false): number => {
+    if (!snapEnabled || bypassAlt) {
+      setSnapGuideMs(null);
+      return Math.max(0, Math.round(rawMs));
+    }
+    const state = useProjectStore.getState();
+    const pts: number[] = [0, state.playheadMs];
+    if (state.exportRangeInMs !== null) pts.push(state.exportRangeInMs);
+    if (state.exportRangeOutMs !== null) pts.push(state.exportRangeOutMs);
+    for (const sp of spans) {
+      if (sp.id !== excludeId) {
+        pts.push(sp.startMs, sp.endMs);
+      }
+    }
+    for (const c of state.project.timeline.voiceTrack) {
+      if (c.id !== excludeId) pts.push(c.startMs, c.startMs + audioClipDuration(c));
+    }
+    for (const c of state.project.timeline.bgmTrack) {
+      if (c.id !== excludeId) pts.push(c.startMs, c.startMs + audioClipDuration(c));
+    }
+    for (const c of state.project.timeline.overlayTrack) {
+      if (c.id !== excludeId) pts.push(c.startMs, c.startMs + c.durationMs);
+    }
+    for (const c of state.project.timeline.annotationTrack ?? []) {
+      if (c.id !== excludeId) pts.push(c.startMs, c.startMs + c.durationMs);
+    }
+    for (const s of state.project.timeline.subtitleTrack) {
+      if (s.id !== excludeId) pts.push(s.startMs, s.endMs);
+    }
+
+    const thresholdMs = Math.max(60, pxToMs(8));
+    let best: number | null = null;
+    let bestDist = thresholdMs;
+    for (const p of pts) {
+      const d = Math.abs(rawMs - p);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = p;
+      }
+    }
+    if (best !== null) {
+      setSnapGuideMs(best);
+      return Math.max(0, Math.round(best));
+    }
+    setSnapGuideMs(null);
+    return Math.max(0, Math.round(rawMs));
+  };
 
   // 自适应标尺主刻度间隔（支持 8 ~ 240 px/s 全范围）
   const tickStepSec =
@@ -238,10 +299,11 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     const startX = e.clientX;
     const handleMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
-      const nextStart = Math.max(0, Math.round(initialStartMs + pxToMs(dx)));
+      const nextStart = snapMs(initialStartMs + pxToMs(dx), clipId, ev.altKey);
       updateAudioClip(track, clipId, { startMs: nextStart }, false);
     };
     const handleUp = () => {
+      setSnapGuideMs(null);
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
@@ -324,10 +386,11 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     const startX = e.clientX;
     const handleMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
-      const nextStart = Math.max(0, Math.round(initialStartMs + pxToMs(dx)));
+      const nextStart = snapMs(initialStartMs + pxToMs(dx), subId, ev.altKey);
       updateSubtitle(subId, { startMs: nextStart, endMs: nextStart + durationMs }, false);
     };
     const handleUp = () => {
+      setSnapGuideMs(null);
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
@@ -374,10 +437,11 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     const startX = e.clientX;
     const handleMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
-      const nextStart = Math.max(0, Math.round(initialStartMs + pxToMs(dx)));
+      const nextStart = snapMs(initialStartMs + pxToMs(dx), clipId, ev.altKey);
       updateOverlayClip(clipId, { startMs: nextStart }, false);
     };
     const handleUp = () => {
+      setSnapGuideMs(null);
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
@@ -416,10 +480,11 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     const startX = e.clientX;
     const handleMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
-      const nextStart = Math.max(0, Math.round(initialStartMs + pxToMs(dx)));
+      const nextStart = snapMs(initialStartMs + pxToMs(dx), clipId, ev.altKey);
       updateAnnotationClip(clipId, { startMs: nextStart }, false);
     };
     const handleUp = () => {
+      setSnapGuideMs(null);
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
@@ -549,6 +614,64 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             <Plus className="w-3.5 h-3.5" />
             <span>{bi('加字幕', 'Add Subtitle')}</span>
           </button>
+          <div className="h-3.5 w-px bg-[#2e2e34] mx-1" />
+          <button
+            onClick={toggleSnap}
+            className={`px-1.5 py-1 rounded text-[11px] flex items-center gap-1 transition border ${
+              snapEnabled
+                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-white/10'
+            }`}
+            title={bi('磁吸对齐（拖拽时自动吸附切点与指针，按住 Alt 临时关闭）', 'Toggle magnetic snapping (hold Alt to bypass)')}
+          >
+            <Magnet className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">{bi('磁吸', 'Snap')}</span>
+          </button>
+          <button
+            onClick={toggleRipple}
+            className={`px-1.5 py-1 rounded text-[11px] flex items-center gap-1 transition border ${
+              rippleEnabled
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-white/10'
+            }`}
+            title={bi('波纹联动：裁剪气口时自动同步收紧字幕、水印与标注时间点', 'Ripple sync: auto-shift subtitles, overlays & annotations when trimming silences')}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">{bi('波纹', 'Ripple')}</span>
+          </button>
+          <div className="flex items-center gap-0.5 ml-0.5">
+            <button
+              onClick={() => setExportRangeIn(playheadMs)}
+              className={`px-1.5 py-1 rounded text-[10px] font-mono border transition ${
+                exportRangeInMs !== null
+                  ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
+                  : 'border-[#2e2e34] text-zinc-400 hover:text-white hover:bg-white/10'
+              }`}
+              title={bi('标记试导出入点 (快捷键 I)', 'Set Export In point (Shortcut I)')}
+            >
+              I
+            </button>
+            <button
+              onClick={() => setExportRangeOut(playheadMs)}
+              className={`px-1.5 py-1 rounded text-[10px] font-mono border transition ${
+                exportRangeOutMs !== null
+                  ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
+                  : 'border-[#2e2e34] text-zinc-400 hover:text-white hover:bg-white/10'
+              }`}
+              title={bi('标记试导出出点 (快捷键 O)', 'Set Export Out point (Shortcut O)')}
+            >
+              O
+            </button>
+            {(exportRangeInMs !== null || exportRangeOutMs !== null) && (
+              <button
+                onClick={clearExportRange}
+                className="p-1 rounded text-zinc-400 hover:text-rose-300 hover:bg-rose-500/10 transition"
+                title={bi('清除导出区间标记', 'Clear In/Out range')}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* 右侧缩放控制：适配全片 + 缩放滑块 + 倍率显示（支持 Ctrl+滚轮） */}
@@ -759,6 +882,30 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                   {formatRulerTick(ms)}
                 </div>
               ))}
+              {/* 试导出区间高亮条 (In / Out) */}
+              {exportRangeInMs !== null &&
+                exportRangeOutMs !== null &&
+                exportRangeOutMs > exportRangeInMs && (
+                  <div
+                    style={{
+                      left: msToPx(exportRangeInMs),
+                      width: Math.max(4, msToPx(exportRangeOutMs - exportRangeInMs)),
+                    }}
+                    className="absolute top-0 bottom-0 bg-indigo-500/25 border-x-2 border-indigo-400 pointer-events-none"
+                  />
+                )}
+              {exportRangeInMs !== null && (
+                <div
+                  style={{ left: msToPx(exportRangeInMs) }}
+                  className="absolute top-0 bottom-0 w-0.5 bg-indigo-400 pointer-events-none"
+                />
+              )}
+              {exportRangeOutMs !== null && (
+                <div
+                  style={{ left: msToPx(exportRangeOutMs) }}
+                  className="absolute top-0 bottom-0 w-0.5 bg-indigo-400 pointer-events-none"
+                />
+              )}
             </div>
 
             {/* 字幕轨道（可交互拖拽/左右边缘调时长/选中编辑） */}
@@ -990,6 +1137,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                         );
                       }}
                       style={{ left, width: width - 1 }}
+                      data-keep-dark
                       className={`absolute top-1.5 bottom-1.5 rounded-md overflow-hidden border transition cursor-pointer group ${
                         span.kind === 'cover'
                           ? isSelected
@@ -1122,7 +1270,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                           totalDurationMs={asset.durationMs ?? dur}
                           trimInMs={clip.trimInMs}
                           trimOutMs={clip.trimOutMs}
-                          color="#2dd4bf"
+                          color="var(--wave-voice)"
                         />
                       </div>
                     )}
@@ -1199,7 +1347,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                           totalDurationMs={asset.durationMs ?? dur}
                           trimInMs={clip.trimInMs}
                           trimOutMs={clip.trimOutMs}
-                          color="#f59e0b"
+                          color="var(--wave-bgm)"
                         />
                       </div>
                     )}
@@ -1238,6 +1386,14 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                 );
               })}
             </div>
+
+            {/* 磁吸对齐参考竖线 */}
+            {snapGuideMs !== null && (
+              <div
+                style={{ left: msToPx(snapGuideMs) }}
+                className="absolute top-0 bottom-0 w-px bg-cyan-400/90 pointer-events-none z-25 shadow-[0_0_6px_rgba(34,211,238,0.8)]"
+              />
+            )}
 
             {/* 红色播放指针竖线 */}
             <div

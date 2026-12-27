@@ -30,7 +30,7 @@ import {
   type CameraCropRatio,
 } from '../lib/faceTracker';
 import { useI18n } from '../lib/i18n';
-import { backend, isTauriRuntime, onProgress, pickImageFiles, toMediaUrl } from '../lib/tauri';
+import { backend, isTauriRuntime, onProgress, onRecordHotkey, pickImageFiles, toMediaUrl } from '../lib/tauri';
 import { useProjectStore } from '../store/useProjectStore';
 import type {
   FaceSwapHardwareReport,
@@ -132,6 +132,27 @@ function pickSupportedMime(kind: 'video' | 'audio'): string {
   return '';
 }
 
+/** 异步延时辅助函数 */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+/** 等待指定数量的动画帧，确保 UI 遮罩已从画面移除后再最小化或开始录屏 */
+function waitFrames(count = 2): Promise<void> {
+  return new Promise((resolve) => {
+    let remaining = count;
+    const step = () => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        resolve();
+      } else {
+        requestAnimationFrame(step);
+      }
+    };
+    requestAnimationFrame(step);
+  });
+}
+
 function formatTimer(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -188,9 +209,19 @@ export function RecordStudioModal({
   const [faceLocked, setFaceLocked] = useState(false);
   const [trackerEngine, setTrackerEngine] = useState('Offline Face Track');
 
-  const [status, setStatus] = useState<'idle' | 'countdown' | 'recording' | 'finalizing'>('idle');
+  const [status, setStatus] = useState<
+    'idle' | 'countdown' | 'preparing' | 'recording' | 'paused' | 'finalizing'
+  >('idle');
+  const statusRef = useRef(status);
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
   const [countdownSec, setCountdownSec] = useState(3);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const accumulatedMsRef = useRef(0);
+  const segmentStartMsRef = useRef(0);
+  const hotkeyRegisteredRef = useRef({ pause: false, stop: false });
+  const lastHotkeyAtRef = useRef(0);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -291,28 +322,30 @@ export function RecordStudioModal({
   const activeModeCfg = MODE_OPTIONS.find((m) => m.id === mode) ?? MODE_OPTIONS[0];
   const ffmpegReady = depsStatus?.ffmpegAvailable ?? false;
 
-  const restoreMainWindow = useCallback(() => {
+  const restoreMainWindow = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
       const win = getCurrentWindow();
-      win
-        .unminimize()
-        .then(() => win.setFocus())
-        .catch(() => {});
+      await win.unminimize();
+      await win.setFocus();
     } catch {
       // 忽略旧权限配置下的还原失败
     }
   }, []);
 
-  const minimizeMainWindow = useCallback(() => {
+  const minimizeMainWindow = useCallback(async () => {
     if (!isTauriRuntime()) return;
     try {
-      getCurrentWindow()
-        .minimize()
-        .catch(() => {});
+      await getCurrentWindow().minimize();
     } catch {
       // 忽略旧权限配置下的最小化失败
     }
+  }, []);
+
+  const disableHotkeys = useCallback(async () => {
+    hotkeyRegisteredRef.current = { pause: false, stop: false };
+    if (!isTauriRuntime()) return;
+    await backend.recordSetHotkeys(false).catch(() => {});
   }, []);
 
   const clearCountdownTimer = useCallback(() => {
@@ -364,6 +397,7 @@ export function RecordStudioModal({
 
   const cleanupAllMedia = useCallback(() => {
     clearCountdownTimer();
+    disableHotkeys();
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -384,7 +418,7 @@ export function RecordStudioModal({
     setMicReady(false);
     setMicLevel(0);
     setFaceLocked(false);
-  }, [clearCountdownTimer]);
+  }, [clearCountdownTimer, disableHotkeys]);
 
   // 打开摄像头流
   const startCameraPreview = useCallback(
@@ -727,14 +761,13 @@ export function RecordStudioModal({
     };
   }, [open, camReady, avatarReady, personaMode, activeModeCfg.hasCam, cropRatio, autoFaceTrack, mirrorCam]);
 
-  // 录制计时器
+  // 净录制计时器（暂停期间不累计时间）
   useEffect(() => {
     if (status !== 'recording') return;
-    const t0 = Date.now();
-    setElapsedSec(0);
     const id = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - t0) / 1000));
-    }, 300);
+      const totalMs = accumulatedMsRef.current + (Date.now() - segmentStartMsRef.current);
+      setElapsedSec(Math.floor(totalMs / 1000));
+    }, 250);
     return () => window.clearInterval(id);
   }, [status]);
 
@@ -750,9 +783,20 @@ export function RecordStudioModal({
     };
   }, [open]);
 
-  /** 真正启动 MediaRecorder 与落盘 */
+  /** 真正启动 MediaRecorder 与落盘（先彻底隐藏倒计时并完成窗口最小化，绝不把倒计时录进画面） */
   const startActualRecording = async () => {
     try {
+      // 1. 先移除倒计时遮罩并等待界面完成 2 帧重绘
+      setStatus('preparing');
+      await waitFrames(2);
+
+      // 2. 录屏且开启自动最小化时，先收起主窗口并等待系统最小化动画结束
+      if (autoMinimize && activeModeCfg.hasScreen) {
+        await minimizeMainWindow();
+        await sleep(600);
+      }
+
+      // 3. 确认画面干净后，再创建录制会话并启动 MediaRecorder
       const session = await backend.recordStartSession();
       sessionIdRef.current = session.sessionId;
       writeChainsRef.current = {
@@ -814,18 +858,75 @@ export function RecordStudioModal({
       }
 
       recordersRef.current = recorders;
+      accumulatedMsRef.current = 0;
+      segmentStartMsRef.current = Date.now();
+      setElapsedSec(0);
       for (const item of recorders) {
         item.rec.start(1000);
       }
-      setStatus('recording');
 
-      // 录屏模式下如开启“自动最小化”，启动后立即收起主窗口，避免遮挡目标窗口
-      if (autoMinimize && activeModeCfg.hasScreen) {
-        minimizeMainWindow();
+      // 4. 录制正式开始后才注册 Windows 全局热键（Alt+Shift+P / Alt+Shift+S）
+      if (isTauriRuntime()) {
+        try {
+          const hk = await backend.recordSetHotkeys(true);
+          hotkeyRegisteredRef.current = {
+            pause: hk.pauseRegistered,
+            stop: hk.stopRegistered,
+          };
+        } catch {
+          hotkeyRegisteredRef.current = { pause: false, stop: false };
+        }
       }
+
+      setStatus('recording');
     } catch (err) {
+      await disableHotkeys();
+      await restoreMainWindow();
       setStatus('idle');
       setErrorMsg(bi(`启动录制失败：${String(err)}`, `Failed to start recording: ${String(err)}`));
+    }
+  };
+
+  /** 暂停或继续当前录制（支持全局快捷键 Alt+Shift+P 触发） */
+  const handleTogglePause = async () => {
+    const cur = statusRef.current;
+    if (cur === 'recording') {
+      accumulatedMsRef.current += Date.now() - segmentStartMsRef.current;
+      setElapsedSec(Math.floor(accumulatedMsRef.current / 1000));
+      for (const { rec } of recordersRef.current) {
+        if (rec.state === 'recording') {
+          try {
+            rec.pause();
+          } catch {
+            // 忽略个别流不支持暂停的异常
+          }
+        }
+      }
+      setStatus('paused');
+    } else if (cur === 'paused') {
+      // 用户若手动切回主窗口点击「继续录制」，先自动最小化避开录制画面；全局热键恢复时已处于最小化则零延迟继续
+      if (autoMinimize && activeModeCfg.hasScreen && isTauriRuntime()) {
+        try {
+          const alreadyMin = await getCurrentWindow().isMinimized();
+          if (!alreadyMin) {
+            await minimizeMainWindow();
+            await sleep(450);
+          }
+        } catch {
+          // 忽略状态读取异常
+        }
+      }
+      segmentStartMsRef.current = Date.now();
+      for (const { rec } of recordersRef.current) {
+        if (rec.state === 'paused') {
+          try {
+            rec.resume();
+          } catch {
+            // 忽略恢复异常
+          }
+        }
+      }
+      setStatus('recording');
     }
   };
 
@@ -896,10 +997,11 @@ export function RecordStudioModal({
     }
   };
 
-  /** 停止录制、等待分片落盘完毕并调用 FFmpeg 转码铺轨 */
+  /** 停止录制、等待分片落盘完毕并调用 FFmpeg 转码铺轨（先彻底停止采集再还原窗口，避免尾帧闪现编辑器） */
   const handleStopAndFinalize = async () => {
-    if (status !== 'recording' || !sessionIdRef.current) return;
-    restoreMainWindow();
+    const cur = statusRef.current;
+    if ((cur !== 'recording' && cur !== 'paused') || !sessionIdRef.current) return;
+    await disableHotkeys();
     setStatus('finalizing');
     setProgress({
       task: 'record',
@@ -931,6 +1033,9 @@ export function RecordStudioModal({
         writeChainsRef.current.mic,
       ]);
 
+      // 全部流已彻底停止后，再还原主窗口展示 FFmpeg 转码进度
+      await restoreMainWindow();
+
       const sid = sessionIdRef.current;
       const result = await backend.recordFinalize({
         sessionId: sid,
@@ -954,19 +1059,84 @@ export function RecordStudioModal({
       );
       onClose();
     } catch (err) {
+      await restoreMainWindow();
       setStatus('idle');
       setErrorMsg(bi(`转码入轨失败：${String(err)}`, `Transcode failed: ${String(err)}`));
     }
   };
 
+  // 使用 ref 绑定最新回调，供全局热键与窗内快捷键安全调用
+  const togglePauseRef = useRef(handleTogglePause);
+  togglePauseRef.current = handleTogglePause;
+  const stopAndFinalizeRef = useRef(handleStopAndFinalize);
+  stopAndFinalizeRef.current = handleStopAndFinalize;
+
+  // 监听后端 Windows 全局热键（窗口最小化时也可直接 Alt+Shift+P 暂停/继续、Alt+Shift+S 停止）
+  useEffect(() => {
+    if (!open || !isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    onRecordHotkey((action) => {
+      const now = Date.now();
+      if (now - lastHotkeyAtRef.current < 250) return;
+      lastHotkeyAtRef.current = now;
+      if (action === 'toggle-pause') {
+        togglePauseRef.current();
+      } else if (action === 'stop') {
+        stopAndFinalizeRef.current();
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [open]);
+
+  // 窗内快捷键兜底：倒计时 Esc 取消；非 Tauri 或全局热键未注册时支持 Alt+Shift+P / Alt+Shift+S
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && statusRef.current === 'countdown') {
+        e.preventDefault();
+        clearCountdownTimer();
+        setStatus('idle');
+        return;
+      }
+      if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return;
+      const cur = statusRef.current;
+      if (cur !== 'recording' && cur !== 'paused') return;
+      const key = e.key.toLowerCase();
+      const now = Date.now();
+      if (key === 'p' && (!isTauriRuntime() || !hotkeyRegisteredRef.current.pause)) {
+        e.preventDefault();
+        if (now - lastHotkeyAtRef.current < 250) return;
+        lastHotkeyAtRef.current = now;
+        togglePauseRef.current();
+      } else if (key === 's' && (!isTauriRuntime() || !hotkeyRegisteredRef.current.stop)) {
+        e.preventDefault();
+        if (now - lastHotkeyAtRef.current < 250) return;
+        lastHotkeyAtRef.current = now;
+        stopAndFinalizeRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, clearCountdownTimer]);
+
   const handleClose = async () => {
-    if (status === 'finalizing') return;
+    if (status === 'finalizing' || status === 'preparing') return;
     if (status === 'countdown') {
       clearCountdownTimer();
       setStatus('idle');
       return;
     }
-    if (status === 'recording') {
+    if (status === 'recording' || status === 'paused') {
       if (
         !window.confirm(
           bi(
@@ -977,6 +1147,7 @@ export function RecordStudioModal({
       ) {
         return;
       }
+      await disableHotkeys();
       // 先等待 MediaRecorder 触发最后一次 dataavailable/onstop 且分片写入链全部落盘，再丢弃会话，
       // 避免后端文件仍被写入时提前清理导致竞态或残留
       setStatus('finalizing');
@@ -1030,18 +1201,21 @@ export function RecordStudioModal({
       <div className="w-full max-w-[980px] max-h-[92vh] bg-[#161618] border border-[#2e2e34] rounded-xl shadow-2xl flex flex-col overflow-hidden relative">
         {/* 3 秒倒计时遮罩 */}
         {status === 'countdown' && (
-          <div className="absolute inset-0 z-30 bg-black/80 backdrop-blur-md flex flex-col items-center justify-center gap-4 p-6 text-center">
+          <div
+            data-keep-dark
+            className="absolute inset-0 z-30 bg-black/80 backdrop-blur-md flex flex-col items-center justify-center gap-4 p-6 text-center"
+          >
             <div className="w-24 h-24 rounded-full bg-[#1f1f23] border-2 border-red-500 flex items-center justify-center text-5xl font-bold text-white tabular-nums shadow-2xl shadow-black animate-pulse">
               {countdownSec}
             </div>
             <div className="space-y-1">
               <div className="text-sm font-semibold text-white">
-                {bi('即将开始录制并自动最小化主窗口…', 'Starting recording & minimizing window…')}
+                {bi('即将收起主窗口并开始录制（不会录进倒计时）', 'Window will minimize before recording starts')}
               </div>
               <div className="text-xs text-zinc-400">
                 {bi(
-                  '请直接切换到你要演示的窗口操作，讲完后再回到 LouisFlow 点「停止录制」',
-                  'Interact directly in your shared window, then return to LouisFlow to stop.'
+                  '录制中随时按 Alt+Shift+P 暂停/继续，Alt+Shift+S 停止录制（按 Esc 取消倒计时）',
+                  'Press Alt+Shift+P to pause/resume, Alt+Shift+S to stop (Esc to cancel)'
                 )}
               </div>
             </div>
@@ -1066,10 +1240,22 @@ export function RecordStudioModal({
             <div>
               <h2 className="text-sm font-semibold text-white flex items-center gap-2">
                 <span>{bi('多路同步录制工作台', 'Multi-Track Recording Studio')}</span>
+                {status === 'preparing' && (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-700/50 border border-zinc-500/40 text-zinc-200 text-[11px] font-medium">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    {bi('正在收起窗口…', 'Minimizing…')}
+                  </span>
+                )}
                 {status === 'recording' && (
                   <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[11px] font-medium tabular-nums">
                     <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                     REC {formatTimer(elapsedSec)}
+                  </span>
+                )}
+                {status === 'paused' && (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-medium tabular-nums">
+                    <Pause className="w-3 h-3" />
+                    PAUSED {formatTimer(elapsedSec)}
                   </span>
                 )}
               </h2>
@@ -1095,11 +1281,11 @@ export function RecordStudioModal({
               <FileText className="w-3.5 h-3.5" />
               <span>{bi('口播提词器', 'Teleprompter')}</span>
             </button>
-            <button
-              onClick={handleClose}
-              disabled={status === 'finalizing'}
-              className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-40"
-            >
+              <button
+                onClick={handleClose}
+                disabled={status === 'finalizing' || status === 'preparing'}
+                className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-40"
+              >
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -1188,7 +1374,10 @@ export function RecordStudioModal({
                 className="w-full bg-[#16161a] border border-[#32323a] rounded-lg p-2.5 text-xs text-zinc-100 outline-none leading-relaxed resize-none"
               />
             ) : (
-              <div className="relative rounded-lg bg-black/85 border border-[#2c2c34] overflow-hidden">
+              <div
+                data-keep-dark
+                className="relative rounded-lg bg-black/85 border border-[#2c2c34] overflow-hidden"
+              >
                 <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-9 border-y border-emerald-400/25 bg-emerald-500/[0.04]" />
                 <div
                   ref={prompterScrollRef}
@@ -1320,7 +1509,10 @@ export function RecordStudioModal({
                   </button>
                 </div>
 
-                <div className="relative aspect-video rounded-md bg-black/70 border border-[#222226] overflow-hidden flex items-center justify-center">
+                <div
+                  data-keep-dark
+                  className="relative aspect-video rounded-md bg-black/70 border border-[#222226] overflow-hidden flex items-center justify-center"
+                >
                   <video
                     ref={screenVideoRef}
                     muted
@@ -1489,7 +1681,10 @@ export function RecordStudioModal({
                 {/* 隐藏原始摄像头 video 供 Canvas 裁切 */}
                 <video ref={rawCamVideoRef} muted playsInline className="hidden" />
 
-                <div className="relative aspect-video rounded-md bg-black/75 border border-[#222226] overflow-hidden flex items-center justify-center p-2">
+                <div
+                  data-keep-dark
+                  className="relative aspect-video rounded-md bg-black/75 border border-[#222226] overflow-hidden flex items-center justify-center p-2"
+                >
                   <canvas
                     ref={camCanvasRef}
                     className={`max-h-full max-w-full object-contain transition-all ${
@@ -1765,20 +1960,25 @@ export function RecordStudioModal({
 
         {/* 底部操作栏 */}
         <div className="px-5 py-3.5 border-t border-[#252529] bg-[#131315] flex items-center justify-between gap-3">
-          <div className="text-[11px] text-zinc-400 flex items-center gap-2">
+          <div className="text-[11px] text-zinc-400 flex items-center gap-2 min-w-0">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>
-              {bi(
-                '停止录制后自动调用本地 FFmpeg 转为恒定帧率 MP4 并直接铺上对应轨道',
-                'Automatically transcodes to CFR MP4 via local FFmpeg and places clips on timeline'
-              )}
+            <span className="truncate">
+              {status === 'recording' || status === 'paused'
+                ? bi(
+                    '全局快捷键：Alt+Shift+P 暂停/继续 · Alt+Shift+S 停止并铺轨（最小化时有效）',
+                    'Global hotkeys: Alt+Shift+P pause/resume · Alt+Shift+S stop (works minimized)'
+                  )
+                : bi(
+                    '录制前自动收起窗口不录倒计时 · 录制中 Alt+Shift+P 暂停/继续 · Alt+Shift+S 停止',
+                    'Hides before capture · Alt+Shift+P pause/resume · Alt+Shift+S stop'
+                  )}
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={handleClose}
-              disabled={status === 'finalizing'}
+              disabled={status === 'finalizing' || status === 'preparing'}
               className="px-3.5 py-1.5 rounded-md text-xs text-zinc-300 hover:text-white hover:bg-white/5 disabled:opacity-40"
             >
               {bi('取消', 'Cancel')}
@@ -1788,26 +1988,60 @@ export function RecordStudioModal({
               <button
                 onClick={handleStartRecording}
                 disabled={!ffmpegReady}
-                className="px-4 py-1.5 rounded-md text-xs font-medium text-white bg-red-600 hover:bg-red-500 disabled:opacity-40 flex items-center gap-1.5  transition"
+                className="px-4 py-1.5 rounded-md text-xs font-medium text-white bg-red-600 hover:bg-red-500 disabled:opacity-40 flex items-center gap-1.5 transition"
               >
                 <CircleDot className="w-3.5 h-3.5" />
                 <span>{bi('开始录制', 'Start Recording')}</span>
               </button>
             )}
 
-            {status === 'recording' && (
+            {status === 'preparing' && (
               <button
-                onClick={handleStopAndFinalize}
-                className="px-4 py-1.5 rounded-md text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 flex items-center gap-1.5  transition"
+                disabled
+                className="px-4 py-1.5 rounded-md text-xs font-medium text-zinc-100 bg-[#2a2a30] flex items-center gap-1.5"
               >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                <span>
-                  {bi(
-                    `停止录制并自动铺轨 (${formatTimer(elapsedSec)})`,
-                    `Stop & Add to Timeline (${formatTimer(elapsedSec)})`
-                  )}
-                </span>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>{bi('正在收起窗口…', 'Minimizing…')}</span>
               </button>
+            )}
+
+            {(status === 'recording' || status === 'paused') && (
+              <>
+                <button
+                  onClick={handleTogglePause}
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition border ${
+                    status === 'paused'
+                      ? 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-500/40 text-amber-200'
+                      : 'bg-[#222226] hover:bg-[#2c2c32] border-[#323238] text-zinc-100'
+                  }`}
+                  title={bi('全局快捷键：Alt+Shift+P', 'Global hotkey: Alt+Shift+P')}
+                >
+                  {status === 'paused' ? (
+                    <>
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>{bi('继续录制', 'Resume')} (Alt+Shift+P)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>{bi('暂停录制', 'Pause')} (Alt+Shift+P)</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  onClick={handleStopAndFinalize}
+                  className="px-4 py-1.5 rounded-md text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 flex items-center gap-1.5 transition"
+                  title={bi('全局快捷键：Alt+Shift+S', 'Global hotkey: Alt+Shift+S')}
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>
+                    {bi(
+                      `停止并铺轨 (${formatTimer(elapsedSec)})`,
+                      `Stop & Place (${formatTimer(elapsedSec)})`
+                    )}
+                  </span>
+                </button>
+              </>
             )}
 
             {status === 'finalizing' && (

@@ -1054,6 +1054,44 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
             <div className="h-px bg-[#252529]" />
 
             <div className="space-y-2.5">
+              {/* 一键字幕样式预设 */}
+              <div className="space-y-1">
+                <div className="text-[11px] text-zinc-400">
+                  {bi('一键字幕样式预设（应用全局）', 'One-Click Subtitle Presets')}
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    { zh: '知识口播', en: 'Creator', fontSize: 42, color: '#ffffff', backgroundOpacity: 0.62 },
+                    { zh: '极简黑底', en: 'Minimal', fontSize: 38, color: '#f4f4f5', backgroundOpacity: 0.82 },
+                    { zh: '暖黄高亮', en: 'Amber', fontSize: 44, color: '#fde047', backgroundOpacity: 0.55 },
+                    { zh: '电影双语', en: 'Cinema', fontSize: 34, color: '#ffffff', backgroundOpacity: 0.0 },
+                    { zh: '科技青', en: 'Cyber', fontSize: 40, color: '#7dd3fc', backgroundOpacity: 0.68 },
+                  ] as const).map((preset) => (
+                    <button
+                      key={preset.en}
+                      onClick={() => {
+                        applySubtitleStyleToAll({
+                          fontSize: preset.fontSize,
+                          color: preset.color,
+                          backgroundOpacity: preset.backgroundOpacity,
+                        });
+                        showToast(
+                          'success',
+                          bi(`已应用「${preset.zh}」字幕预设`, `Applied ${preset.en} subtitle preset`)
+                        );
+                      }}
+                      className="py-1 px-1.5 rounded bg-[#18181c] hover:bg-[#24242b] border border-[#2c2c34] text-[10px] text-zinc-200 flex items-center justify-center gap-1 transition"
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0 border border-white/25"
+                        style={{ backgroundColor: preset.color }}
+                      />
+                      <span className="truncate">{bi(preset.zh, preset.en)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px] text-zinc-400">
                   <span>{bi('字号大小', 'Font Size')}</span>
@@ -1827,6 +1865,49 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   <option value={30}>{bi('30 fps（推荐标准）', '30 fps (Standard)')}</option>
                   <option value={60}>{bi('60 fps（超流畅）', '60 fps (Smooth)')}</option>
                 </select>
+              </div>
+
+              <div className="h-px bg-[#252529] my-1" />
+
+              {/* 知识视频章节功能：顶部进度条 + B站/YouTube 章节时间戳导出 */}
+              <div className="space-y-2">
+                <label className="flex items-center justify-between gap-2 text-[11px] text-zinc-300 cursor-pointer select-none">
+                  <span>{bi('显示顶部章节进度条', 'Top Chapter Progress Bar')}</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(project.meta.showChapterBar)}
+                    onChange={(e) => updateMeta({ showChapterBar: e.target.checked })}
+                    className="accent-indigo-400 w-3.5 h-3.5"
+                  />
+                </label>
+                <button
+                  onClick={() => {
+                    const spans = buildMainSpans(project.cover, project.timeline.mainTrack);
+                    if (spans.length === 0) {
+                      showToast('info', bi('主轨道暂无页面可生成章节', 'No slides on main track yet'));
+                      return;
+                    }
+                    const lines = spans.map((sp) => {
+                      const sec = Math.max(0, Math.floor(sp.startMs / 1000));
+                      const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+                      const ss = String(sec % 60).padStart(2, '0');
+                      const title = sp.kind === 'cover' ? bi('片头封面', 'Intro') : sp.label;
+                      return `${mm}:${ss} ${title}`;
+                    });
+                    navigator.clipboard?.writeText(lines.join('\n'));
+                    showToast(
+                      'success',
+                      bi(
+                        `已复制 ${lines.length} 条 B站/YouTube 章节时间戳`,
+                        `Copied ${lines.length} YouTube/Bilibili chapter timestamps`
+                      )
+                    );
+                  }}
+                  className="w-full py-1.5 rounded-md bg-[#1c1c22] hover:bg-[#26262f] border border-[#2f2f38] text-[11px] text-zinc-200 flex items-center justify-center gap-1.5 transition"
+                >
+                  <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>{bi('复制 B站 / YouTube 章节时间戳', 'Copy Chapter Timestamps')}</span>
+                </button>
               </div>
             </div>
           </>

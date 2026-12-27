@@ -18,8 +18,8 @@
         "minWidth": 1100,
         "minHeight": 700,
         "resizable": true,
-        "center": true,
-        "theme": "Dark"
+        "decorations": false,
+        "center": true
       }
     ],
     "security": {

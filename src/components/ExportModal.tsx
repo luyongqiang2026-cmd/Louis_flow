@@ -27,12 +27,15 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
   const { bi } = useI18n();
   const project = useProjectStore((s) => s.project);
   const depsStatus = useProjectStore((s) => s.depsStatus);
+  const exportRangeInMs = useProjectStore((s) => s.exportRangeInMs);
+  const exportRangeOutMs = useProjectStore((s) => s.exportRangeOutMs);
   const getTotalDurationMs = useProjectStore((s) => s.getTotalDurationMs);
   const showToast = useProjectStore((s) => s.showToast);
 
   const [encoder, setEncoder] = useState('auto');
   const [quality, setQuality] = useState(21);
   const [exportVerticalCompanion, setExportVerticalCompanion] = useState(false);
+  const [exportRangeOnly, setExportRangeOnly] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [donePath, setDonePath] = useState<string | null>(null);
@@ -42,11 +45,17 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
   /** 已点击取消，禁用取消按钮避免重复请求 */
   const [cancelRequested, setCancelRequested] = useState(false);
 
+  const hasValidRange =
+    exportRangeInMs !== null &&
+    exportRangeOutMs !== null &&
+    exportRangeOutMs > exportRangeInMs + 100;
+
   useEffect(() => {
     if (!open) return;
     setDonePath(null);
     setProgress(null);
     setCancelRequested(false);
+    setExportRangeOnly(hasValidRange);
     // 恢复上次使用的导出偏好（编码器 / 画质 / 横竖屏双出）
     try {
       const raw = localStorage.getItem(EXPORT_PREFS_KEY);
@@ -119,6 +128,8 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
         quality,
         exportVerticalCompanion,
         jobId,
+        rangeStartMs: hasValidRange && exportRangeOnly ? exportRangeInMs : null,
+        rangeEndMs: hasValidRange && exportRangeOnly ? exportRangeOutMs : null,
       });
 
       setDonePath(result);
@@ -198,7 +209,9 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
             </span>
             <span className="text-zinc-400">{bi('预计总时长', 'Total Duration')}</span>
             <span className="text-zinc-100 text-right tabular-nums">
-              {formatTimecode(totalDurMs)}
+              {hasValidRange && exportRangeOnly
+                ? formatTimecode(exportRangeOutMs! - exportRangeInMs!)
+                : formatTimecode(totalDurMs)}
             </span>
             <span className="text-zinc-400">{bi('封面嵌入元数据', 'Cover Thumbnail')}</span>
             <span className="text-zinc-100 text-right">
@@ -266,6 +279,27 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
               ))}
             </div>
           </div>
+
+          {hasValidRange && (
+            <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/35 cursor-pointer select-none">
+              <div>
+                <div className="text-[11px] font-medium text-indigo-100">
+                  {bi('仅导出时间轴标记区间（快速试导出）', 'Export Marked In/Out Range Only')}
+                </div>
+                <div className="text-[10px] text-indigo-300/80 font-mono mt-0.5">
+                  {formatTimecode(exportRangeInMs!)} – {formatTimecode(exportRangeOutMs!)} (
+                  {((exportRangeOutMs! - exportRangeInMs!) / 1000).toFixed(1)}s)
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                disabled={exporting}
+                checked={exportRangeOnly}
+                onChange={(e) => setExportRangeOnly(e.target.checked)}
+                className="accent-indigo-400 w-3.5 h-3.5"
+              />
+            </label>
+          )}
 
           {project.meta.width > project.meta.height && (
             <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#131315] border border-[#252529] cursor-pointer select-none">

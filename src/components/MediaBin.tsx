@@ -426,7 +426,10 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio }: MediaBinProps) {
                   key={asset.id}
                   className="group bg-[#1c1c1f] border border-[#28282d] hover:border-zinc-500 rounded overflow-hidden transition"
                 >
-                  <div className="relative aspect-video bg-[#09090b] overflow-hidden">
+                  <div
+                    data-keep-dark
+                    className="relative aspect-video bg-[#09090b] overflow-hidden"
+                  >
                     {asset.kind === 'video' ? (
                       <video
                         src={`${toMediaUrl(asset.path)}#t=0.5`}

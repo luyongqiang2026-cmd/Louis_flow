@@ -26,6 +26,7 @@ import {
 } from '../lib/tauri';
 import { useProjectStore } from '../store/useProjectStore';
 import type {
+  AppUpdateInfo,
   CloudApiConfig,
   FaceSwapConfig,
   FaceSwapHardwareReport,
@@ -93,6 +94,15 @@ export function SettingsModal({
     modelPath: '',
     enhanceFace: false,
   });
+  const [updateRepo, setUpdateRepo] = useState(() => {
+    try {
+      return localStorage.getItem('louisflow_update_repo_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
 
   const loadHardwareReport = async () => {
     setDetectingHw(true);
@@ -408,6 +418,87 @@ export function SettingsModal({
                     保存
                   </button>
                 </div>
+              </div>
+
+              {/* 客户端版本检查（GitHub Releases） */}
+              <div className="space-y-2 pt-3 border-t border-[#252529]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-zinc-300">
+                    {bi('客户端版本更新检查（GitHub Releases）', 'Check App Updates (GitHub Releases)')}
+                  </span>
+                  <button
+                    disabled={checkingUpdate}
+                    onClick={async () => {
+                      const trimmed = updateRepo.trim();
+                      if (!trimmed || !trimmed.includes('/')) {
+                        showToast('info', bi('请先填写 GitHub 仓库（格式：owner/repo）', 'Enter GitHub repo as owner/repo'));
+                        return;
+                      }
+                      try {
+                        localStorage.setItem('louisflow_update_repo_v1', trimmed);
+                      } catch {}
+                      setCheckingUpdate(true);
+                      try {
+                        const info = await backend.checkAppUpdate(trimmed);
+                        setUpdateInfo(info);
+                        showToast(
+                          info.hasUpdate ? 'info' : 'success',
+                          info.hasUpdate
+                            ? bi(`发现新版本 ${info.latestVersion}`, `New version available: ${info.latestVersion}`)
+                            : bi(`当前已是最新版本 (v${info.currentVersion})`, `You are up to date (v${info.currentVersion})`)
+                        );
+                      } catch (err) {
+                        showToast('error', `${bi('检查更新失败：', 'Update check failed: ')}${String(err)}`);
+                      } finally {
+                        setCheckingUpdate(false);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded bg-[#222226] hover:bg-[#2c2c32] border border-[#323238] text-zinc-200 text-[11px] flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    {checkingUpdate ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    <span>{bi('检查更新', 'Check Updates')}</span>
+                  </button>
+                </div>
+                <input
+                  value={updateRepo}
+                  onChange={(e) => setUpdateRepo(e.target.value)}
+                  placeholder={bi('填写 GitHub 仓库名，例如 your-name/LouisFlow', 'GitHub repository, e.g. owner/LouisFlow')}
+                  className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 text-[11px] outline-none"
+                />
+                {updateInfo && (
+                  <div
+                    className={`p-2.5 rounded-lg border text-[11px] space-y-1 ${
+                      updateInfo.hasUpdate
+                        ? 'bg-indigo-500/10 border-indigo-500/35 text-indigo-100'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-medium">
+                      <span>
+                        {bi('当前版本', 'Current')}: v{updateInfo.currentVersion} → {bi('最新', 'Latest')}: {updateInfo.latestVersion}
+                      </span>
+                      {updateInfo.releaseUrl && (
+                        <a
+                          href={updateInfo.releaseUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline text-indigo-300 hover:text-white"
+                        >
+                          {bi('前往下载', 'Open Release')}
+                        </a>
+                      )}
+                    </div>
+                    {updateInfo.notes && (
+                      <p className="text-[10px] text-zinc-300 whitespace-pre-wrap line-clamp-4">
+                        {updateInfo.notes}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </>
           )}

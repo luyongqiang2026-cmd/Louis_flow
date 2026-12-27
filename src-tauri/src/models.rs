@@ -35,6 +35,9 @@ pub struct ProjectMeta {
     pub fps: u32,
     pub created_at: String,
     pub updated_at: String,
+    /// 是否在视频顶部渲染章节进度条
+    #[serde(default)]
+    pub show_chapter_bar: bool,
 }
 
 /// 页间转场效果类型
@@ -252,6 +255,16 @@ pub struct OverlayClip {
 pub struct RecordSessionInfo {
     pub session_id: String,
     pub session_dir: String,
+}
+
+/// 录制全局快捷键注册状态
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordHotkeyStatus {
+    pub pause_registered: bool,
+    pub stop_registered: bool,
+    pub pause_shortcut: String,
+    pub stop_shortcut: String,
 }
 
 /// 录制结束转码与入轨请求
@@ -587,6 +600,12 @@ pub struct ExportRequest {
     /// 可选任务取消标识（与前端 job_manager 协作）
     #[serde(default)]
     pub job_id: Option<String>,
+    /// 可选局部区间试导出起点（毫秒）
+    #[serde(default)]
+    pub range_start_ms: Option<u64>,
+    /// 可选局部区间试导出终点（毫秒）
+    #[serde(default)]
+    pub range_end_ms: Option<u64>,
 }
 
 /// 导出进度事件载荷
@@ -687,6 +706,9 @@ pub struct OfflineFaceSwapRequest {
     /// 可选覆写推理后端："auto" | "cuda" | "dml" | "cpu"
     #[serde(default)]
     pub execution_provider: Option<String>,
+    /// 可选任务取消标识（与 job_manager 协作）
+    #[serde(default)]
+    pub job_id: Option<String>,
 }
 
 /// 静音气口区间（相对于原音频起点，毫秒）
@@ -714,6 +736,7 @@ pub struct TtsEnvStatus {
     pub edge_tts_ready: bool,
     pub sherpa_ready: bool,
     pub sherpa_model_ready: bool,
+    pub sherpa_kokoro_ready: bool,
     pub sherpa_model_name: String,
     pub python_path: Option<String>,
     pub model_dir: String,
@@ -730,6 +753,9 @@ pub struct SlidesTtsRequest {
     /// 语速倍率（0.75 ~ 1.5，默认 1.0）
     #[serde(default = "default_speed")]
     pub rate: f32,
+    /// 可选离线 Sherpa 模型 ID："melo-zh-en" | "kokoro-multi"
+    #[serde(default)]
+    pub sherpa_model_id: Option<String>,
     /// 本地语音克隆 / OpenAI 兼容 API 地址（仅 openai-api 引擎使用）
     #[serde(default)]
     pub api_base_url: Option<String>,
@@ -739,7 +765,29 @@ pub struct SlidesTtsRequest {
     /// 可选 API 模型名（例如 "tts-1" / "cosyvoice" / "fish-speech"）
     #[serde(default)]
     pub api_model: Option<String>,
+    /// 可选任务取消标识
+    #[serde(default)]
+    pub job_id: Option<String>,
     pub items: Vec<SlideTtsItem>,
+}
+
+/// 单句 TTS 试听请求
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsPreviewRequest {
+    pub engine: String,
+    pub voice: String,
+    #[serde(default = "default_speed")]
+    pub rate: f32,
+    #[serde(default)]
+    pub sherpa_model_id: Option<String>,
+    #[serde(default)]
+    pub api_base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub api_model: Option<String>,
+    pub text: String,
 }
 
 /// 单页 TTS 合成输出
@@ -766,6 +814,54 @@ pub struct PackageBundleResult {
     pub project_file: String,
     pub media_dir: String,
     pub copied_assets: usize,
+}
+
+/// 系列视频工程模板摘要
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTemplateSummary {
+    pub id: String,
+    pub name: String,
+    pub aspect_ratio: AspectRatio,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub created_at: String,
+    pub has_cover: bool,
+    pub overlay_count: usize,
+    pub bgm_count: usize,
+}
+
+/// 可复用工程模板（保留画幅/封面/Logo水印/BGM/字幕默认风格）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTemplate {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+    pub meta: ProjectMeta,
+    pub cover: CoverConfig,
+    pub assets: Vec<Asset>,
+    pub overlay_track: Vec<OverlayClip>,
+    pub bgm_track: Vec<AudioClip>,
+    #[serde(default)]
+    pub subtitle_font_size: Option<u32>,
+    #[serde(default)]
+    pub subtitle_color: Option<String>,
+    #[serde(default)]
+    pub subtitle_bg_opacity: Option<f32>,
+}
+
+/// 应用版本更新检查结果
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    pub release_url: Option<String>,
+    pub notes: Option<String>,
+    pub message: String,
 }
 
 /// 丢失素材重新链接映射（旧绝对路径 → 新定位到的路径）

@@ -1,32 +1,44 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  Check,
   CircleDot,
+  Contrast,
   Download,
   FilePlus2,
   FolderArchive,
   FolderOpen,
+  Keyboard,
   Languages,
+  LayoutTemplate,
+  Moon,
   Redo2,
   Save,
   Settings,
+  Sun,
   Undo2,
 } from 'lucide-react';
 
 import { useI18n } from '../lib/i18n';
+import { isTauriRuntime } from '../lib/tauri';
+import { useTheme, type ThemeId } from '../lib/theme';
 import { useProjectStore } from '../store/useProjectStore';
 
 /**
- * 顶部主工具栏组件（专业桌面非编风格）
- * 中性炭黑顶栏 + 克制图标按钮 + 独立红点录制入口 + 高对比纯白导出主按钮。
+ * 顶部主工具栏与一体化自定义标题栏组件（专业桌面非编风格）
+ * 移除原生标题栏后，承担窗口空白区拖拽、双击最大化/还原及最小化/最大化/关闭控制，
+ * 搭配中性炭黑顶栏、克制图标按钮、独立红点录制入口与高对比纯白导出主按钮。
  *
  * @author luyongqiang
- * @date 2026-12-20
+ * @date 2026-12-26
  */
 
 interface TopToolbarProps {
   onOpenProject: () => void;
   onSaveProject: () => void;
   onPackageProject: () => void;
+  onOpenTemplates: () => void;
+  onOpenShortcuts: () => void;
   onOpenSettings: () => void;
   onOpenRecord: () => void;
   onOpenExport: () => void;
@@ -36,11 +48,16 @@ export function TopToolbar({
   onOpenProject,
   onSaveProject,
   onPackageProject,
+  onOpenTemplates,
+  onOpenShortcuts,
   onOpenSettings,
   onOpenRecord,
   onOpenExport,
 }: TopToolbarProps) {
   const { locale, toggleLocale, bi } = useI18n();
+  const { theme, currentOption: currentThemeOption, options: themeOptions, setTheme } = useTheme();
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const project = useProjectStore((s) => s.project);
   const dirty = useProjectStore((s) => s.dirty);
   const depsStatus = useProjectStore((s) => s.depsStatus);
@@ -53,6 +70,82 @@ export function TopToolbar({
 
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(project.meta.name);
+  const inTauri = isTauriRuntime();
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  // 点击外部或按 Escape 时自动收起主题切换菜单
+  useEffect(() => {
+    if (!themeMenuOpen) return;
+    const handlePointerDown = (e: globalThis.MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemeMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setThemeMenuOpen(false);
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [themeMenuOpen]);
+
+  const renderThemeIcon = (id: ThemeId) => {
+    if (id === 'light') return <Sun className="w-3.5 h-3.5 text-amber-400" />;
+    if (id === 'slate') return <Contrast className="w-3.5 h-3.5 text-sky-400" />;
+    return <Moon className="w-3.5 h-3.5 text-zinc-400" />;
+  };
+
+  // 同步 Tauri 窗口的最大化状态，用于切换最大化/向下还原图标
+  useEffect(() => {
+    if (!inTauri) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const win = getCurrentWindow();
+
+    const syncMaximized = () => {
+      win
+        .isMaximized()
+        .then((maximized) => {
+          if (!disposed) setIsMaximized(maximized);
+        })
+        .catch(() => {});
+    };
+
+    syncMaximized();
+    win
+      .onResized(syncMaximized)
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [inTauri]);
+
+  // 顶栏空白与标识区域支持按住拖拽移动窗口、双击切换最大化/还原（放行交互控件）
+  const handleHeaderMouseDown = (e: MouseEvent<HTMLElement>) => {
+    if (!inTauri || e.buttons !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, textarea, select, a, [data-no-drag]')) {
+      return;
+    }
+    const win = getCurrentWindow();
+    if (e.detail === 2) {
+      win.toggleMaximize().catch(() => {});
+    } else {
+      win.startDragging().catch(() => {});
+    }
+  };
 
   const commitName = () => {
     setEditingName(false);
@@ -65,7 +158,12 @@ export function TopToolbar({
   const ffmpegReady = depsStatus?.ffmpegAvailable ?? false;
 
   return (
-    <header className="h-11 shrink-0 bg-[#161618] border-b border-[#252529] px-3 flex items-center justify-between gap-3">
+    <header
+      onMouseDown={handleHeaderMouseDown}
+      className={`h-11 shrink-0 bg-[#161618] border-b border-[#252529] pl-3 ${
+        inTauri ? 'pr-0' : 'pr-3'
+      } flex items-center justify-between gap-3`}
+    >
       {/* 左侧：克制几何标志 + 工程名 */}
       <div className="flex items-center gap-2.5 min-w-0">
         <div className="flex items-center gap-2 select-none">
@@ -161,6 +259,14 @@ export function TopToolbar({
           <FolderArchive className="w-3.5 h-3.5" />
           <span className="hidden lg:inline">{bi('打包', 'Bundle')}</span>
         </button>
+        <button
+          onClick={onOpenTemplates}
+          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          title={bi('保存或复用系列视频工程模板（画幅/字幕/水印/转场）', 'Save or apply series project templates')}
+        >
+          <LayoutTemplate className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">{bi('模板', 'Templates')}</span>
+        </button>
 
         <div className="h-3.5 w-px bg-[#28282d] mx-1.5" />
 
@@ -182,8 +288,83 @@ export function TopToolbar({
         </button>
       </div>
 
-      {/* 右侧：语言 / 引擎状态 / 录制 / 导出 */}
-      <div className="flex items-center gap-1.5">
+      {/* 右侧：主题 / 语言 / 引擎状态 / 录制 / 导出 / 窗口控制 */}
+      <div className="flex items-center gap-1.5 h-full">
+        {/* 显示主题一键切换下拉菜单 */}
+        <div ref={themeMenuRef} data-no-drag className="relative">
+          <button
+            type="button"
+            onClick={() => setThemeMenuOpen((prev) => !prev)}
+            className="px-2 py-1 rounded text-[11px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+            title={bi('切换界面显示主题', 'Switch Appearance Theme')}
+            aria-haspopup="menu"
+            aria-expanded={themeMenuOpen}
+          >
+            {renderThemeIcon(theme)}
+            <span className="hidden sm:inline">
+              {bi(currentThemeOption.shortZh, currentThemeOption.shortEn)}
+            </span>
+          </button>
+
+          {themeMenuOpen && (
+            <div
+              role="menu"
+              data-no-drag
+              className="absolute right-0 top-full mt-1.5 w-60 rounded-lg bg-[#161618] border border-[#2e2e34] shadow-xl p-1.5 z-50"
+            >
+              <div className="px-2 py-1 text-[10px] font-medium text-zinc-500">
+                {bi('界面显示主题', 'Appearance Theme')}
+              </div>
+              {themeOptions.map((opt) => {
+                const active = opt.id === theme;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    onClick={() => {
+                      setTheme(opt.id);
+                      setThemeMenuOpen(false);
+                    }}
+                    className={`w-full px-2 py-1.5 rounded-md flex items-center gap-2.5 text-left transition ${
+                      active ? 'bg-[#222226]' : 'hover:bg-[#1f1f23]'
+                    }`}
+                  >
+                    {/* 三色主题预览圆点 */}
+                    <div className="flex items-center -space-x-1 shrink-0">
+                      {opt.swatches.map((color, idx) => (
+                        <span
+                          key={idx}
+                          className="w-3.5 h-3.5 rounded-full border border-black/20 shadow-xs"
+                          style={{ backgroundColor: color }}
+                        />
+                      ))}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[11px] font-medium text-zinc-100 leading-tight">
+                        {bi(opt.nameZh, opt.nameEn)}
+                      </div>
+                      <div className="text-[10px] text-zinc-500 truncate mt-0.5">
+                        {bi(opt.descZh, opt.descEn)}
+                      </div>
+                    </div>
+                    {active && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <button
+          onClick={onOpenShortcuts}
+          className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] transition"
+          title={bi('剪辑快捷键一览 (?)', 'Keyboard Shortcuts (?)')}
+        >
+          <Keyboard className="w-3.5 h-3.5" />
+        </button>
+
         <button
           onClick={toggleLocale}
           className="px-2 py-1 rounded text-[11px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 transition"
@@ -227,6 +408,86 @@ export function TopToolbar({
           <Download className="w-3.5 h-3.5" />
           <span>{bi('导出', 'Export')}</span>
         </button>
+
+        {/* Tauri 桌面环境下显示自定义窗口控制按钮（最小化 / 最大化或还原 / 关闭） */}
+        {inTauri && (
+          <>
+            <div className="h-4 w-px bg-[#28282d] ml-1.5" />
+            <div className="flex items-center h-full">
+              <button
+                type="button"
+                onClick={() => getCurrentWindow().minimize().catch(() => {})}
+                title={bi('最小化', 'Minimize')}
+                aria-label={bi('最小化', 'Minimize')}
+                className="h-full w-11 flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-[#26262c] transition-colors"
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <line x1="0" y1="5" x2="10" y2="5" stroke="currentColor" strokeWidth="1" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                onClick={() => getCurrentWindow().toggleMaximize().catch(() => {})}
+                title={
+                  isMaximized
+                    ? bi('向下还原', 'Restore Down')
+                    : bi('最大化', 'Maximize')
+                }
+                aria-label={
+                  isMaximized
+                    ? bi('向下还原', 'Restore Down')
+                    : bi('最大化', 'Maximize')
+                }
+                className="h-full w-11 flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-[#26262c] transition-colors"
+              >
+                {isMaximized ? (
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                    <path
+                      d="M2.5 2.5V0.5H9.5V7.5H7.5"
+                      stroke="currentColor"
+                      strokeWidth="1"
+                    />
+                    <rect
+                      x="0.5"
+                      y="2.5"
+                      width="7"
+                      height="7"
+                      stroke="currentColor"
+                      strokeWidth="1"
+                    />
+                  </svg>
+                ) : (
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                    <rect
+                      x="0.5"
+                      y="0.5"
+                      width="9"
+                      height="9"
+                      stroke="currentColor"
+                      strokeWidth="1"
+                    />
+                  </svg>
+                )}
+              </button>
+              {/* 使用 close() 而非 destroy()，确保继续触发 App.tsx 中的未保存修改关闭确认拦截 */}
+              <button
+                type="button"
+                onClick={() => getCurrentWindow().close().catch(() => {})}
+                title={bi('关闭', 'Close')}
+                aria-label={bi('关闭', 'Close')}
+                className="h-full w-11 flex items-center justify-center text-zinc-400 hover:bg-[#e81123] hover:text-white transition-colors"
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path
+                    d="M0.5 0.5L9.5 9.5M9.5 0.5L0.5 9.5"
+                    stroke="currentColor"
+                    strokeWidth="1"
+                  />
+                </svg>
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </header>
   );

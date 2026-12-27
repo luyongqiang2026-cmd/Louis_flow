@@ -10,8 +10,10 @@ use tauri::{AppHandle, Emitter};
 use crate::audio_engine;
 use crate::deps_manager;
 use crate::error::{AppError, AppResult};
+use crate::job_manager;
 use crate::models::{
     ProgressEvent, SlideTtsOutput, SlidesTtsRequest, SlidesTtsResult, TtsEnvStatus,
+    TtsPreviewRequest,
 };
 
 #[cfg(target_os = "windows")]
@@ -20,20 +22,25 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// 默认内置离线中英混读神经 TTS 模型（Sherpa-ONNX MeloTTS 中英双语，纯 CPU 实时合成）
-const SHERPA_MODEL_NAME: &str = "vits-melo-tts-zh_en";
-const SHERPA_HF_REPO: &str = "csukuangfj/vits-melo-tts-zh_en";
+/// 默认离线中英混读神经 TTS 模型（Sherpa-ONNX MeloTTS，~170MB）
+const SHERPA_MELO_NAME: &str = "vits-melo-tts-zh_en";
+const SHERPA_MELO_HF_REPO: &str = "csukuangfj/vits-melo-tts-zh_en";
+
+/// 多说话人离线神经 TTS 模型（Sherpa-ONNX Kokoro Multi-Lang v1.0，支持中英男女多音色）
+const SHERPA_KOKORO_NAME: &str = "kokoro-multi-lang-v1_0";
+const SHERPA_KOKORO_HF_REPO: &str = "csukuangfj/kokoro-multi-lang-v1_0";
 
 /**
  * PPT 备注三合一神经配音引擎（TTS Studio Backend）
  * 支持：
- * 1. Sherpa-ONNX 离线神经模型（vits-melo-tts-zh_en，纯 CPU 100% 离线中英混读，支持一键托管安装）
+ * 1. Sherpa-ONNX 离线神经模型（MeloTTS 中英混读 & Kokoro 多音色男女声，纯 CPU 100% 离线）
  * 2. Edge-TTS 微软神经语音（支持一键托管安装进独立 venv_tts）
  * 3. 本地语音克隆 / OpenAI 兼容 HTTP API（CosyVoice / GPT-SoVITS / Fish Speech / IndexTTS 等）
  * 4. Windows 本地 System.Speech.Synthesis 零安装兜底
+ * 5. 单句试听（preview_tts_line）与 job_manager 协作式取消
  *
  * @author luyongqiang
- * @date 2026-12-20
+ * @date 2026-12-27
  */
 
 fn quiet_cmd(program: &str) -> Command {
@@ -59,8 +66,12 @@ fn venv_edge_tts_path() -> AppResult<PathBuf> {
     Ok(venv_dir()?.join("Scripts").join("edge-tts.exe"))
 }
 
-fn sherpa_model_dir() -> AppResult<PathBuf> {
-    Ok(tts_root_dir()?.join("models").join(SHERPA_MODEL_NAME))
+fn sherpa_melo_dir() -> AppResult<PathBuf> {
+    Ok(tts_root_dir()?.join("models").join(SHERPA_MELO_NAME))
+}
+
+fn sherpa_kokoro_dir() -> AppResult<PathBuf> {
+    Ok(tts_root_dir()?.join("models").join(SHERPA_KOKORO_NAME))
 }
 
 fn find_system_python() -> Option<(String, Vec<&'static str>)> {
@@ -107,31 +118,40 @@ fn is_sherpa_module_ready(py: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn is_sherpa_model_ready(model_dir: &Path) -> bool {
+fn is_sherpa_melo_ready(model_dir: &Path) -> bool {
     model_dir.join("model.onnx").is_file() && model_dir.join("tokens.txt").is_file()
+}
+
+fn is_sherpa_kokoro_ready(model_dir: &Path) -> bool {
+    model_dir.join("model.onnx").is_file()
+        && model_dir.join("voices.bin").is_file()
+        && model_dir.join("tokens.txt").is_file()
 }
 
 /// 检查本机托管 TTS 运行环境与模型就绪状态
 pub fn check_tts_env() -> AppResult<TtsEnvStatus> {
     let py = venv_python_path()?;
-    let model_dir = sherpa_model_dir()?;
+    let melo_dir = sherpa_melo_dir()?;
+    let kokoro_dir = sherpa_kokoro_dir()?;
     let venv_ready = py.is_file();
     let edge_tts_ready = resolve_edge_tts_bin().is_some();
     let sherpa_ready = venv_ready && is_sherpa_module_ready(&py);
-    let sherpa_model_ready = is_sherpa_model_ready(&model_dir);
+    let sherpa_model_ready = is_sherpa_melo_ready(&melo_dir);
+    let sherpa_kokoro_ready = is_sherpa_kokoro_ready(&kokoro_dir);
 
     Ok(TtsEnvStatus {
         venv_ready,
         edge_tts_ready,
         sherpa_ready,
         sherpa_model_ready,
-        sherpa_model_name: SHERPA_MODEL_NAME.to_string(),
+        sherpa_kokoro_ready,
+        sherpa_model_name: SHERPA_MELO_NAME.to_string(),
         python_path: if venv_ready {
             Some(py.to_string_lossy().to_string())
         } else {
             None
         },
-        model_dir: model_dir.to_string_lossy().to_string(),
+        model_dir: melo_dir.to_string_lossy().to_string(),
     })
 }
 
@@ -149,7 +169,7 @@ fn emit_install_progress(app: &AppHandle, percent: f32, message: impl Into<Strin
 
 fn pip_install(py: &Path, packages: &[&str]) -> AppResult<()> {
     let py_str = py.to_string_lossy().to_string();
-    let mut args = vec!["-m", "pip", "install", "--upgrade", "--timeout", "90"];
+    let mut args = vec!["-m", "pip", "install", "--upgrade"];
     args.extend_from_slice(packages);
     let out = quiet_cmd(&py_str).args(&args).output()?;
     if out.status.success() {
@@ -163,18 +183,99 @@ fn pip_install(py: &Path, packages: &[&str]) -> AppResult<()> {
     )))
 }
 
-/// 一键托管安装 TTS 运行环境（target: "sherpa" | "edge" | "all", mirror: 可选自定义 HF_ENDPOINT）
+fn download_hf_repo(
+    app: &AppHandle,
+    py: &Path,
+    root: &Path,
+    repo_id: &str,
+    model_dir: &Path,
+    mirror: &str,
+    job_id: &str,
+) -> AppResult<()> {
+    fs::create_dir_all(model_dir)?;
+    let dl_script = root.join("download_sherpa_model.py");
+    let script_code = r#"import os, sys
+from huggingface_hub import snapshot_download
+
+repo_id = sys.argv[1]
+local_dir = sys.argv[2]
+endpoint = sys.argv[3].strip()
+if endpoint:
+    os.environ["HF_ENDPOINT"] = endpoint
+
+print("DOWNLOADING", flush=True)
+snapshot_download(
+    repo_id=repo_id,
+    local_dir=local_dir,
+    local_dir_use_symlinks=False,
+)
+print("OK", flush=True)
+"#;
+    fs::write(&dl_script, script_code)?;
+
+    let custom_endpoint = mirror.trim().to_string();
+    let mut child = quiet_cmd(&py.to_string_lossy())
+        .arg(&dl_script)
+        .arg(repo_id)
+        .arg(model_dir)
+        .arg(&custom_endpoint)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| AppError::Audio(format!("启动模型拉取脚本失败：{e}")))?;
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+                let _ = child.kill();
+                return Err(AppError::Audio("模型下载已取消".to_string()));
+            }
+            if line.trim() == "DOWNLOADING" {
+                emit_install_progress(
+                    app,
+                    72.0,
+                    format!("正在下载 {repo_id} 权重与词典（支持断点续传）..."),
+                    false,
+                );
+            }
+        }
+    }
+
+    let output = child.wait_with_output()?;
+    if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+        return Err(AppError::Audio("模型下载已取消".to_string()));
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(AppError::Audio(format!(
+            "离线语音模型拉取失败：{}",
+            stderr.trim()
+        )));
+    }
+    Ok(())
+}
+
+/// 一键托管安装 TTS 运行环境（target: "sherpa" | "sherpa-kokoro" | "edge" | "all", mirror: 可选 HF_ENDPOINT）
 pub async fn install_tts_runtime(
     app: AppHandle,
     target: String,
     mirror: String,
+    job_id: Option<String>,
 ) -> AppResult<TtsEnvStatus> {
-    tokio::task::spawn_blocking(move || -> AppResult<TtsEnvStatus> {
+    let jid = job_id.unwrap_or_default();
+    if !jid.is_empty() {
+        job_manager::register(&jid);
+    }
+    let jid_clone = jid.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> AppResult<TtsEnvStatus> {
         let root = tts_root_dir()?;
         let vdir = venv_dir()?;
         let py = venv_python_path()?;
-        let model_dir = sherpa_model_dir()?;
-        fs::create_dir_all(&model_dir)?;
+        let melo_dir = sherpa_melo_dir()?;
+        let kokoro_dir = sherpa_kokoro_dir()?;
+        fs::create_dir_all(&root)?;
 
         // 1. 创建独立 Python venv_tts
         if !py.is_file() {
@@ -198,8 +299,13 @@ pub async fn install_tts_runtime(
             }
         }
 
+        if !jid_clone.is_empty() && job_manager::is_cancelled(&jid_clone) {
+            return Err(AppError::Audio("安装任务已取消".to_string()));
+        }
+
         let install_edge = target == "edge" || target == "all";
-        let install_sherpa = target == "sherpa" || target == "all";
+        let install_melo = target == "sherpa" || target == "all";
+        let install_kokoro = target == "sherpa-kokoro";
 
         // 2. 安装 edge-tts
         if install_edge {
@@ -207,8 +313,8 @@ pub async fn install_tts_runtime(
             pip_install(&py, &["edge-tts"])?;
         }
 
-        // 3. 安装 sherpa-onnx + huggingface_hub 并拉取中英混读模型
-        if install_sherpa {
+        // 3. 安装 sherpa-onnx + huggingface_hub
+        if install_melo || install_kokoro {
             if !is_sherpa_module_ready(&py) {
                 emit_install_progress(
                     &app,
@@ -219,64 +325,45 @@ pub async fn install_tts_runtime(
                 pip_install(&py, &["sherpa-onnx", "huggingface_hub"])?;
             }
 
-            if !is_sherpa_model_ready(&model_dir) {
+            if install_melo && !is_sherpa_melo_ready(&melo_dir) {
                 emit_install_progress(
                     &app,
-                    58.0,
-                    "正在拉取 Sherpa-ONNX 中英混读神经模型（vits-melo-tts-zh_en，约 170MB）...",
+                    56.0,
+                    "正在拉取 MeloTTS 中英混读神经模型（约 170MB）...",
                     false,
                 );
-                let dl_script = root.join("download_sherpa_model.py");
-                let script_code = r#"import os, sys
-from huggingface_hub import snapshot_download
-
-repo_id = sys.argv[1]
-local_dir = sys.argv[2]
-endpoint = sys.argv[3].strip()
-if endpoint:
-    os.environ["HF_ENDPOINT"] = endpoint
-
-print("DOWNLOADING", flush=True)
-snapshot_download(
-    repo_id=repo_id,
-    local_dir=local_dir,
-)
-print("OK", flush=True)
-"#;
-                fs::write(&dl_script, script_code)?;
-
-                let custom_endpoint = mirror.trim().to_string();
-                let mut child = quiet_cmd(&py.to_string_lossy())
-                    .arg(&dl_script)
-                    .arg(SHERPA_HF_REPO)
-                    .arg(&model_dir)
-                    .arg(&custom_endpoint)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .map_err(|e| AppError::Audio(format!("启动模型拉取脚本失败：{e}")))?;
-
-                if let Some(stdout) = child.stdout.take() {
-                    let reader = BufReader::new(stdout);
-                    for line in reader.lines().map_while(Result::ok) {
-                        if line.trim() == "DOWNLOADING" {
-                            emit_install_progress(
-                                &app,
-                                72.0,
-                                "正在下载模型权重与中英词典（支持断点续传）...",
-                                false,
-                            );
-                        }
-                    }
+                download_hf_repo(
+                    &app,
+                    &py,
+                    &root,
+                    SHERPA_MELO_HF_REPO,
+                    &melo_dir,
+                    &mirror,
+                    &jid_clone,
+                )?;
+                if !is_sherpa_melo_ready(&melo_dir) {
+                    return Err(AppError::Audio("MeloTTS 模型文件不完整".to_string()));
                 }
+            }
 
-                let output = child.wait_with_output()?;
-                if !output.status.success() || !is_sherpa_model_ready(&model_dir) {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(AppError::Audio(format!(
-                        "离线语音模型拉取失败：{}",
-                        stderr.trim()
-                    )));
+            if install_kokoro && !is_sherpa_kokoro_ready(&kokoro_dir) {
+                emit_install_progress(
+                    &app,
+                    56.0,
+                    "正在拉取 Kokoro 多音色神经模型（支持中英男女声，约 330MB）...",
+                    false,
+                );
+                download_hf_repo(
+                    &app,
+                    &py,
+                    &root,
+                    SHERPA_KOKORO_HF_REPO,
+                    &kokoro_dir,
+                    &mirror,
+                    &jid_clone,
+                )?;
+                if !is_sherpa_kokoro_ready(&kokoro_dir) {
+                    return Err(AppError::Audio("Kokoro 模型文件不完整".to_string()));
                 }
             }
         }
@@ -285,7 +372,12 @@ print("OK", flush=True)
         check_tts_env()
     })
     .await
-    .map_err(|e| AppError::Audio(format!("安装 TTS 环境线程异常：{e}")))?
+    .map_err(|e| AppError::Audio(format!("安装 TTS 环境线程异常：{e}")))?;
+
+    if !jid.is_empty() {
+        job_manager::finish(&jid);
+    }
+    res
 }
 
 fn synthesize_one_edge_tts(
@@ -302,34 +394,28 @@ fn synthesize_one_edge_tts(
         format!("{pct}%")
     };
 
-    // edge-tts 依赖微软在线服务，偶发网络抖动或限流时重试 2 次（退避 800ms / 1600ms）
-    let mut last_err = String::new();
-    for attempt in 0..3u32 {
-        let output = quiet_cmd(edge_bin)
-            .args([
-                "--voice",
-                voice,
-                "--rate",
-                &rate_str,
-                "--text",
-                text,
-                "--write-media",
-                &out_path.to_string_lossy(),
-            ])
-            .output()
-            .map_err(|e| AppError::Audio(format!("启动 edge-tts 失败：{e}")))?;
+    let output = quiet_cmd(edge_bin)
+        .args([
+            "--voice",
+            voice,
+            "--rate",
+            &rate_str,
+            "--text",
+            text,
+            "--write-media",
+            &out_path.to_string_lossy(),
+        ])
+        .output()
+        .map_err(|e| AppError::Audio(format!("启动 edge-tts 失败：{e}")))?;
 
-        if output.status.success() && out_path.is_file() {
-            return Ok(());
-        }
+    if !output.status.success() || !out_path.is_file() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        last_err = stderr.trim().to_string();
-        let _ = fs::remove_file(out_path);
-        if attempt < 2 {
-            std::thread::sleep(std::time::Duration::from_millis(800 * (attempt as u64 + 1)));
-        }
+        return Err(AppError::Audio(format!(
+            "edge-tts 合成失败：{}",
+            stderr.trim()
+        )));
     }
-    Err(AppError::Audio(format!("edge-tts 合成失败：{last_err}")))
+    Ok(())
 }
 
 fn synthesize_one_windows_sapi(
@@ -340,11 +426,7 @@ fn synthesize_one_windows_sapi(
 ) -> AppResult<()> {
     let sapi_rate = (((rate.clamp(0.6, 1.8) - 1.0) * 8.0).round() as i32).clamp(-6, 6);
     let tmp_txt = out_path.with_extension("txt");
-    // 写入 UTF-8 BOM，确保 Windows PowerShell 5.1 的 Get-Content -Encoding UTF8 正确识别中文
-    let mut txt_bytes = Vec::with_capacity(text.len() + 3);
-    txt_bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-    txt_bytes.extend_from_slice(text.as_bytes());
-    fs::write(&tmp_txt, txt_bytes)?;
+    fs::write(&tmp_txt, text)?;
 
     let voice_escaped = voice.replace('\'', "''");
     let txt_escaped = tmp_txt.to_string_lossy().replace('\'', "''");
@@ -397,10 +479,12 @@ fn synthesize_batch_sherpa(
     app: &AppHandle,
     py: &Path,
     model_dir: &Path,
+    model_kind: &str,
     sid: i32,
     speed: f32,
     manifest: &[SherpaManifestItem],
     out_dir: &Path,
+    job_id: &str,
 ) -> AppResult<()> {
     let manifest_path = out_dir.join("sherpa_manifest.json");
     fs::write(
@@ -414,19 +498,39 @@ fn synthesize_batch_sherpa(
 import sherpa_onnx
 
 model_dir = sys.argv[1]
-manifest_path = sys.argv[2]
-sid = int(sys.argv[3])
-speed = float(sys.argv[4])
+model_kind = sys.argv[2]
+manifest_path = sys.argv[3]
+sid = int(sys.argv[4])
+speed = float(sys.argv[5])
 
 dict_dir = os.path.join(model_dir, "dict")
 fsts = []
-for name in ("date.fst", "phone.fst", "number.fst"):
+for name in ("date.fst", "phone.fst", "number.fst", "date-zh.fst", "phone-zh.fst", "number-zh.fst"):
     p = os.path.join(model_dir, name)
     if os.path.isfile(p):
         fsts.append(p)
 
-tts_config = sherpa_onnx.OfflineTtsConfig(
-    model=sherpa_onnx.OfflineTtsModelConfig(
+if model_kind == "kokoro-multi":
+    lexicons = []
+    for name in ("lexicon-us-en.txt", "lexicon-zh.txt"):
+        p = os.path.join(model_dir, name)
+        if os.path.isfile(p):
+            lexicons.append(p)
+    data_dir = os.path.join(model_dir, "espeak-ng-data")
+    model_cfg = sherpa_onnx.OfflineTtsModelConfig(
+        kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(
+            model=os.path.join(model_dir, "model.onnx"),
+            voices=os.path.join(model_dir, "voices.bin"),
+            tokens=os.path.join(model_dir, "tokens.txt"),
+            data_dir=data_dir if os.path.isdir(data_dir) else "",
+            dict_dir=dict_dir if os.path.isdir(dict_dir) else "",
+            lexicon=",".join(lexicons),
+        ),
+        provider="cpu",
+        num_threads=max(2, min(8, os.cpu_count() or 4)),
+    )
+else:
+    model_cfg = sherpa_onnx.OfflineTtsModelConfig(
         vits=sherpa_onnx.OfflineTtsVitsModelConfig(
             model=os.path.join(model_dir, "model.onnx"),
             lexicon=os.path.join(model_dir, "lexicon.txt"),
@@ -435,7 +539,10 @@ tts_config = sherpa_onnx.OfflineTtsConfig(
         ),
         provider="cpu",
         num_threads=max(2, min(8, os.cpu_count() or 4)),
-    ),
+    )
+
+tts_config = sherpa_onnx.OfflineTtsConfig(
+    model=model_cfg,
     rule_fsts=",".join(fsts),
     max_num_sentences=1,
 )
@@ -462,6 +569,7 @@ for item in items:
     let mut child = quiet_cmd(&py.to_string_lossy())
         .arg(&runner_path)
         .arg(model_dir)
+        .arg(model_kind)
         .arg(&manifest_path)
         .arg(sid.to_string())
         .arg(format!("{:.2}", speed.clamp(0.6, 1.8)))
@@ -474,6 +582,10 @@ for item in items:
     if let Some(stdout) = child.stdout.take() {
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
+            if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+                let _ = child.kill();
+                return Err(AppError::Audio("语音合成任务已取消".to_string()));
+            }
             if line.starts_with("DONE:") {
                 completed += 1;
                 let pct = 10.0 + (completed as f32 / total as f32) * 80.0;
@@ -494,6 +606,9 @@ for item in items:
     }
 
     let output = child.wait_with_output()?;
+    if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+        return Err(AppError::Audio("语音合成任务已取消".to_string()));
+    }
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(AppError::Audio(format!(
@@ -508,6 +623,7 @@ async fn synthesize_slides_openai_api(
     app: AppHandle,
     req: SlidesTtsRequest,
     out_dir: PathBuf,
+    job_id: &str,
 ) -> AppResult<SlidesTtsResult> {
     let raw_url = req
         .api_base_url
@@ -547,6 +663,9 @@ async fn synthesize_slides_openai_api(
     let mut outputs = Vec::with_capacity(total);
 
     for (idx, item) in req.items.iter().enumerate() {
+        if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+            return Err(AppError::Audio("语音合成任务已取消".to_string()));
+        }
         let trimmed = item.text.trim();
         if trimmed.is_empty() {
             continue;
@@ -675,7 +794,36 @@ fn build_audio_asset(label: &str, path: &Path) -> AppResult<(crate::models::Asse
     Ok((asset, dur_ms))
 }
 
-/// 批量为 PPT 页面备注合成配音并提取时长与波形
+/// 单句 TTS 试听：合成单段文本并返回临时音频路径供前端直接试听
+pub async fn preview_tts_line(app: AppHandle, req: TtsPreviewRequest) -> AppResult<String> {
+    let trimmed = req.text.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("试听文本不能为空".to_string()));
+    }
+    let batch_req = SlidesTtsRequest {
+        engine: req.engine,
+        voice: req.voice,
+        rate: req.rate,
+        sherpa_model_id: req.sherpa_model_id,
+        api_base_url: req.api_base_url,
+        api_key: req.api_key,
+        api_model: req.api_model,
+        job_id: None,
+        items: vec![crate::models::SlideTtsItem {
+            clip_id: "preview".to_string(),
+            label: "Preview".to_string(),
+            text: trimmed.chars().take(180).collect(),
+        }],
+    };
+    let result = synthesize_slides_tts(app, batch_req).await?;
+    result
+        .outputs
+        .first()
+        .map(|o| o.asset.path.clone())
+        .ok_or_else(|| AppError::Audio("试听合成未生成音频文件".to_string()))
+}
+
+/// 批量为 PPT 页面备注合成配音并提取时长与波形（支持 job_manager 协作取消）
 pub async fn synthesize_slides_tts(
     app: AppHandle,
     req: SlidesTtsRequest,
@@ -684,57 +832,162 @@ pub async fn synthesize_slides_tts(
         return Err(AppError::InvalidInput("没有可合成的页面讲稿内容".to_string()));
     }
 
-    let out_dir = deps_manager::app_data_dir()?
-        .join("tts_outputs")
-        .join(Local::now().format("%Y%m%d_%H%M%S").to_string());
-    fs::create_dir_all(&out_dir)?;
-
-    if req.engine == "openai-api" {
-        return synthesize_slides_openai_api(app, req, out_dir).await;
+    let jid = req.job_id.clone().unwrap_or_default();
+    if !jid.is_empty() {
+        job_manager::register(&jid);
     }
 
-    tokio::task::spawn_blocking(move || -> AppResult<SlidesTtsResult> {
-        // 1. Sherpa-ONNX 离线神经模型（一次加载模型，批量合成全部页面）
-        if req.engine == "sherpa-onnx" {
-            let py = venv_python_path()?;
-            let model_dir = sherpa_model_dir()?;
-            if !is_sherpa_module_ready(&py) || !is_sherpa_model_ready(&model_dir) {
+    let out_dir = deps_manager::app_data_dir()?
+        .join("tts_outputs")
+        .join(Local::now().format("%Y%m%d_%H%M%S_%3f").to_string());
+    fs::create_dir_all(&out_dir)?;
+
+    let res = if req.engine == "openai-api" {
+        synthesize_slides_openai_api(app, req, out_dir, &jid).await
+    } else {
+        let jid_inner = jid.clone();
+        tokio::task::spawn_blocking(move || -> AppResult<SlidesTtsResult> {
+            // 1. Sherpa-ONNX 离线神经模型（支持 MeloTTS 与 Kokoro 多音色）
+            if req.engine == "sherpa-onnx" {
+                let py = venv_python_path()?;
+                let model_kind = req
+                    .sherpa_model_id
+                    .as_deref()
+                    .unwrap_or("melo-zh-en");
+                let (model_dir, ready) = if model_kind == "kokoro-multi" {
+                    let d = sherpa_kokoro_dir()?;
+                    let r = is_sherpa_kokoro_ready(&d);
+                    (d, r)
+                } else {
+                    let d = sherpa_melo_dir()?;
+                    let r = is_sherpa_melo_ready(&d);
+                    (d, r)
+                };
+
+                if !is_sherpa_module_ready(&py) || !ready {
+                    return Err(AppError::Audio(
+                        "所选 Sherpa-ONNX 离线模型尚未安装，请先点击上方一键安装按钮".to_string(),
+                    ));
+                }
+
+                let _ = app.emit(
+                    "tts-progress",
+                    ProgressEvent {
+                        task: "tts".to_string(),
+                        percent: 8.0,
+                        message: format!("正在加载 Sherpa-ONNX ({model_kind}) 离线神经语音模型..."),
+                        done: false,
+                    },
+                );
+
+                let mut manifest = Vec::new();
+                let mut active_items = Vec::new();
+                for (idx, item) in req.items.iter().enumerate() {
+                    let trimmed = item.text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let out_path = out_dir.join(format!("slide_{:03}.wav", idx + 1));
+                    manifest.push(SherpaManifestItem {
+                        index: idx,
+                        text: trimmed.to_string(),
+                        out_path: out_path.to_string_lossy().to_string(),
+                    });
+                    active_items.push((item, out_path));
+                }
+
+                let sid = req.voice.trim().parse::<i32>().unwrap_or(0);
+                synthesize_batch_sherpa(
+                    &app,
+                    &py,
+                    &model_dir,
+                    model_kind,
+                    sid,
+                    req.rate,
+                    &manifest,
+                    &out_dir,
+                    &jid_inner,
+                )?;
+
+                let mut outputs = Vec::with_capacity(active_items.len());
+                for (item, out_path) in active_items {
+                    let (asset, dur_ms) = build_audio_asset(&item.label, &out_path)?;
+                    outputs.push(SlideTtsOutput {
+                        clip_id: item.clip_id.clone(),
+                        asset,
+                        duration_ms: dur_ms,
+                    });
+                }
+
+                let _ = app.emit(
+                    "tts-progress",
+                    ProgressEvent {
+                        task: "tts".to_string(),
+                        percent: 100.0,
+                        message: format!("已完成 {} 页 Sherpa-ONNX 离线神经语音合成！", outputs.len()),
+                        done: true,
+                    },
+                );
+                return Ok(SlidesTtsResult {
+                    outputs,
+                    used_engine: format!("sherpa-onnx/{model_kind}"),
+                });
+            }
+
+            // 2. Edge-TTS 神经语音
+            let edge_bin = resolve_edge_tts_bin();
+            let use_edge = req.engine == "edge-tts" && edge_bin.is_some();
+            if req.engine == "edge-tts" && edge_bin.is_none() {
                 return Err(AppError::Audio(
-                    "Sherpa-ONNX 离线模型尚未安装，请先在上方点击「一键安装离线神经模型」"
-                        .to_string(),
+                    "Edge-TTS 尚未安装，请先在上方点击「一键安装 Edge-TTS」".to_string(),
                 ));
             }
-            let _ = app.emit(
-                "tts-progress",
-                ProgressEvent {
-                    task: "tts".to_string(),
-                    percent: 8.0,
-                    message: "正在加载 Sherpa-ONNX 离线中英神经语音模型...".to_string(),
-                    done: false,
-                },
-            );
+            let used_engine = if use_edge {
+                "edge-tts".to_string()
+            } else {
+                "windows-sapi".to_string()
+            };
 
-            let mut manifest = Vec::new();
-            let mut active_items = Vec::new();
+            let total = req.items.len();
+            let mut outputs: Vec<SlideTtsOutput> = Vec::with_capacity(total);
+
             for (idx, item) in req.items.iter().enumerate() {
+                if !jid_inner.is_empty() && job_manager::is_cancelled(&jid_inner) {
+                    return Err(AppError::Audio("语音合成任务已取消".to_string()));
+                }
                 let trimmed = item.text.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
-                let out_path = out_dir.join(format!("slide_{:03}.wav", idx + 1));
-                manifest.push(SherpaManifestItem {
-                    index: idx,
-                    text: trimmed.to_string(),
-                    out_path: out_path.to_string_lossy().to_string(),
-                });
-                active_items.push((item, out_path));
-            }
+                let pct = ((idx as f32 / total.max(1) as f32) * 90.0).clamp(5.0, 92.0);
+                let _ = app.emit(
+                    "tts-progress",
+                    ProgressEvent {
+                        task: "tts".to_string(),
+                        percent: pct,
+                        message: format!("正在合成第 {}/{} 页配音：{}...", idx + 1, total, item.label),
+                        done: false,
+                    },
+                );
 
-            let sid = req.voice.trim().parse::<i32>().unwrap_or(0);
-            synthesize_batch_sherpa(&app, &py, &model_dir, sid, req.rate, &manifest, &out_dir)?;
+                let ext = if use_edge { "mp3" } else { "wav" };
+                let out_path = out_dir.join(format!("slide_{:03}.{ext}", idx + 1));
 
-            let mut outputs = Vec::with_capacity(active_items.len());
-            for (item, out_path) in active_items {
+                if let Some(bin) = edge_bin.as_deref().filter(|_| use_edge) {
+                    synthesize_one_edge_tts(bin, trimmed, &req.voice, req.rate, &out_path)?;
+                } else {
+                    let sapi_voice = if req.voice.contains("Neural") {
+                        if req.voice.starts_with("en-") {
+                            "en-US"
+                        } else {
+                            "zh-CN"
+                        }
+                    } else {
+                        req.voice.as_str()
+                    };
+                    synthesize_one_windows_sapi(trimmed, sapi_voice, req.rate, &out_path)?;
+                }
+
                 let (asset, dur_ms) = build_audio_asset(&item.label, &out_path)?;
                 outputs.push(SlideTtsOutput {
                     clip_id: item.clip_id.clone(),
@@ -748,90 +1001,22 @@ pub async fn synthesize_slides_tts(
                 ProgressEvent {
                     task: "tts".to_string(),
                     percent: 100.0,
-                    message: format!("已完成 {} 页 Sherpa-ONNX 离线神经语音合成！", outputs.len()),
+                    message: format!("已完成 {} 页配音合成！", outputs.len()),
                     done: true,
                 },
             );
-            return Ok(SlidesTtsResult {
+
+            Ok(SlidesTtsResult {
                 outputs,
-                used_engine: "sherpa-onnx".to_string(),
-            });
-        }
-
-        // 2. Edge-TTS 神经语音（优先使用 venv_tts 托管版本）
-        let edge_bin = resolve_edge_tts_bin();
-        let use_edge = req.engine == "edge-tts" && edge_bin.is_some();
-        if req.engine == "edge-tts" && edge_bin.is_none() {
-            return Err(AppError::Audio(
-                "Edge-TTS 尚未安装，请先在上方点击「一键安装 Edge-TTS」".to_string(),
-            ));
-        }
-        let used_engine = if use_edge {
-            "edge-tts".to_string()
-        } else {
-            "windows-sapi".to_string()
-        };
-
-        let total = req.items.len();
-        let mut outputs: Vec<SlideTtsOutput> = Vec::with_capacity(total);
-
-        for (idx, item) in req.items.iter().enumerate() {
-            let trimmed = item.text.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let pct = ((idx as f32 / total.max(1) as f32) * 90.0).clamp(5.0, 92.0);
-            let _ = app.emit(
-                "tts-progress",
-                ProgressEvent {
-                    task: "tts".to_string(),
-                    percent: pct,
-                    message: format!("正在合成第 {}/{} 页配音：{}...", idx + 1, total, item.label),
-                    done: false,
-                },
-            );
-
-            let ext = if use_edge { "mp3" } else { "wav" };
-            let out_path = out_dir.join(format!("slide_{:03}.{ext}", idx + 1));
-
-            if let Some(bin) = edge_bin.as_deref().filter(|_| use_edge) {
-                synthesize_one_edge_tts(bin, trimmed, &req.voice, req.rate, &out_path)?;
-            } else {
-                let sapi_voice = if req.voice.contains("Neural") {
-                    if req.voice.starts_with("en-") {
-                        "en-US"
-                    } else {
-                        "zh-CN"
-                    }
-                } else {
-                    req.voice.as_str()
-                };
-                synthesize_one_windows_sapi(trimmed, sapi_voice, req.rate, &out_path)?;
-            }
-
-            let (asset, dur_ms) = build_audio_asset(&item.label, &out_path)?;
-            outputs.push(SlideTtsOutput {
-                clip_id: item.clip_id.clone(),
-                asset,
-                duration_ms: dur_ms,
-            });
-        }
-
-        let _ = app.emit(
-            "tts-progress",
-            ProgressEvent {
-                task: "tts".to_string(),
-                percent: 100.0,
-                message: format!("已完成 {} 页配音合成！", outputs.len()),
-                done: true,
-            },
-        );
-
-        Ok(SlidesTtsResult {
-            outputs,
-            used_engine,
+                used_engine,
+            })
         })
-    })
-    .await
-    .map_err(|e| AppError::Audio(format!("TTS 配音线程异常：{e}")))?
+        .await
+        .map_err(|e| AppError::Audio(format!("TTS 配音线程异常：{e}")))?
+    };
+
+    if !jid.is_empty() {
+        job_manager::finish(&jid);
+    }
+    res
 }

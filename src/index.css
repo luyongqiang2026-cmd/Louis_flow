@@ -1,28 +1,156 @@
 @import "tailwindcss";
 
 /**
- * LouisFlow 专业中性灰深色剪辑器全局样式与设计令牌
- * 遵循专业非编（NLE）中性灰色彩标准：零紫蓝偏色、零霓虹渐变，保证预览画面色彩准确。
+ * LouisFlow 多主题显示系统与设计令牌
+ * 内置三套视觉主题：
+ * - light（默认）：清爽浅色桌面风格，预览画布保持深色影院底色衬托视频画面
+ * - slate：柔和石板灰（低对比深蓝灰，久看不累）
+ * - dark：专业深炭灰（经典中性炭黑非编风格）
+ *
+ * 适配层统一置于 @layer utilities 内并使用 :where() 零特异性包裹，
+ * 既可覆写现有暗色工具类，又不会压过任意 hover:/focus: 交互样式。
  *
  * @author luyongqiang
- * @date 2026-12-20
+ * @date 2026-12-26
  */
 
-:root {
+/* ========== 1. 清爽浅色主题（默认） ========== */
+:root,
+:root[data-theme="light"] {
+  --bg-stage: #e4e9f2;
+  --bg-root: #eef1f6;
+  --bg-panel: #ffffff;
+  --bg-bar: #f7f8fb;
+  --bg-well: #f1f4f9;
+  --bg-elevated: #eceff5;
+  --bg-hover: #e2e7f0;
+  --bg-active: #d8dfeb;
+
+  --border-subtle: #e3e7ef;
+  --border-medium: #d2d9e4;
+  --border-strong: #bac4d4;
+
+  --text-strong: #0f172a;
+  --text-primary: #1e293b;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-faint: #738096;
+
+  --cta-bg: #1e293b;
+  --cta-bg-hover: #0f172a;
+  --cta-text: #ffffff;
+
+  --scrollbar-thumb: #cbd5e1;
+  --scrollbar-thumb-hover: #94a3b8;
+  --slider-track: #d5dce6;
+  --slider-thumb: #1e293b;
+  --slider-thumb-ring: #ffffff;
+
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --rec-red: #ef4444;
+  --wave-voice: #0d9488;
+  --wave-bgm: #d97706;
+  --playhead: #ef4444;
+
+  --lane-sub: #f7f9fc;
+  --lane-overlay: #f8f5fc;
+  --lane-ann: #fcf5f7;
+  --lane-main: #eef2f7;
+  --lane-voice: #f2faf9;
+  --lane-bgm: #fcf9f2;
+}
+
+/* ========== 2. 柔和石板灰主题 ========== */
+:root[data-theme="slate"] {
+  --bg-stage: #10141d;
+  --bg-root: #171c26;
+  --bg-panel: #1e2433;
+  --bg-bar: #1a202d;
+  --bg-well: #151a24;
+  --bg-elevated: #262e40;
+  --bg-hover: #303a50;
+  --bg-active: #39455e;
+
+  --border-subtle: #2b3447;
+  --border-medium: #364158;
+  --border-strong: #44516c;
+
+  --text-strong: #f8fafc;
+  --text-primary: #e2e8f0;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-faint: #64748b;
+
+  --cta-bg: #f1f5f9;
+  --cta-bg-hover: #ffffff;
+  --cta-text: #0f172a;
+
+  --scrollbar-thumb: #3b4760;
+  --scrollbar-thumb-hover: #526282;
+  --slider-track: #334155;
+  --slider-thumb: #f1f5f9;
+  --slider-thumb-ring: rgba(0, 0, 0, 0.45);
+
+  --accent: #60a5fa;
+  --accent-soft: rgba(96, 165, 250, 0.16);
+  --rec-red: #ef4444;
+  --wave-voice: #2dd4bf;
+  --wave-bgm: #f59e0b;
+  --playhead: #fb7185;
+
+  --lane-sub: #181e2b;
+  --lane-overlay: #1c1d2e;
+  --lane-ann: #211b27;
+  --lane-main: #141923;
+  --lane-voice: #141f26;
+  --lane-bgm: #1d1c20;
+}
+
+/* ========== 3. 专业深炭灰主题 ========== */
+:root[data-theme="dark"] {
   --bg-stage: #09090b;
   --bg-root: #111113;
   --bg-panel: #161618;
   --bg-bar: #131315;
+  --bg-well: #0e0e10;
   --bg-elevated: #1f1f23;
   --bg-hover: #27272c;
+  --bg-active: #303037;
+
   --border-subtle: #252529;
+  --border-medium: #2e2e34;
   --border-strong: #323238;
+
+  --text-strong: #ffffff;
+  --text-primary: #e4e4e7;
+  --text-secondary: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --text-faint: #71717a;
+
+  --cta-bg: #f4f4f5;
+  --cta-bg-hover: #ffffff;
+  --cta-text: #09090b;
+
+  --scrollbar-thumb: #2e2e33;
+  --scrollbar-thumb-hover: #42424a;
+  --slider-track: #2e2e34;
+  --slider-thumb: #f4f4f5;
+  --slider-thumb-ring: rgba(0, 0, 0, 0.45);
+
   --accent: #3b82f6;
   --accent-soft: rgba(59, 130, 246, 0.16);
   --rec-red: #ef4444;
-  --wave-voice: #38bdf8;
-  --wave-bgm: #d4a359;
-  --playhead: #ef4444;
+  --wave-voice: #2dd4bf;
+  --wave-bgm: #f59e0b;
+  --playhead: #fb7185;
+
+  --lane-sub: #131315;
+  --lane-overlay: #12101a;
+  --lane-ann: #151114;
+  --lane-main: #0f1217;
+  --lane-voice: #0e1215;
+  --lane-bgm: #11100d;
 }
 
 html,
@@ -33,13 +161,19 @@ body,
   margin: 0;
   padding: 0;
   background-color: var(--bg-root);
-  color: #e4e4e7;
+  color: var(--text-primary);
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
 
-/* 克制细腻的深色滚动条 */
+select,
+option {
+  background-color: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+/* 细腻滚动条 */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -50,12 +184,12 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2e2e33;
+  background: var(--scrollbar-thumb);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #42424a;
+  background: var(--scrollbar-thumb-hover);
 }
 
 /* 等宽时间码数字对齐 */
@@ -63,7 +197,7 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* 专业剪辑器精密滑块（哑光轨道 + 纯白细圆点） */
+/* 精密滑块（随主题切换轨道与圆点配色） */
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
@@ -75,7 +209,7 @@ input[type="range"] {
 input[type="range"]::-webkit-slider-runnable-track {
   height: 3px;
   border-radius: 9999px;
-  background: #2e2e34;
+  background: var(--slider-track);
 }
 
 input[type="range"]::-webkit-slider-thumb {
@@ -84,18 +218,552 @@ input[type="range"]::-webkit-slider-thumb {
   width: 11px;
   height: 11px;
   border-radius: 9999px;
-  background: #f4f4f5;
-  border: 1px solid rgba(0, 0, 0, 0.45);
+  background: var(--slider-thumb);
+  border: 1px solid var(--slider-thumb-ring);
   margin-top: -4px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   transition: transform 0.1s ease, background-color 0.1s ease;
 }
 
 input[type="range"]:hover::-webkit-slider-thumb {
-  background: #ffffff;
   transform: scale(1.12);
 }
 
 input[type="checkbox"] {
-  accent-color: #e4e4e7;
+  accent-color: var(--accent);
+}
+
+/* 保留深色媒体容器内的默认浅色文字与深色原生控件 */
+[data-keep-dark] {
+  color: #e4e4e7;
+  color-scheme: dark;
+}
+
+/* ================================================================
+   多主题工具类适配层（置于 @layer utilities 内并使用 :where() 保持低特异性）
+   ================================================================ */
+@layer utilities {
+  /* 预览舞台容器使用各主题对应的深色影院底色 */
+  :where([data-theme]) [data-keep-dark][data-stage-surface] {
+    background-color: var(--bg-stage);
+  }
+
+  /* ----------------------------------------------------------------
+     清爽浅色主题（light）适配
+     ---------------------------------------------------------------- */
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#09090b\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#090b10\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0b0d11\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0c0c0e\]\/95,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0e0e10\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0e1117\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0f0f12\] {
+    background-color: var(--bg-well);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#111113\] {
+    background-color: var(--bg-root);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#121215\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#131315\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#141417\] {
+    background-color: var(--bg-bar);
+  }
+
+  /* 主面板、顶栏、弹窗表面 */
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#161618\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#16161a\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#18181b\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#18181c\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#19191d\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1a1a1e\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1a1f2b\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1b1b1f\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1b1f28\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c1f\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c20\] {
+    background-color: var(--bg-panel);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c1f\]\/98 {
+    background-color: rgba(255, 255, 255, 0.97);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1517\] {
+    background-color: #fef2f2;
+  }
+
+  /* 浅色下次级控件与卡片表面 */
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1f1f23\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#222226\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#232329\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#232836\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#252529\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#25252a\] {
+    background-color: var(--bg-elevated);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#26262b\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#26262c\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#27272c\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#28282d\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#2a2a30\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#2e2e34\] {
+    background-color: var(--bg-hover);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-white\/5,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-white\/10 {
+    background-color: rgba(15, 23, 42, 0.055);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-zinc-700\/50,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-zinc-700\/60 {
+    background-color: rgba(15, 23, 42, 0.14);
+  }
+
+  /* 时间轴各轨道柔和分色底色 */
+  :where([data-theme="light"]) .bg-\[\#12101a\] {
+    background-color: var(--lane-overlay);
+  }
+
+  :where([data-theme="light"]) .bg-\[\#151114\] {
+    background-color: var(--lane-ann);
+  }
+
+  :where([data-theme="light"]) .bg-\[\#0f1217\] {
+    background-color: var(--lane-main);
+  }
+
+  :where([data-theme="light"]) .bg-\[\#0e1215\] {
+    background-color: var(--lane-voice);
+  }
+
+  :where([data-theme="light"]) .bg-\[\#11100d\] {
+    background-color: var(--lane-bgm);
+  }
+
+  /* 浅色下弹窗遮罩柔和化（仅作用于 fixed 全屏遮罩层） */
+  :where([data-theme="light"]) .fixed.inset-0.bg-black\/75,
+  :where([data-theme="light"]) .fixed.inset-0.bg-black\/70 {
+    background-color: rgba(15, 23, 42, 0.36);
+  }
+
+  /* 浅色下悬停底色 */
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#1d1d21\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#222226\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#26262c\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#27272c\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#27272d\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2a2a30\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2c2c32\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2c3345\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2d2d34\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2e2e34\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-white\/5:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-white\/10:hover {
+    background-color: var(--bg-hover);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#303037\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#35353c\]:hover {
+    background-color: var(--bg-active);
+  }
+
+  /* 浅色下边框色 */
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#1d212b\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#222226\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#222228\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#222733\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#242429\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#252529\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#26262c\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#28282d\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-white\/10,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-white\/15 {
+    border-color: var(--border-subtle);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2a2a2f\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2a2a31\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2b2b30\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2b2b31\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2c2c32\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2c2c33\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2c2c34\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2e2e34\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2e3545\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2f2f35\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2f2f36\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#303036\] {
+    border-color: var(--border-medium);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#323238\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#32323a\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#323a4c\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#34343c\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#35353c\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#36363e\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#383840\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#3a4358\],
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-zinc-500,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-zinc-600 {
+    border-color: var(--border-strong);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-zinc-200,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-zinc-300,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-zinc-400 {
+    border-color: #94a3b8;
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:border-\[\#3a3a42\]:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:border-\[\#3a3a44\]:hover {
+    border-color: #94a3b8;
+  }
+
+  /* 浅色下文字层级 */
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-100 {
+    color: var(--text-strong);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-200 {
+    color: var(--text-primary);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-300 {
+    color: var(--text-secondary);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-400,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-500 {
+    color: var(--text-muted);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-600,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-700 {
+    color: var(--text-faint);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:text-zinc-100:hover,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:text-zinc-200:hover {
+    color: var(--text-strong);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:text-zinc-300:hover {
+    color: var(--text-primary);
+  }
+
+  /* 浅色下保护实色/渐变按钮上的纯白文字，普通面板上的 text-white 转为深色 */
+  :where([data-theme="light"])
+    :where(
+      :not(
+        [class*="bg-gradient"],
+        [class*="bg-red-"],
+        [class*="bg-rose-6"],
+        [class*="bg-rose-5"],
+        [class*="bg-violet-6"],
+        [class*="bg-violet-5"],
+        [class*="bg-indigo-"],
+        [class*="bg-blue-6"],
+        [class*="bg-emerald-6"],
+        [class*="bg-teal-6"],
+        [class*="bg-sky-6"],
+        [class*="bg-black"],
+        [data-keep-dark],
+        [data-keep-dark] *
+      )
+    ).text-white {
+    color: var(--text-strong);
+  }
+
+  :where([data-theme="light"])
+    :where(
+      :not(
+        [class*="hover:bg-[#e81123]"],
+        [class*="hover:bg-red-"],
+        [class*="hover:bg-rose-"],
+        [class*="hover:bg-violet-"],
+        [class*="hover:bg-indigo-"],
+        [class*="hover:bg-blue-"],
+        [class*="bg-gradient"],
+        [data-keep-dark],
+        [data-keep-dark] *
+      )
+    ).hover\:text-white:hover {
+    color: var(--text-strong);
+  }
+
+  /* 高对比反色主按钮 / 选中胶囊 / Logo 徽标 */
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-zinc-100 {
+    background-color: var(--cta-bg);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-white:hover {
+    background-color: var(--cta-bg-hover);
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-zinc-100 {
+    border-color: var(--cta-bg);
+  }
+
+  :where([data-theme="light"])
+    :where(
+      :not(
+        [class*="bg-amber-"],
+        [class*="bg-rose-"],
+        [class*="bg-yellow-"],
+        [data-keep-dark],
+        [data-keep-dark] *
+      )
+    ).text-\[\#09090b\] {
+    color: var(--cta-text);
+  }
+
+  /* 浅色下亮色语义文字增强对比度 */
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-amber-100,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-amber-200,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-amber-300,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-amber-400 {
+    color: #b45309;
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-emerald-100,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-emerald-200,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-emerald-300,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-emerald-400 {
+    color: #047857;
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-rose-100,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-rose-200,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-rose-300,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-rose-400 {
+    color: #be123c;
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-red-100,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-red-400 {
+    color: #b91c1c;
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-sky-100 {
+    color: #0369a1;
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-teal-100 {
+    color: #115e59;
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-indigo-200 {
+    color: #4338ca;
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-fuchsia-100 {
+    color: #86198f;
+  }
+
+  /* 浅色下时间轴彩色片段卡片明快配色 */
+  :where([data-theme="light"]) .bg-sky-900\/45 {
+    background-color: #e0f2fe;
+    border-color: #7dd3fc;
+  }
+
+  :where([data-theme="light"]) .bg-sky-500\/35 {
+    background-color: #bae6fd;
+    border-color: #0284c7;
+    color: #0c4a6e;
+  }
+
+  :where([data-theme="light"]) .bg-fuchsia-950\/60 {
+    background-color: #fae8ff;
+    border-color: #e879f9;
+  }
+
+  :where([data-theme="light"]) .bg-fuchsia-500\/35 {
+    background-color: #f5d0fe;
+    border-color: #c026d3;
+    color: #701a75;
+  }
+
+  :where([data-theme="light"]) .bg-rose-950\/60 {
+    background-color: #ffe4e6;
+    border-color: #fda4af;
+  }
+
+  :where([data-theme="light"]) .bg-rose-500\/35 {
+    background-color: #fecdd3;
+    border-color: #e11d48;
+    color: #881337;
+  }
+
+  :where([data-theme="light"]) .bg-teal-950\/45 {
+    background-color: #ccfbf1;
+    border-color: #5eead4;
+  }
+
+  :where([data-theme="light"]) .bg-teal-950\/70 {
+    background-color: #99f6e4;
+    border-color: #0d9488;
+  }
+
+  :where([data-theme="light"]) .bg-amber-950\/45 {
+    background-color: #fef3c7;
+    border-color: #fcd34d;
+  }
+
+  :where([data-theme="light"]) .bg-amber-950\/70 {
+    background-color: #fde68a;
+    border-color: #d97706;
+  }
+
+  /* 浅色下弹窗与浮层微弱立体阴影更清晰 */
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#161618\].rounded-xl {
+    box-shadow: 0 20px 45px rgba(15, 23, 42, 0.16), 0 4px 12px rgba(15, 23, 42, 0.08);
+  }
+
+  /* ----------------------------------------------------------------
+     柔和石板灰主题（slate）适配
+     ---------------------------------------------------------------- */
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#09090b\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#090b10\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0b0d11\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0c0c0e\]\/95,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0e0e10\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0e1117\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0f0f12\] {
+    background-color: var(--bg-well);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#111113\] {
+    background-color: var(--bg-root);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#121215\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#131315\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#141417\] {
+    background-color: var(--bg-bar);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#161618\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#16161a\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#18181b\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#18181c\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#19191d\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1a1a1e\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1b1b1f\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c1f\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c20\] {
+    background-color: var(--bg-panel);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c1f\]\/98 {
+    background-color: rgba(30, 36, 51, 0.97);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1f1f23\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#222226\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#232329\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#252529\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#25252a\] {
+    background-color: var(--bg-elevated);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#26262b\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#26262c\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#27272c\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#28282d\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#2a2a30\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#2e2e34\] {
+    background-color: var(--bg-hover);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#1d1d21\]:hover,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#222226\]:hover,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#26262c\]:hover,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#27272c\]:hover,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#27272d\]:hover,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2a2a30\]:hover,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2c2c32\]:hover,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2d2d34\]:hover,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2e2e34\]:hover {
+    background-color: var(--bg-hover);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#303037\]:hover,
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#35353c\]:hover {
+    background-color: var(--bg-active);
+  }
+
+  :where([data-theme="slate"]) .bg-\[\#12101a\] {
+    background-color: var(--lane-overlay);
+  }
+
+  :where([data-theme="slate"]) .bg-\[\#151114\] {
+    background-color: var(--lane-ann);
+  }
+
+  :where([data-theme="slate"]) .bg-\[\#0f1217\] {
+    background-color: var(--lane-main);
+  }
+
+  :where([data-theme="slate"]) .bg-\[\#0e1215\] {
+    background-color: var(--lane-voice);
+  }
+
+  :where([data-theme="slate"]) .bg-\[\#11100d\] {
+    background-color: var(--lane-bgm);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#1d212b\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#222226\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#222228\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#222733\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#242429\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#252529\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#26262c\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#28282d\] {
+    border-color: var(--border-subtle);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2a2a2f\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2a2a31\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2b2b30\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2b2b31\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2c2c32\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2c2c33\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2c2c34\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2e2e34\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2f2f35\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2f2f36\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#303036\] {
+    border-color: var(--border-medium);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#323238\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#32323a\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#34343c\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#35353c\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#36363e\],
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#383840\] {
+    border-color: var(--border-strong);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-100 {
+    color: var(--text-strong);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-200 {
+    color: var(--text-primary);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-300 {
+    color: var(--text-secondary);
+  }
+
+  :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-400 {
+    color: var(--text-muted);
+  }
 }

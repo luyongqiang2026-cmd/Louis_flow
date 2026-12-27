@@ -10,6 +10,8 @@ import { MediaBin } from './components/MediaBin';
 import { PreviewCanvas } from './components/PreviewCanvas';
 import { RecordStudioModal } from './components/RecordStudioModal';
 import { SettingsModal } from './components/SettingsModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { TemplateModal } from './components/TemplateModal';
 import { Timeline } from './components/Timeline';
 import { TopToolbar } from './components/TopToolbar';
 import { TtsStudioModal } from './components/TtsStudioModal';
@@ -47,6 +49,8 @@ export default function App() {
   const [aiAlignOpen, setAiAlignOpen] = useState(false);
   const [cueStudioOpen, setCueStudioOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [recoverableAutosave, setRecoverableAutosave] = useState<{ savedAt: string; project: Project } | null>(null);
   /** 当前工程中已丢失（文件不存在）的素材路径列表 */
   const [missingAssets, setMissingAssets] = useState<string[]>([]);
@@ -284,6 +288,8 @@ export default function App() {
       const isFormField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+      // 所有剪辑快捷键均不使用 Alt，放行录制全局快捷键（Alt+Shift+P / Alt+Shift+S）
+      if (e.altKey) return;
       // 输入框内仅放行全局保存/撤销/重做快捷键，其余编辑按键交给输入控件自身处理
       const allowInField = mod && (key === 's' || key === 'z' || key === 'y');
       if (isFormField && !allowInField) return;
@@ -340,6 +346,40 @@ export default function App() {
         }
       } else if (e.key === 'Home') {
         s.setPlayheadMs(0);
+      } else if (e.key === 'End') {
+        s.setPlayheadMs(s.getTotalDurationMs());
+      } else if (!mod && key === 'j') {
+        e.preventDefault();
+        s.setIsPlaying(false);
+        s.setPlayheadMs(Math.max(0, s.playheadMs - 3000));
+      } else if (!mod && key === 'k') {
+        e.preventDefault();
+        s.setIsPlaying(!s.isPlaying);
+      } else if (!mod && key === 'l') {
+        e.preventDefault();
+        const maxMs = s.getTotalDurationMs();
+        s.setPlayheadMs(Math.min(maxMs, s.playheadMs + 3000));
+      } else if (!mod && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const step = e.shiftKey ? 1000 : Math.round(1000 / Math.max(1, s.project.meta.fps));
+        s.setIsPlaying(false);
+        s.setPlayheadMs(Math.max(0, s.playheadMs - step));
+      } else if (!mod && e.key === 'ArrowRight') {
+        e.preventDefault();
+        const step = e.shiftKey ? 1000 : Math.round(1000 / Math.max(1, s.project.meta.fps));
+        s.setIsPlaying(false);
+        s.setPlayheadMs(Math.min(s.getTotalDurationMs(), s.playheadMs + step));
+      } else if (!mod && key === 'i') {
+        e.preventDefault();
+        s.setExportRangeIn(s.playheadMs);
+        s.showToast('info', bi('已标记试导出入点 (In)', 'Export In point set'));
+      } else if (!mod && key === 'o') {
+        e.preventDefault();
+        s.setExportRangeOut(s.playheadMs);
+        s.showToast('info', bi('已标记试导出出点 (Out)', 'Export Out point set'));
+      } else if (!mod && (e.key === '?' || (e.shiftKey && e.key === '/'))) {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
       }
     };
 
@@ -353,6 +393,8 @@ export default function App() {
         onOpenProject={handleOpenProject}
         onSaveProject={handleSaveProject}
         onPackageProject={handlePackageProject}
+        onOpenTemplates={() => setTemplatesOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenSettings={() => {
           setSettingsTab('ffmpeg');
           setSettingsOpen(true);
@@ -480,6 +522,14 @@ export default function App() {
           setSettingsTab('ffmpeg');
           setSettingsOpen(true);
         }}
+      />
+      <TemplateModal
+        open={templatesOpen}
+        onClose={() => setTemplatesOpen(false)}
+      />
+      <ShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
 
       {/* 全局悬浮消息提示 */}

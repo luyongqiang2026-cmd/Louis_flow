@@ -19,6 +19,7 @@ import type {
   MainClip,
   OverlayClip,
   Project,
+  ProjectTemplate,
   Selection,
   SilenceRegion,
   SlideAlignmentResult,
@@ -145,6 +146,13 @@ interface EditorState {
   /** 时间轴缩放（每秒像素数） */
   pxPerSecond: number;
   selection: Selection;
+  /** 时间轴磁吸对齐开关（默认开启，拖拽时按住 Alt 可临时关闭） */
+  snapEnabled: boolean;
+  /** 跨轨波纹联动开关（删除片段或剪气口时自动前移后续字幕与标注） */
+  rippleEnabled: boolean;
+  /** 局部区间试导出标记点（毫秒） */
+  exportRangeInMs: number | null;
+  exportRangeOutMs: number | null;
 
   /** 依赖状态与全局提示 */
   depsStatus: DepsStatus | null;
@@ -172,6 +180,11 @@ interface EditorState {
   setIsPlaying: (playing: boolean) => void;
   setPxPerSecond: (px: number) => void;
   setSelection: (sel: Selection) => void;
+  toggleSnap: () => void;
+  toggleRipple: () => void;
+  setExportRangeIn: (ms?: number) => void;
+  setExportRangeOut: (ms?: number) => void;
+  clearExportRange: () => void;
 
   // 素材导入与封面设置
   addAssetsAndSlides: (slideAssets: Asset[], autoAppendToTimeline?: boolean) => void;
@@ -239,8 +252,15 @@ interface EditorState {
   // 一键剪气口（批量切除配音静音片段并自动前移拼接）
   removeVoiceSilences: (clipId: string, silences: SilenceRegion[], rippleMain?: boolean) => number;
 
-  // PPT 备注一键 AI 配音铺轨并同步每页时长
-  applySlidesTts: (outputs: SlideTtsOutput[]) => void;
+  // PPT 备注一键 AI 配音铺轨并同步每页时长（可选直出精准字幕）
+  applySlidesTts: (
+    outputs: SlideTtsOutput[],
+    scriptsByClipId?: Record<string, string>,
+    generateSubtitles?: boolean
+  ) => void;
+
+  // 套用已保存的系列视频工程模板
+  applyProjectTemplate: (tpl: ProjectTemplate) => void;
 
   // 多路同步录制一键铺轨
   applyRecordedSession: (result: FinalizeRecordingResult) => void;
@@ -282,6 +302,10 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   isPlaying: false,
   pxPerSecond: 48,
   selection: { kind: 'none' },
+  snapEnabled: true,
+  rippleEnabled: false,
+  exportRangeInMs: null,
+  exportRangeOutMs: null,
   depsStatus: null,
   toast: null,
 
@@ -1517,12 +1541,32 @@ export const useProjectStore = create<EditorState>((set, get) => ({
                 : mc
             )
           : p.timeline.mainTrack;
+        const nextSubs = st.rippleEnabled
+          ? p.timeline.subtitleTrack.map((sub) =>
+              sub.startMs >= origEnd
+                ? {
+                    ...sub,
+                    startMs: Math.max(0, sub.startMs - removedMs),
+                    endMs: Math.max(200, sub.endMs - removedMs),
+                  }
+                : sub
+            )
+          : p.timeline.subtitleTrack;
+        const nextAnns = st.rippleEnabled
+          ? (p.timeline.annotationTrack ?? []).map((ann) =>
+              ann.startMs >= origEnd
+                ? { ...ann, startMs: Math.max(0, ann.startMs - removedMs) }
+                : ann
+            )
+          : p.timeline.annotationTrack;
         return {
           ...p,
           timeline: {
             ...p.timeline,
             voiceTrack: nextVoice,
             mainTrack: nextMain,
+            subtitleTrack: nextSubs,
+            annotationTrack: nextAnns,
           },
         };
       })
@@ -1530,7 +1574,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
     return removedMs;
   },
 
-  applySlidesTts: (outputs) =>
+  applySlidesTts: (outputs, scriptsByClipId, generateSubtitles = false) =>
     set((s) => {
       if (outputs.length === 0) return s;
       const byClip = new Map(outputs.map((o) => [o.clipId, o]));
@@ -1539,6 +1583,12 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         let cursorMs =
           p.cover.assetId && p.cover.introDurationMs > 0 ? p.cover.introDurationMs : 0;
         const nextVoice: AudioClip[] = [...p.timeline.voiceTrack];
+        const generatedSubs: SubtitleItem[] = [];
+        const baseSubStyle = p.timeline.subtitleTrack[0];
+        const subFontSize = baseSubStyle?.fontSize ?? 44;
+        const subColor = baseSubStyle?.color ?? '#ffffff';
+        const subBgOpacity = baseSubStyle?.backgroundOpacity ?? 0.55;
+
         const nextMain: MainClip[] = p.timeline.mainTrack.map((mc) => {
           const hit = byClip.get(mc.id);
           if (!hit) {
@@ -1546,12 +1596,13 @@ export const useProjectStore = create<EditorState>((set, get) => ({
             return mc;
           }
           const voiceId = uid('voice');
+          const slideStartMs = cursorMs;
           const dur = Math.max(800, hit.durationMs + 250);
           nextVoice.push({
             id: voiceId,
             assetId: hit.asset.id,
             label: hit.asset.name,
-            startMs: cursorMs,
+            startMs: slideStartMs,
             trimInMs: 0,
             trimOutMs: hit.durationMs,
             volume: 1,
@@ -1561,6 +1612,38 @@ export const useProjectStore = create<EditorState>((set, get) => ({
             loopEnabled: false,
             duckingEnabled: false,
           });
+
+          // 按标点将本页讲稿拆句并按字数比例映射到音频时长，实现零 ASR 精准字幕直出
+          if (generateSubtitles && scriptsByClipId) {
+            const rawScript = (scriptsByClipId[mc.id] || '').trim();
+            if (rawScript.length > 0) {
+              const sentences = rawScript
+                .split(/(?<=[。！？；.!?\n])/)
+                .map((seg) => seg.trim())
+                .filter((seg) => seg.length > 0);
+              const totalChars = sentences.reduce((acc, seg) => acc + Math.max(1, seg.length), 0);
+              let subCursor = slideStartMs;
+              sentences.forEach((seg, idx) => {
+                const segDur =
+                  idx === sentences.length - 1
+                    ? Math.max(350, slideStartMs + hit.durationMs - subCursor)
+                    : Math.max(350, Math.round((Math.max(1, seg.length) / totalChars) * hit.durationMs));
+                const endMs = Math.min(slideStartMs + hit.durationMs, subCursor + segDur);
+                generatedSubs.push({
+                  id: uid('sub'),
+                  startMs: Math.round(subCursor),
+                  endMs: Math.max(Math.round(subCursor) + 300, Math.round(endMs)),
+                  text: seg,
+                  fontSize: subFontSize,
+                  color: subColor,
+                  backgroundOpacity: subBgOpacity,
+                  secondaryText: null,
+                });
+                subCursor = endMs;
+              });
+            }
+          }
+
           cursorMs += dur;
           return {
             ...mc,
@@ -1568,6 +1651,12 @@ export const useProjectStore = create<EditorState>((set, get) => ({
             linkedAudioClipId: voiceId,
           };
         });
+
+        const nextSubtitles =
+          generateSubtitles && generatedSubs.length > 0
+            ? generatedSubs
+            : p.timeline.subtitleTrack;
+
         return {
           ...p,
           assets: [...p.assets, ...newAssets],
@@ -1576,10 +1665,72 @@ export const useProjectStore = create<EditorState>((set, get) => ({
             mainTrack: nextMain,
             // 按主轨道顺序重新对齐所有绑定音频，避免新增配音与原配音片段位置错乱
             voiceTrack: repackLinkedAudio(p.cover, nextMain, nextVoice),
+            subtitleTrack: nextSubtitles,
           },
         };
       });
     }),
+
+  toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
+  toggleRipple: () => set((s) => ({ rippleEnabled: !s.rippleEnabled })),
+  setExportRangeIn: (ms) =>
+    set((s) => {
+      const target = Math.max(0, Math.round(ms ?? s.playheadMs));
+      const outMs =
+        s.exportRangeOutMs !== null && s.exportRangeOutMs <= target + 200
+          ? null
+          : s.exportRangeOutMs;
+      return { exportRangeInMs: target, exportRangeOutMs: outMs };
+    }),
+  setExportRangeOut: (ms) =>
+    set((s) => {
+      const target = Math.max(0, Math.round(ms ?? s.playheadMs));
+      const inMs =
+        s.exportRangeInMs !== null && s.exportRangeInMs >= target - 200
+          ? 0
+          : s.exportRangeInMs ?? 0;
+      return { exportRangeInMs: inMs, exportRangeOutMs: target };
+    }),
+  clearExportRange: () => set({ exportRangeInMs: null, exportRangeOutMs: null }),
+
+  applyProjectTemplate: (tpl) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const existingIds = new Set(p.assets.map((a) => a.id));
+        const mergedAssets = [
+          ...p.assets,
+          ...tpl.assets.filter((a) => !existingIds.has(a.id)),
+        ];
+        const nextSubs =
+          tpl.subtitleFontSize || tpl.subtitleColor || tpl.subtitleBgOpacity != null
+            ? p.timeline.subtitleTrack.map((sub) => ({
+                ...sub,
+                fontSize: tpl.subtitleFontSize ?? sub.fontSize,
+                color: tpl.subtitleColor ?? sub.color,
+                backgroundOpacity: tpl.subtitleBgOpacity ?? sub.backgroundOpacity,
+              }))
+            : p.timeline.subtitleTrack;
+        return {
+          ...p,
+          meta: {
+            ...p.meta,
+            aspectRatio: tpl.meta.aspectRatio,
+            width: tpl.meta.width,
+            height: tpl.meta.height,
+            fps: tpl.meta.fps,
+            showChapterBar: tpl.meta.showChapterBar ?? false,
+          },
+          cover: { ...tpl.cover },
+          assets: mergedAssets,
+          timeline: {
+            ...p.timeline,
+            overlayTrack: [...tpl.overlayTrack],
+            bgmTrack: [...tpl.bgmTrack],
+            subtitleTrack: nextSubs,
+          },
+        };
+      })
+    ),
 
   getTotalDurationMs: () => {
     const p = get().project;

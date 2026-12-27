@@ -16,6 +16,8 @@ export interface ProjectMeta {
   fps: number;
   createdAt: string;
   updatedAt: string;
+  /** 是否在顶部渲染章节进度条 */
+  showChapterBar?: boolean;
 }
 
 export type TransitionType =
@@ -130,6 +132,13 @@ export type RecordingMode = 'screen_cam_mic' | 'cam_only' | 'screen_mic';
 export interface RecordSessionInfo {
   sessionId: string;
   sessionDir: string;
+}
+
+export interface RecordHotkeyStatus {
+  pauseRegistered: boolean;
+  stopRegistered: boolean;
+  pauseShortcut: string;
+  stopShortcut: string;
 }
 
 export interface FinalizeRecordingRequest {
@@ -301,6 +310,9 @@ export interface ExportRequest {
   exportVerticalCompanion?: boolean;
   /** 可选任务取消标识（供「取消导出」按钮调用 cmd_cancel_job） */
   jobId?: string | null;
+  /** 可选局部区间试导出起止毫秒 */
+  rangeStartMs?: number | null;
+  rangeEndMs?: number | null;
 }
 
 export interface ProgressEvent {
@@ -351,6 +363,7 @@ export interface OfflineFaceSwapRequest {
   sourceFacePath: string;
   targetVideoPath: string;
   executionProvider?: FaceSwapProvider | null;
+  jobId?: string | null;
 }
 
 export interface SilenceRegion {
@@ -365,12 +378,14 @@ export interface SlideTtsItem {
 }
 
 export type TtsEngineType = 'sherpa-onnx' | 'edge-tts' | 'openai-api' | 'windows-sapi';
+export type SherpaModelId = 'melo-zh-en' | 'kokoro-multi';
 
 export interface TtsEnvStatus {
   venvReady: boolean;
   edgeTtsReady: boolean;
   sherpaReady: boolean;
   sherpaModelReady: boolean;
+  sherpaKokoroReady: boolean;
   sherpaModelName: string;
   pythonPath?: string | null;
   modelDir: string;
@@ -380,10 +395,23 @@ export interface SlidesTtsRequest {
   engine: TtsEngineType;
   voice: string;
   rate: number;
+  sherpaModelId?: SherpaModelId | null;
   apiBaseUrl?: string | null;
   apiKey?: string | null;
   apiModel?: string | null;
+  jobId?: string | null;
   items: SlideTtsItem[];
+}
+
+export interface TtsPreviewRequest {
+  engine: TtsEngineType;
+  voice: string;
+  rate: number;
+  sherpaModelId?: SherpaModelId | null;
+  apiBaseUrl?: string | null;
+  apiKey?: string | null;
+  apiModel?: string | null;
+  text: string;
 }
 
 export interface SlideTtsOutput {
@@ -401,6 +429,42 @@ export interface PackageBundleResult {
   projectFile: string;
   mediaDir: string;
   copiedAssets: number;
+}
+
+export interface ProjectTemplateSummary {
+  id: string;
+  name: string;
+  aspectRatio: AspectRatio;
+  width: number;
+  height: number;
+  fps: number;
+  createdAt: string;
+  hasCover: boolean;
+  overlayCount: number;
+  bgmCount: number;
+}
+
+export interface ProjectTemplate {
+  id: string;
+  name: string;
+  createdAt: string;
+  meta: ProjectMeta;
+  cover: CoverConfig;
+  assets: Asset[];
+  overlayTrack: OverlayClip[];
+  bgmTrack: AudioClip[];
+  subtitleFontSize?: number | null;
+  subtitleColor?: string | null;
+  subtitleBgOpacity?: number | null;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion?: string | null;
+  hasUpdate: boolean;
+  releaseUrl?: string | null;
+  notes?: string | null;
+  message: string;
 }
 
 /** 丢失素材重新链接映射（旧路径 → 新定位路径） */
