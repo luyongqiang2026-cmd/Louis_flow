@@ -549,7 +549,7 @@ async fn stream_download_to_file(
     span_pct: f32,
 ) -> AppResult<()> {
     let client = reqwest::Client::builder()
-        .user_agent("LouisFlow/0.2.1")
+        .user_agent("LouisFlow/0.3.0")
         // 大文件下载不能设总超时（会把慢速大模型下载掐断），
         // 改用连接超时 + 读取空闲超时：仅在网络真正卡死时失败
         .connect_timeout(Duration::from_secs(20))
@@ -700,7 +700,7 @@ pub async fn download_whisper_cli(app: AppHandle) -> AppResult<DepsStatus> {
 
     emit(3.0, "正在查询 whisper.cpp 最新官方发布包...", false);
     let client = reqwest::Client::builder()
-        .user_agent("LouisFlow/0.2.1")
+        .user_agent("LouisFlow/0.3.0")
         .build()?;
     let release_json: Value = client
         .get(WHISPER_LATEST_RELEASE_API)

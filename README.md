@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>v0.2.1</strong> · A local, offline-first Windows desktop video editor and multi-track recording studio built with <strong>Tauri v2 (Rust) + React 19 + TypeScript + Tailwind CSS v4</strong>.
+  <strong>v0.3.0</strong> · A local, offline-first Windows desktop video editor and multi-track recording studio built with <strong>Tauri v2 (Rust) + React 19 + TypeScript + Tailwind CSS v4</strong>.
 </p>
 
 <p align="center">

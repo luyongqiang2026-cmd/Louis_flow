@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>v0.2.1</strong> · 基于 <strong>Tauri v2（Rust）+ React 19 + TypeScript + Tailwind CSS v4</strong> 构建的本地离线 Windows 桌面视频剪辑与多路录制工作室。
+  <strong>v0.3.0</strong> · 基于 <strong>Tauri v2（Rust）+ React 19 + TypeScript + Tailwind CSS v4</strong> 构建的本地离线 Windows 桌面视频剪辑与多路录制工作室。
 </p>
 
 <p align="center">

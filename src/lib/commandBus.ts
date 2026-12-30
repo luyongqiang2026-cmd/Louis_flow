@@ -209,3 +209,224 @@ export function parseNaturalLanguageCommand(input: string): AgentCommandPayload 
 
   return null;
 }
+
+/** 构建当前工程状态摘要，注入本地智能体与大模型 API 上下文 */
+export function buildProjectContextSummary(): string {
+  const s = useProjectStore.getState();
+  const p = s.project;
+  const totalMs = s.getTotalDurationMs();
+  return JSON.stringify({
+    name: p.meta.name,
+    aspectRatio: p.meta.aspectRatio,
+    resolution: `${p.meta.width}x${p.meta.height}`,
+    fps: p.meta.fps,
+    playheadMs: Math.round(s.playheadMs),
+    totalDurationMs: Math.round(totalMs),
+    mainClips: p.timeline.mainTrack.length,
+    voiceClips: p.timeline.voiceTrack.length,
+    subtitles: p.timeline.subtitleTrack.length,
+    markers: (p.timeline.markers ?? []).length,
+    exportRangeInMs: s.exportRangeInMs,
+    exportRangeOutMs: s.exportRangeOutMs,
+    selection: s.selection,
+  });
+}
+
+/** OpenAI 兼容 Function Calling 工具清单（与 executeAgentCommand 保持 1:1 映射） */
+export const OPENAI_AGENT_TOOLS: Array<Record<string, unknown>> = [
+  {
+    type: 'function',
+    function: {
+      name: 'get_project_summary',
+      description: 'Get structured summary of the current LouisFlow project timeline.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'seek',
+      description: 'Move the timeline playhead to a specific timestamp in milliseconds.',
+      parameters: {
+        type: 'object',
+        properties: { timeMs: { type: 'number', description: 'Timestamp in milliseconds' } },
+        required: ['timeMs'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'split_at_playhead',
+      description: 'Split the currently selected clip at the playhead.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'trim_start',
+      description: 'Trim the selected clip start up to the current playhead (Q).',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'trim_end',
+      description: 'Trim the selected clip end down to the current playhead (W).',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'set_aspect_ratio',
+      description: 'Switch canvas aspect ratio (16:9, 9:16, 4:3, or 3:4).',
+      parameters: {
+        type: 'object',
+        properties: {
+          aspectRatio: { type: 'string', enum: ['16:9', '9:16', '4:3', '3:4'] },
+        },
+        required: ['aspectRatio'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'auto_zoom',
+      description: 'Generate smooth AutoZoom keyframes on the selected recorded clip from click events.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'add_subtitle',
+      description: 'Add a subtitle caption starting at the current playhead.',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'Subtitle caption text' },
+          durationMs: { type: 'number', description: 'Duration in milliseconds (default 3000)' },
+        },
+        required: ['text'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'add_marker',
+      description: 'Add a point marker on the timeline ruler.',
+      parameters: {
+        type: 'object',
+        properties: {
+          timeMs: { type: 'number', description: 'Optional time in milliseconds' },
+          label: { type: 'string', description: 'Optional marker label' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'add_range_marker',
+      description: 'Add a range marker covering startMs to endMs.',
+      parameters: {
+        type: 'object',
+        properties: {
+          startMs: { type: 'number' },
+          endMs: { type: 'number' },
+          label: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'clear_markers',
+      description: 'Remove all markers from the timeline.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'set_export_range',
+      description: 'Set export In and Out range in milliseconds.',
+      parameters: {
+        type: 'object',
+        properties: {
+          inMs: { type: 'number' },
+          outMs: { type: 'number' },
+        },
+        required: ['inMs', 'outMs'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'clear_export_range',
+      description: 'Clear export In/Out range.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'undo',
+      description: 'Undo the last timeline edit.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'redo',
+      description: 'Redo the last undone timeline edit.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+];
+
+export interface ExecutedActionRecord {
+  tool: string;
+  ok: boolean;
+  message: string;
+}
+
+/**
+ * 解析本地智能体回复中的 ```louisflow-actions``` 结构化动作块并立即执行，
+ * 返回清理后的展示文本与执行记录列表。
+ */
+export function extractAndRunActionBlocks(replyText: string): {
+  cleanText: string;
+  actions: ExecutedActionRecord[];
+} {
+  const actions: ExecutedActionRecord[] = [];
+  const regex = /```louisflow-actions\s*([\s\S]*?)```/gi;
+  const cleanText = replyText
+    .replace(regex, (_match, rawJson: string) => {
+      try {
+        const parsed = JSON.parse(rawJson.trim());
+        const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+        for (const item of items) {
+          if (item && typeof item === 'object' && 'tool' in item && typeof (item as { tool: unknown }).tool === 'string') {
+            const payload = item as AgentCommandPayload;
+            const res = executeAgentCommand(payload);
+            actions.push({ tool: payload.tool, ok: res.ok, message: res.message });
+          }
+        }
+      } catch {
+        // 忽略格式不完整的动作块
+      }
+      return '';
+    })
+    .trim();
+  return { cleanText, actions };
+}
+

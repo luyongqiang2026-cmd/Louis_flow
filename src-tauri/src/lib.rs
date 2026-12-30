@@ -1,4 +1,5 @@
 mod agent_bridge;
+mod ai_chat_engine;
 mod asr_engine;
 mod audio_engine;
 mod cue_engine;
@@ -479,6 +480,39 @@ async fn cmd_agent_bridge_reply(request_id: String, result: serde_json::Value) -
     Ok(agent_bridge::resolve_command_result(&request_id, result))
 }
 
+/// 探测本机已安装的官方本地智能体 CLI（Antigravity / Claude Code / Codex / Gemini CLI）
+#[tauri::command]
+async fn cmd_detect_local_agents() -> AppResult<Vec<ai_chat_engine::LocalAgentInfo>> {
+    tokio::task::spawn_blocking(ai_chat_engine::detect_local_agents)
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("检测本地智能体异常：{e}")))
+}
+
+/// 调用本机官方智能体 CLI 完成一轮流式对话（绝不提取 OAuth 凭证）
+#[tauri::command]
+async fn cmd_ai_local_agent_send(
+    app: AppHandle,
+    request: ai_chat_engine::LocalAgentSendRequest,
+) -> AppResult<ai_chat_engine::LocalAgentTurnResult> {
+    Ok(ai_chat_engine::send_local_agent_turn(app, request).await)
+}
+
+/// 手动停止当前进行中的本地智能体回复进程
+#[tauri::command]
+async fn cmd_ai_local_agent_cancel(request_id: String) -> AppResult<bool> {
+    Ok(ai_chat_engine::cancel_local_agent_turn(&request_id))
+}
+
+/// 通过 Rust 后端调用 OpenAI 兼容大模型 API（避免跨域并支持原生 Function Calling）
+#[tauri::command]
+async fn cmd_ai_llm_chat(
+    request: ai_chat_engine::LlmChatRequest,
+) -> AppResult<ai_chat_engine::LlmChatResponse> {
+    ai_chat_engine::send_llm_api_chat(request)
+        .await
+        .map_err(error::AppError::Dependency)
+}
+
 /// 检测本机 GPU / 显存 / CPU 算力档位并返回换脸推荐配置
 #[tauri::command]
 async fn cmd_detect_faceswap_hardware() -> AppResult<FaceSwapHardwareReport> {
@@ -798,6 +832,7 @@ pub fn run() {
                 record_engine::disable_recording_hotkeys();
                 record_engine::stop_pointer_tracking(None);
                 record_engine::stop_key_hints(None);
+                ai_chat_engine::cancel_all_turns();
                 let _ = agent_bridge::stop();
             }
         })
@@ -840,6 +875,10 @@ pub fn run() {
             cmd_agent_bridge_status,
             cmd_agent_bridge_toggle,
             cmd_agent_bridge_reply,
+            cmd_detect_local_agents,
+            cmd_ai_local_agent_send,
+            cmd_ai_local_agent_cancel,
+            cmd_ai_llm_chat,
             cmd_detect_faceswap_hardware,
             cmd_get_faceswap_config,
             cmd_save_faceswap_config,

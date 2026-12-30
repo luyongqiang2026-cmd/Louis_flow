@@ -570,3 +570,70 @@ export const MOTION_LABELS: Record<MotionPreset, string> = {
   panUp: '向上摇镜',
   panDown: '向下摇镜',
 };
+
+/** 本机已安装的官方智能体 CLI 探测结果 */
+export interface LocalAgentInfo {
+  id: 'agy' | 'claude' | 'codex' | 'opencode' | 'gemini' | string;
+  name: string;
+  command: string;
+  found: boolean;
+  resolvedPath?: string | null;
+  version?: string | null;
+  supportsMcp: boolean;
+  noteZh: string;
+  noteEn: string;
+}
+
+/** 调用本机智能体 CLI 单轮对话请求 */
+export interface LocalAgentSendRequest {
+  requestId: string;
+  agentId: string;
+  prompt: string;
+  conversationId?: string | null;
+  model?: string | null;
+  customPath?: string | null;
+  projectContext: string;
+}
+
+/** 本机智能体单轮对话返回结果 */
+export interface LocalAgentTurnResult {
+  ok: boolean;
+  reply: string;
+  conversationId?: string | null;
+  error?: string | null;
+  mcpAttached: boolean;
+}
+
+/** 后端推送的流式聊天增量事件 */
+export interface AiChatStreamEvent {
+  requestId: string;
+  delta?: string | null;
+  toolName?: string | null;
+  conversationId?: string | null;
+  done: boolean;
+  error?: string | null;
+}
+
+/** OpenAI 兼容大模型 API 单轮请求 */
+export interface LlmChatRequest {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  messages: Array<Record<string, unknown>>;
+  tools?: Array<Record<string, unknown>>;
+  temperature?: number;
+}
+
+export interface LlmToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface LlmChatResponse {
+  content: string;
+  reasoning?: string | null;
+  toolCalls: LlmToolCall[];
+  model: string;
+}
+

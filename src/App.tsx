@@ -579,6 +579,7 @@ export default function App() {
         onPackageProject={handlePackageProject}
         onOpenTemplates={() => setTemplatesOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenAiAssistant={() => setAiCommandOpen((v) => !v)}
         onOpenSettings={() => {
           setSettingsTab('ffmpeg');
           setSettingsOpen(true);

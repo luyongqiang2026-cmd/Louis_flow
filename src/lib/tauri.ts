@@ -4,6 +4,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 
 import type {
   AgentBridgeStatus,
+  AiChatStreamEvent,
   AppUpdateInfo,
   Asset,
   AutosaveSnapshot,
@@ -17,6 +18,11 @@ import type {
   FinalizeRecordingRequest,
   FinalizeRecordingResult,
   GcloudStatus,
+  LlmChatRequest,
+  LlmChatResponse,
+  LocalAgentInfo,
+  LocalAgentSendRequest,
+  LocalAgentTurnResult,
   OfflineFaceSwapRequest,
   PackageBundleResult,
   PptImportResult,
@@ -300,6 +306,13 @@ export const backend = {
     invoke<AgentBridgeStatus>('cmd_agent_bridge_toggle', { enabled, port }),
   replyAgentCommand: (requestId: string, result: unknown) =>
     invoke<boolean>('cmd_agent_bridge_reply', { requestId, result }),
+  detectLocalAgents: () => invoke<LocalAgentInfo[]>('cmd_detect_local_agents'),
+  sendLocalAgentTurn: (request: LocalAgentSendRequest) =>
+    invoke<LocalAgentTurnResult>('cmd_ai_local_agent_send', { request }),
+  cancelLocalAgentTurn: (requestId: string) =>
+    invoke<boolean>('cmd_ai_local_agent_cancel', { requestId }),
+  sendLlmApiChat: (request: LlmChatRequest) =>
+    invoke<LlmChatResponse>('cmd_ai_llm_chat', { request }),
   detectFaceSwapHardware: () =>
     invoke<FaceSwapHardwareReport>('cmd_detect_faceswap_hardware'),
   getFaceSwapConfig: () => invoke<FaceSwapConfig>('cmd_get_faceswap_config'),
@@ -384,3 +397,11 @@ export async function onRecordHotkey(
     }
   });
 }
+
+/** 监听本地智能体 CLI 的实时流式对话事件 */
+export async function onAiChatStream(
+  handler: (payload: AiChatStreamEvent) => void
+): Promise<UnlistenFn> {
+  return listen<AiChatStreamEvent>('ai-chat-stream', (event) => handler(event.payload));
+}
+

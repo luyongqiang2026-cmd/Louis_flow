@@ -15,6 +15,7 @@ import {
   Redo2,
   Save,
   Settings,
+  Sparkles,
   Sun,
   Undo2,
 } from 'lucide-react';
@@ -39,6 +40,7 @@ interface TopToolbarProps {
   onPackageProject: () => void;
   onOpenTemplates: () => void;
   onOpenShortcuts: () => void;
+  onOpenAiAssistant: () => void;
   onOpenSettings: () => void;
   onOpenRecord: () => void;
   onOpenExport: () => void;
@@ -50,6 +52,7 @@ export function TopToolbar({
   onPackageProject,
   onOpenTemplates,
   onOpenShortcuts,
+  onOpenAiAssistant,
   onOpenSettings,
   onOpenRecord,
   onOpenExport,
@@ -354,6 +357,15 @@ export function TopToolbar({
             </div>
           )}
         </div>
+
+        <button
+          onClick={onOpenAiAssistant}
+          className="px-2 py-1 rounded text-[11px] font-medium text-indigo-300 hover:text-indigo-200 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/25 flex items-center gap-1 transition"
+          title={bi('打开 AI 剪辑助手（支持本地智能体与大模型 API，Ctrl+K）', 'Open AI Assistant (Local Agent & LLM API, Ctrl+K)')}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">{bi('AI 助手', 'AI Chat')}</span>
+        </button>
 
         <button
           onClick={onOpenShortcuts}
