@@ -215,3 +215,9 @@ pnpm tauri build
 | `Ctrl + =` / `Ctrl + -` | Zoom timeline in / out (`Ctrl + Scroll` also supported) |
 | `Delete` / `Backspace` | Delete selected clip |
 | `Home` | Jump playhead to start |
+
+---
+
+## Acknowledgements
+
+- Features such as AutoZoom planning, privacy-safe shortcut hints, range markers, selective Paste Attributes, in-timeline voiceover punch-in, segment-level export caching, and the local MCP bridge design were inspired by the open-source macOS project **[DogSC](https://github.com/laogou717/dogsc)** (MIT License), independently re-implemented in Rust and TypeScript for Windows.

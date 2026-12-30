@@ -216,3 +216,9 @@ pnpm tauri build
 | `Ctrl + =` / `Ctrl + -` | 放大 / 缩小时间轴（轨道区亦支持 `Ctrl + 滚轮`） |
 | `Delete` / `Backspace` | 删除选中片段 |
 | `Home` | 回到开头 |
+
+---
+
+## 致谢（Acknowledgements）
+
+- 本项目的自动运镜规划（AutoZoom）、隐私安全快捷键提示、范围标记、选择性粘贴属性、原地补录旁白、片段级导出缓存与本地 MCP 桥接等设计灵感参考了开源项目 **[DogSC](https://github.com/laogou717/dogsc)**（MIT 协议，macOS 端），并基于 Rust + TypeScript 面向 Windows 平台独立实现。
