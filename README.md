@@ -1,10 +1,20 @@
-# LouisFlow
+<p align="center">
+  <img src="public/logo.png" width="112" alt="LouisFlow Logo">
+</p>
 
-**English** | [简体中文](README.zh-CN.md)
+<h1 align="center">LouisFlow</h1>
 
-**v0.1.0** · A local, offline-first desktop video editor and multi-track recording studio built with **Tauri v2 (Rust) + React 19 + TypeScript + Tailwind CSS v4**.
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a> | <a href="https://luyongqiang2026-cmd.github.io/Louis_flow/"><strong>Docs Site (GitHub Pages)</strong></a>
+</p>
 
-Designed for educational talking-head videos, software demos, and **PPT + Voiceover + Cover** workflows, featuring a Neutral Graphite Pro NLE interface with one-click **English / 中文** UI switching.
+<p align="center">
+  <strong>v0.2.0</strong> · A local, offline-first Windows desktop video editor and multi-track recording studio built with <strong>Tauri v2 (Rust) + React 19 + TypeScript + Tailwind CSS v4</strong>.
+</p>
+
+<p align="center">
+  Designed for educational talking-head videos, software demos, and <strong>PPT + Voiceover + Cover</strong> workflows, featuring a Neutral Graphite Pro NLE interface with one-click <strong>English / 中文</strong> UI switching.
+</p>
 
 ![LouisFlow Main Workspace (English UI)](docs/screenshots/workspace-en.png)
 
@@ -176,12 +186,29 @@ pnpm tauri build
 
 ---
 
+## What's New in v0.2.0
+
+- **AutoZoom & Windows Pointer Telemetry**: Records normalized mouse movement & clicks (`pointer_tracker.rs`) and plans smooth zoom-in keyframes (`autoZoom.ts`), automatically discarding the final stop-recording click.
+- **Privacy-Safe Shortcut Hints HUD**: Opt-in checkbox inside Record Studio (`keyboard_hints.rs` / `KeyHintHud.tsx`). Polls `Ctrl / Alt / Win` combos only (no `WH_KEYBOARD_LL` hook, no typed text).
+- **Efficient Timeline Editing**: `Q` / `W` trim start/end to playhead, `Shift+M` range markers, `Ctrl+Shift+C/V` selective **Paste Attributes** (batch apply to entire track), and in-timeline **Voiceover Punch-In** (auto-mutes preview audio to avoid bleed).
+- **Segment-Level Export Cache**: SHA-256 content-fingerprinted segment cache (`export_cache.rs`) wired into `render_engine.rs` with live cache stats & clear button in Export Modal.
+- **AI Command Palette & Local MCP Bridge**: Unified `commandBus.ts` powering `Ctrl+K` offline NL commands, synchronous `127.0.0.1:47321` HTTP bridge (`agent_bridge.rs`), and zero-dependency stdio wrapper (`scripts/louisflow-mcp.mjs`).
+- **Offline Interaction SFX**: Procedural `click` & `type` sound effects (`audio_engine.rs`).
+- **VitePress Docs Site & New Sika Deer Logo**: Online docs deployed via GitHub Pages at [luyongqiang2026-cmd.github.io/Louis_flow](https://luyongqiang2026-cmd.github.io/Louis_flow/).
+
+---
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
 | `Space` | Play / Pause (advances to next slide/animation inside Cue Studio) |
 | `S` / `Ctrl + B` | Split selected clip at playhead (Main / Audio / Overlay / Subtitle) |
+| `Q` / `W` | Trim selected clip start / end to playhead |
+| `M` / `Shift + M` | Add point marker / range marker |
+| `I` / `O` | Set export In / Out range |
+| `Ctrl + Shift + C` / `V` | Copy clip attributes / open Paste Attributes modal |
+| `Ctrl + K` | Open built-in AI command palette & MCP bridge controls |
 | `Ctrl + D` | Duplicate selected Main track clip |
 | `Ctrl + S` | Save `.lflow` project |
 | `Ctrl + Z` / `Ctrl + Y` | Undo / Redo |

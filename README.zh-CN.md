@@ -1,10 +1,20 @@
-# LouisFlow
+<p align="center">
+  <img src="public/logo.png" width="112" alt="LouisFlow Logo">
+</p>
 
-[English](README.md) | **简体中文**
+<h1 align="center">LouisFlow</h1>
 
-**v0.1.0** · 基于 **Tauri v2（Rust）+ React 19 + TypeScript + Tailwind CSS v4** 构建的本地离线桌面视频剪辑与多路录制工作室。
+<p align="center">
+  <a href="README.md">English</a> | <strong>简体中文</strong> | <a href="https://luyongqiang2026-cmd.github.io/Louis_flow/"><strong>在线文档站 (GitHub Pages)</strong></a>
+</p>
 
-专为知识类口播、软件演示与 **PPT + 配音 + 封面** 视频制作而设计，采用专业非编中性灰暗色界面（支持 **中文 / English** 一键切换）。
+<p align="center">
+  <strong>v0.2.0</strong> · 基于 <strong>Tauri v2（Rust）+ React 19 + TypeScript + Tailwind CSS v4</strong> 构建的本地离线 Windows 桌面视频剪辑与多路录制工作室。
+</p>
+
+<p align="center">
+  专为知识类口播、软件演示与 <strong>PPT + 配音 + 封面</strong> 视频制作而设计，采用专业非编中性灰暗色界面（支持 <strong>中文 / English</strong> 一键切换）。
+</p>
 
 ![LouisFlow 主编辑工作区（中文界面）](docs/screenshots/workspace-zh.png)
 
@@ -177,12 +187,29 @@ pnpm tauri build
 
 ---
 
+## v0.2.0 新增特性
+
+- **Windows 鼠标采集 & 智能自动运镜（AutoZoom）**：录屏期间记录归一化指针坐标与点击上升沿（`pointer_tracker.rs`），自动规划平滑缩放关键帧（`autoZoom.ts`），丢弃停止录制前的最后一次点击。
+- **隐私安全组合快捷键 HUD**：在录屏面板提供可选开关（默认关闭，`keyboard_hints.rs` / `KeyHintHud.tsx`），不安装 `WH_KEYBOARD_LL` 全局钩子、不记录普通打字内容，仅展示 `Ctrl / Alt / Win` 组合键。
+- **高效时间轴剪辑**：`Q` / `W` 一键修剪开头/结尾到播放头、`Shift+M` 范围标记、`Ctrl+Shift+C/V` 选择性 **粘贴属性**（支持批量应用到整条轨道）、时间线原地 **补录旁白**（自动静音原音轨防串音）。
+- **片段级 SHA-256 导出缓存**：缓存层（`export_cache.rs`）已接入 `render_engine.rs` 渲染管线，导出弹窗实时显示缓存段数、占用空间并支持一键清理。
+- **内置 `Ctrl+K` AI 指令面板 & 本地 MCP 桥接**：统一命令总线（`commandBus.ts`）驱动离线自然语言指令、支持同步返回结果的 `127.0.0.1:47321` 本地桥接（`agent_bridge.rs`）及零依赖 stdio 包装脚本（`scripts/louisflow-mcp.mjs`）。
+- **离线操作音效**：新增程序化合成的鼠标点击声（`click`）与柔和键盘轻敲声（`type`）。
+- **VitePress 在线文档站 & 全新透明背景梅花鹿 Logo**：[luyongqiang2026-cmd.github.io/Louis_flow](https://luyongqiang2026-cmd.github.io/Louis_flow/)。
+
+---
+
 ## 常用快捷键
 
 | 快捷键 | 功能 |
 | :--- | :--- |
 | `Space` | 播放 / 暂停（卡点录制台内为推进下一页/动画） |
 | `S` / `Ctrl + B` | 在播放指针处分割选中片段（主画面 / 音频 / 覆盖轨 / 字幕） |
+| `Q` / `W` | 修剪选中片段开头 / 结尾至播放头 |
+| `M` / `Shift + M` | 添加点标记 / 范围标记 |
+| `I` / `O` | 设置局部试导出入点 / 出点 |
+| `Ctrl + Shift + C` / `V` | 复制片段属性 / 打开粘贴属性弹窗 |
+| `Ctrl + K` | 打开内置 AI 快捷指令面板与 MCP 桥接控制 |
 | `Ctrl + D` | 复制选中的主画面片段 |
 | `Ctrl + S` | 保存 `.lflow` 工程 |
 | `Ctrl + Z` / `Ctrl + Y` | 撤销 / 重做 |
