@@ -1010,8 +1010,8 @@ export function PreviewCanvas() {
         </div>
 
         <div className="flex items-center gap-1.5">
-          {/* 隐私打码与画面标注快捷按钮 */}
-          <div className="hidden xl:flex items-center gap-1 mr-1">
+          {/* 隐私打码与画面标注紧凑分组条 */}
+          <div className="hidden xl:flex items-center gap-0.5 bg-[#0e0e10] p-0.5 rounded-md border border-[#252529] mr-1">
             {(
               [
                 { kind: 'spotlight', zh: '聚光灯', en: 'Spot', icon: Focus },
@@ -1027,7 +1027,7 @@ export function PreviewCanvas() {
                 <button
                   key={item.kind}
                   onClick={() => addAnnotationClip(item.kind)}
-                  className="px-1.5 py-0.5 rounded bg-[#1c1c20] hover:bg-[#27272d] border border-[#2c2c33] text-[10px] text-zinc-300 hover:text-white flex items-center gap-1 transition"
+                  className="px-1.5 py-0.5 rounded text-[10px] text-zinc-300 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 transition"
                   title={bi(`在当前指针位置添加${item.zh}`, `Add ${item.en} at playhead`)}
                 >
                   <Icon className="w-3 h-3 text-zinc-400" />
@@ -1074,9 +1074,9 @@ export function PreviewCanvas() {
       {/* 画布舞台区：随主题自适应柔和衬底色，清晰承托画面与空工程引导 */}
       <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[var(--bg-stage)]">
         <div
-          className={`relative rounded-md overflow-hidden flex items-center justify-center ${
+          className={`relative rounded-lg overflow-hidden flex items-center justify-center ${
             spans.length === 0
-              ? 'bg-[#161618] border border-[#2e2e34] shadow-lg'
+              ? 'bg-[#161618] border border-[#2e2e34] shadow-sm'
               : 'bg-black shadow-xl shadow-black/25 ring-1 ring-black/15'
           }`}
           style={{
@@ -1111,44 +1111,29 @@ export function PreviewCanvas() {
             );
           })()}
 
-          {/* 空工程引导层（实底隔离底部黑色 canvas，确保浅色/深色主题下文字均清晰） */}
+          {/* 空工程引导层（精简克制，画幅比例统一由底部播控条与右侧面板控制） */}
           {spans.length === 0 && (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#161618]">
-              <div className="w-10 h-10 rounded-md bg-[#1f1f23] border border-[#2e2e34] flex items-center justify-center mb-3">
+              <div className="w-11 h-11 rounded-xl bg-[#1f1f23] border border-[#2e2e34] flex items-center justify-center mb-3">
                 <Monitor className="w-5 h-5 text-zinc-300 stroke-[1.5]" />
               </div>
-              <h2 className="text-[13px] font-semibold text-zinc-100 tracking-tight">
+              <h2 className="text-[14px] font-semibold text-zinc-100 tracking-tight">
                 {bi('导入素材或开始录制以创建画面', 'Import media or start recording')}
               </h2>
-              <p className="text-[11px] text-zinc-300 mt-1 max-w-[290px] leading-relaxed">
+              <p className="text-[12px] text-zinc-400 mt-1.5 max-w-[320px] leading-relaxed">
                 {bi(
                   '从左侧导入 PPT、图片、视频与配音，或点击右上角「录制」采集屏幕与人像',
                   'Import slides, video & audio on the left, or click Record above.'
                 )}
               </p>
-              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <div className="mt-4">
                 <button
                   onClick={handleQuickPickCover}
-                  className="px-3 py-1.5 rounded bg-[#222226] hover:bg-[#2a2a30] border border-[#323238] text-zinc-100 text-xs font-medium flex items-center gap-1.5 transition"
+                  className="px-3.5 py-1.5 rounded-md bg-[#222226] hover:bg-[#2a2a30] border border-[#323238] text-zinc-100 text-xs font-medium flex items-center gap-1.5 transition"
                 >
                   <ImageIcon className="w-3.5 h-3.5 text-zinc-300" />
                   <span>{bi('设置首页封面', 'Set Cover Image')}</span>
                 </button>
-              </div>
-              <div className="mt-4 flex items-center gap-1">
-                {ratioPresets.map((p) => (
-                  <button
-                    key={p.key}
-                    onClick={() => setAspectRatioPreset(p.key)}
-                    className={`px-2 py-0.5 rounded text-[10px] border transition ${
-                      project.meta.aspectRatio === p.key
-                        ? 'bg-zinc-100 border-zinc-100 text-[#09090b] font-medium'
-                        : 'bg-[#1f1f23] border-[#2e2e34] text-zinc-300 hover:text-zinc-100'
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                ))}
               </div>
             </div>
           )}

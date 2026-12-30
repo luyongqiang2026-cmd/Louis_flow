@@ -164,16 +164,14 @@ export function TopToolbar({
         inTauri ? 'pr-0' : 'pr-3'
       } flex items-center justify-between gap-3`}
     >
-      {/* 左侧：克制几何标志 + 工程名 */}
+      {/* 左侧：梅花鹿应用标志 + 工程名 */}
       <div className="flex items-center gap-2.5 min-w-0">
         <div className="flex items-center gap-2 select-none">
-          <div className="w-6 h-6 rounded bg-zinc-100 text-[#09090b] flex items-center justify-center">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect x="1.5" y="2.5" width="4" height="11" rx="1" fill="currentColor" />
-              <rect x="7" y="2.5" width="7.5" height="4.5" rx="1" fill="currentColor" opacity="0.85" />
-              <rect x="7" y="9" width="5" height="4.5" rx="1" fill="currentColor" opacity="0.45" />
-            </svg>
-          </div>
+          <img
+            src="/logo.png"
+            alt="LouisFlow"
+            className="w-6 h-6 rounded-md object-contain shrink-0"
+          />
           <span className="font-semibold tracking-tight text-[13px] text-zinc-100">
             LouisFlow
           </span>

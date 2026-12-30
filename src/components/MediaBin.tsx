@@ -5,7 +5,6 @@ import {
   FileUp,
   Film,
   Image as ImageIcon,
-  Layers,
   Loader2,
   Music,
   PictureInPicture2,
@@ -384,30 +383,28 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
 
   return (
     <aside className="w-[280px] shrink-0 bg-[#161618] border-r border-[#252529] flex flex-col min-h-0">
-      {/* 顶部 Tab 切换 */}
-      <div className="grid grid-cols-4 border-b border-[#252529] p-1 gap-0.5 bg-[#131315]">
+      {/* 顶部 Tab 切换（留足文字宽度，避免截断） */}
+      <div className="grid grid-cols-4 border-b border-[#252529] p-1 gap-1 bg-[#131315]">
         {[
-          { key: 'slides' as const, label: bi('画面', 'Media'), icon: Layers, count: allSlideAssets.length },
-          { key: 'builtin' as const, label: bi('素材库', 'Pack'), icon: Sparkles, count: BUILTIN_VISUAL_ASSETS.length },
-          { key: 'audio' as const, label: bi('音频', 'Audio'), icon: FileAudio, count: allAudioAssets.length },
-          { key: 'cover' as const, label: bi('封面', 'Cover'), icon: ImageIcon, count: coverAsset ? 1 : 0 },
+          { key: 'slides' as const, label: bi('画面', 'Media'), count: allSlideAssets.length },
+          { key: 'builtin' as const, label: bi('素材库', 'Pack'), count: 0 },
+          { key: 'audio' as const, label: bi('音频', 'Audio'), count: allAudioAssets.length },
+          { key: 'cover' as const, label: bi('封面', 'Cover'), count: coverAsset ? 1 : 0 },
         ].map((tab) => {
-          const Icon = tab.icon;
           const active = activeTab === tab.key;
           return (
             <button
               key={tab.key}
               onClick={() => setActiveTab(tab.key)}
-              className={`py-1.5 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-0.5 transition ${
+              className={`py-1.5 px-1 rounded-md text-[11px] font-medium flex items-center justify-center gap-1 transition ${
                 active
-                  ? 'bg-[#25252a] text-zinc-100'
-                  : 'text-zinc-500 hover:text-zinc-200 hover:bg-[#1d1d21]'
+                  ? 'bg-[#25252a] text-zinc-100 shadow-xs'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-[#1d1d21]'
               }`}
             >
-              <Icon className={`w-3 h-3 shrink-0 ${tab.key === 'builtin' ? 'text-amber-400' : ''}`} />
-              <span className="truncate">{tab.label}</span>
+              <span className="whitespace-nowrap">{tab.label}</span>
               {tab.count > 0 && (
-                <span className="text-[9px] px-1 rounded bg-white/10 text-zinc-300 tabular-nums">
+                <span className="text-[9px] px-1 rounded-full bg-white/10 text-zinc-300 tabular-nums">
                   {tab.count}
                 </span>
               )}
@@ -417,22 +414,22 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
       </div>
 
       {/* 导入操作区 */}
-      <div className="p-2.5 border-b border-[#252529] space-y-1.5">
+      <div className="p-2.5 border-b border-[#252529] space-y-2">
         {activeTab === 'slides' && (
           <div className="space-y-1.5">
             <button
               onClick={handleImportPpt}
               disabled={!!busyText}
-              className="w-full py-1.5 px-2.5 rounded bg-zinc-100 hover:bg-white text-[#09090b] text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              className="w-full py-1.5 px-2.5 rounded-md bg-zinc-100 hover:bg-white text-[#09090b] text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <Presentation className="w-3.5 h-3.5" />
               <span>{bi('导入 PPT（高清静态）', 'Import PPT Slides')}</span>
             </button>
-            <div className="grid grid-cols-3 gap-1">
+            <div className="grid grid-cols-3 gap-1.5">
               <button
                 onClick={handleImportImages}
                 disabled={!!busyText}
-                className="py-1.5 px-1 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                className="py-1.5 px-1 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
                 <ImageIcon className="w-3 h-3 text-zinc-400" />
                 <span>{bi('图片', 'Images')}</span>
@@ -441,7 +438,7 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                 onClick={handleImportVideos}
                 disabled={!!busyText}
                 title={bi('导入外部 MP4/MOV/WebM 视频（可插主轨道或画中画）', 'Import external video (Main or PiP Overlay)')}
-                className="py-1.5 px-1 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                className="py-1.5 px-1 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
                 <Video className="w-3 h-3 text-zinc-400" />
                 <span>{bi('视频', 'Videos')}</span>
@@ -450,18 +447,18 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                 onClick={onOpenCueStudio}
                 disabled={!!busyText}
                 title={bi('边听语音边按空格实时驱动 PPT 翻页/动画并记录卡点时长', 'Live Cue Studio: tap Space while listening to sync slides')}
-                className="py-1.5 px-1 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                className="py-1.5 px-1 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
                 <Radio className="w-3 h-3 text-zinc-400" />
                 <span>{bi('卡点', 'Cue')}</span>
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-1">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 onClick={handleImportAnimatedPpt}
                 disabled={!!busyText}
                 title={bi('调用 PowerPoint COM 逐页保留原生动画导出 MP4 片段，导出时自动定格末帧对齐语音', 'Export each animated PPT slide as MP4 with auto freeze-frame sync')}
-                className="py-1.5 px-1.5 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-300 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                className="py-1.5 px-1.5 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
                 <Film className="w-3 h-3 text-zinc-400 shrink-0" />
                 <span className="truncate">{bi('动画 PPT', 'Anim PPT')}</span>
@@ -470,9 +467,9 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                 onClick={onOpenTitleCard}
                 disabled={!!busyText}
                 title={bi('一键生成高清章节过场卡 / 标题页并插入素材库或主轨道', 'Generate a HD chapter title card')}
-                className="py-1.5 px-1.5 rounded bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-200 text-[10px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                className="py-1.5 px-1.5 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
-                <Type className="w-3 h-3 shrink-0" />
+                <Type className="w-3 h-3 text-indigo-400 shrink-0" />
                 <span className="truncate">{bi('章节过场卡', 'Title Card')}</span>
               </button>
             </div>
@@ -480,7 +477,7 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
               onClick={onOpenWidgets}
               disabled={!!busyText}
               title={bi('一键生成片头开场、个人信息弹出条、关注/订阅/三连弹窗、片尾引导卡', 'Open Creator Widgets: Intro, Lower-Third, Follow/Subscribe Pop-up, Outro')}
-              className="w-full py-1.5 px-2 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              className="w-full py-1.5 px-2 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span className="truncate">{bi('片头 · 关注弹窗 · 片尾组件', 'Intro · Pop-ups · Outro')}</span>

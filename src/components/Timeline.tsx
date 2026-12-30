@@ -611,27 +611,27 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
           </button>
           <button
             onClick={onOpenAiAlign}
-            className="px-2 py-1 rounded text-[11px] text-zinc-200 bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 flex items-center gap-1 transition"
+            className="px-2 py-1 rounded-md text-[11px] font-medium text-indigo-200 bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 flex items-center gap-1 transition"
             title={bi('使用 whisper.cpp 识别字幕并自动估算长音频 PPT 翻页点', 'Generate subtitles via whisper.cpp & auto-align slides')}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>{bi('智能字幕与翻页对齐', 'AI Subtitles & Sync')}</span>
+            <span>{bi('智能字幕', 'AI Subtitles')}</span>
           </button>
           <button
             onClick={addSubtitleAtPlayhead}
-            className="px-2 py-1 rounded text-[11px] text-zinc-300 hover:bg-white/10 flex items-center gap-1 transition"
+            className="px-2 py-1 rounded-md text-[11px] text-zinc-200 hover:bg-white/10 flex items-center gap-1 transition"
             title={bi('在当前播放指针位置手动插入一条字幕', 'Insert a subtitle at playhead')}
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>{bi('加字幕', 'Add Subtitle')}</span>
+            <span>{bi('加字幕', 'Subtitle')}</span>
           </button>
           <div className="h-3.5 w-px bg-[#2e2e34] mx-1" />
           <button
             onClick={toggleSnap}
-            className={`px-1.5 py-1 rounded text-[11px] flex items-center gap-1 transition border ${
+            className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition border ${
               snapEnabled
                 ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
-                : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-white/10'
+                : 'border-transparent text-zinc-300 hover:text-zinc-100 hover:bg-white/10'
             }`}
             title={bi('磁吸对齐（拖拽时自动吸附切点与指针，按住 Alt 临时关闭）', 'Toggle magnetic snapping (hold Alt to bypass)')}
           >
@@ -640,10 +640,10 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
           </button>
           <button
             onClick={toggleRipple}
-            className={`px-1.5 py-1 rounded text-[11px] flex items-center gap-1 transition border ${
+            className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition border ${
               rippleEnabled
                 ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
-                : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-white/10'
+                : 'border-transparent text-zinc-300 hover:text-zinc-100 hover:bg-white/10'
             }`}
             title={bi('波纹联动：裁剪气口时自动同步收紧字幕、水印与标注时间点', 'Ripple sync: auto-shift subtitles, overlays & annotations when trimming silences')}
           >
@@ -653,10 +653,10 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
           <div className="flex items-center gap-0.5 ml-0.5">
             <button
               onClick={() => setExportRangeIn(playheadMs)}
-              className={`px-1.5 py-1 rounded text-[10px] font-mono border transition ${
+              className={`px-2 py-1 rounded-md text-[10px] font-mono font-semibold border transition ${
                 exportRangeInMs !== null
                   ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
-                  : 'border-[#2e2e34] text-zinc-400 hover:text-white hover:bg-white/10'
+                  : 'border-[#2e2e34] text-zinc-300 hover:text-zinc-100 hover:bg-white/10'
               }`}
               title={bi('标记试导出入点 (快捷键 I)', 'Set Export In point (Shortcut I)')}
             >
@@ -664,10 +664,10 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             </button>
             <button
               onClick={() => setExportRangeOut(playheadMs)}
-              className={`px-1.5 py-1 rounded text-[10px] font-mono border transition ${
+              className={`px-2 py-1 rounded-md text-[10px] font-mono font-semibold border transition ${
                 exportRangeOutMs !== null
                   ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
-                  : 'border-[#2e2e34] text-zinc-400 hover:text-white hover:bg-white/10'
+                  : 'border-[#2e2e34] text-zinc-300 hover:text-zinc-100 hover:bg-white/10'
               }`}
               title={bi('标记试导出出点 (快捷键 O)', 'Set Export Out point (Shortcut O)')}
             >
@@ -686,7 +686,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
           <div className="h-3.5 w-px bg-[#2e2e34] mx-1" />
           <button
             onClick={() => addMarkerAtPlayhead()}
-            className="px-1.5 py-1 rounded text-[11px] text-amber-200 hover:bg-amber-500/15 border border-transparent hover:border-amber-500/35 flex items-center gap-1 transition"
+            className="px-2 py-1 rounded-md text-[11px] font-medium text-amber-200 hover:bg-amber-500/15 border border-transparent hover:border-amber-500/35 flex items-center gap-1 transition"
             title={bi('在播放指针处打标记点 (快捷键 M)', 'Add timeline marker at playhead (Shortcut M)')}
           >
             <Flag className="w-3 h-3 text-amber-400" />
@@ -694,7 +694,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
           </button>
           <button
             onClick={() => addRangeMarker()}
-            className="px-1.5 py-1 rounded text-[10px] text-amber-200/90 hover:bg-amber-500/15 border border-transparent hover:border-amber-500/35 transition"
+            className="px-2 py-1 rounded-md text-[11px] font-medium text-amber-200 hover:bg-amber-500/15 border border-transparent hover:border-amber-500/35 transition"
             title={bi('添加范围标记（优先使用当前 I/O 区间，否则默认 2 秒；快捷键 Shift+M）', 'Add range marker (uses I/O range or 2s; Shift+M)')}
           >
             {bi('范围', 'Range')}
