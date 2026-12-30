@@ -82,8 +82,40 @@ pub fn append_recording_chunk(session_id: &str, stream: &str, data: &[u8]) -> Ap
     Ok(meta.len())
 }
 
+/// 启动指定会话的 Windows 指针与点击采集（用于 AutoZoom）
+pub fn start_pointer_tracking(session_id: &str) -> AppResult<bool> {
+    let dir = session_dir_path(session_id)?;
+    if !dir.exists() {
+        fs::create_dir_all(&dir)?;
+    }
+    let out_path = dir.join("pointer_events.json");
+    crate::pointer_tracker::start(session_id.to_string(), out_path)
+}
+
+/// 停止指定会话的指针采集
+pub fn stop_pointer_tracking(session_id: Option<&str>) {
+    let _ = crate::pointer_tracker::stop_and_save(session_id);
+}
+
+/// 启动指定会话的隐私安全快捷键提示采集（仅组合快捷键，默认关闭）
+pub fn start_key_hints(session_id: &str) -> AppResult<bool> {
+    let dir = session_dir_path(session_id)?;
+    if !dir.exists() {
+        fs::create_dir_all(&dir)?;
+    }
+    let out_path = dir.join("key_hints.json");
+    crate::keyboard_hints::start(session_id.to_string(), out_path)
+}
+
+/// 停止指定会话的快捷键提示采集
+pub fn stop_key_hints(session_id: Option<&str>) {
+    let _ = crate::keyboard_hints::stop_and_save(session_id);
+}
+
 /// 取消或丢弃录制会话并清理临时目录
 pub fn discard_recording_session(session_id: &str) -> AppResult<()> {
+    stop_pointer_tracking(Some(session_id));
+    stop_key_hints(Some(session_id));
     let dir = session_dir_path(session_id)?;
     if dir.exists() {
         let _ = fs::remove_dir_all(&dir);
@@ -303,6 +335,18 @@ pub async fn finalize_recording_session(
         ));
     }
 
+    // 4. 停止并读取指针轨迹与点击事件（若启用了录屏）
+    let mut pointer_events = crate::pointer_tracker::stop_and_save(Some(&req.session_id));
+    if pointer_events.is_empty() {
+        pointer_events = crate::pointer_tracker::load_pointer_events(&dir.join("pointer_events.json"));
+    }
+
+    // 5. 停止并读取快捷键提示（仅当用户显式开启时才会有记录）
+    let mut key_hints = crate::keyboard_hints::stop_and_save(Some(&req.session_id));
+    if key_hints.is_empty() {
+        key_hints = crate::keyboard_hints::load_key_hints(&dir.join("key_hints.json"));
+    }
+
     emit(100.0, "转码完成，正在铺上时间轴轨道...", true);
 
     Ok(FinalizeRecordingResult {
@@ -311,6 +355,8 @@ pub async fn finalize_recording_session(
         mic_asset,
         mode: req.mode,
         camera_shape: req.camera_shape,
+        pointer_events,
+        key_hints,
     })
 }
 

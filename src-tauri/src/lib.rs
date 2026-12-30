@@ -1,12 +1,16 @@
+mod agent_bridge;
 mod asr_engine;
 mod audio_engine;
 mod cue_engine;
 mod deps_manager;
 mod error;
+mod export_cache;
 mod faceswap_engine;
 mod gcp_auth;
 mod job_manager;
+mod keyboard_hints;
 mod models;
+mod pointer_tracker;
 mod ppt_engine;
 mod project_store;
 mod record_engine;
@@ -402,6 +406,73 @@ async fn cmd_record_set_hotkeys(app: AppHandle, enabled: bool) -> AppResult<Reco
         .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
 }
 
+/// 启停录制期间的 Windows 指针与点击事件采集（用于 AutoZoom 智能聚焦缩放）
+#[tauri::command]
+async fn cmd_record_pointer_control(session_id: String, start: bool) -> AppResult<bool> {
+    tokio::task::spawn_blocking(move || {
+        if start {
+            record_engine::start_pointer_tracking(&session_id)
+        } else {
+            record_engine::stop_pointer_tracking(Some(&session_id));
+            Ok(true)
+        }
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 启停隐私安全的 Windows 快捷键提示采集（仅组合快捷键，不含普通打字字符）
+#[tauri::command]
+async fn cmd_record_key_hints_control(session_id: String, start: bool) -> AppResult<bool> {
+    tokio::task::spawn_blocking(move || {
+        if start {
+            record_engine::start_key_hints(&session_id)
+        } else {
+            record_engine::stop_key_hints(Some(&session_id));
+            Ok(true)
+        }
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 获取导出片段级指纹缓存占用统计
+#[tauri::command]
+async fn cmd_get_export_cache_stats() -> AppResult<export_cache::ExportCacheStats> {
+    tokio::task::spawn_blocking(export_cache::get_cache_stats)
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 清空所有导出片段缓存并返回释放字节数
+#[tauri::command]
+async fn cmd_clear_export_cache() -> AppResult<u64> {
+    tokio::task::spawn_blocking(export_cache::clear_export_cache)
+        .await
+        .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 查询本地 MCP / AI Agent HTTP 桥接服务状态
+#[tauri::command]
+async fn cmd_agent_bridge_status() -> AppResult<agent_bridge::AgentBridgeStatus> {
+    Ok(agent_bridge::get_status())
+}
+
+/// 启停本地 MCP / AI Agent HTTP 桥接服务（仅监听 127.0.0.1）
+#[tauri::command]
+async fn cmd_agent_bridge_toggle(
+    app: AppHandle,
+    enabled: bool,
+    port: Option<u16>,
+) -> AppResult<agent_bridge::AgentBridgeStatus> {
+    if enabled {
+        agent_bridge::start(app, port.unwrap_or(agent_bridge::DEFAULT_BRIDGE_PORT))
+            .map_err(|e| error::AppError::Dependency(e))
+    } else {
+        Ok(agent_bridge::stop())
+    }
+}
+
 /// 检测本机 GPU / 显存 / CPU 算力档位并返回换脸推荐配置
 #[tauri::command]
 async fn cmd_detect_faceswap_hardware() -> AppResult<FaceSwapHardwareReport> {
@@ -716,9 +787,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .on_window_event(|_window, event| {
-            // 窗口销毁时兜底注销录制全局热键，避免残留系统级热键占用
+            // 窗口销毁时兜底注销录制全局热键、指针/快捷键采集线程与本地 MCP 桥接服务
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 record_engine::disable_recording_hotkeys();
+                record_engine::stop_pointer_tracking(None);
+                record_engine::stop_key_hints(None);
+                let _ = agent_bridge::stop();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -753,6 +827,12 @@ pub fn run() {
             cmd_record_discard_session,
             cmd_record_finalize,
             cmd_record_set_hotkeys,
+            cmd_record_pointer_control,
+            cmd_record_key_hints_control,
+            cmd_get_export_cache_stats,
+            cmd_clear_export_cache,
+            cmd_agent_bridge_status,
+            cmd_agent_bridge_toggle,
             cmd_detect_faceswap_hardware,
             cmd_get_faceswap_config,
             cmd_save_faceswap_config,

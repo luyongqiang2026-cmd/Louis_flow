@@ -33,6 +33,7 @@ import {
 } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 import { TRANSITION_LABELS, type TransitionSfxType, type TransitionType } from '../types/project';
+import { VoiceoverPunchInButton } from './VoiceoverPunchInButton';
 import { WaveformView } from './WaveformView';
 
 /**
@@ -98,6 +99,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     (s) => s.autoMatchAllVoiceToSlides
   );
   const addMarkerAtPlayhead = useProjectStore((s) => s.addMarkerAtPlayhead);
+  const addRangeMarker = useProjectStore((s) => s.addRangeMarker);
   const deleteMarker = useProjectStore((s) => s.deleteMarker);
   const clearMarkers = useProjectStore((s) => s.clearMarkers);
   const alignMainTrackToMarkers = useProjectStore((s) => s.alignMainTrackToMarkers);
@@ -690,6 +692,14 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             <Flag className="w-3 h-3 text-amber-400" />
             <span className="hidden xl:inline">{bi('打点', 'Mark')}</span>
           </button>
+          <button
+            onClick={() => addRangeMarker()}
+            className="px-1.5 py-1 rounded text-[10px] text-amber-200/90 hover:bg-amber-500/15 border border-transparent hover:border-amber-500/35 transition"
+            title={bi('添加范围标记（优先使用当前 I/O 区间，否则默认 2 秒；快捷键 Shift+M）', 'Add range marker (uses I/O range or 2s; Shift+M)')}
+          >
+            {bi('范围', 'Range')}
+          </button>
+          <VoiceoverPunchInButton />
           {(project.timeline.markers ?? []).length > 0 && (
             <>
               <button
@@ -984,24 +994,56 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                   className="absolute top-0 bottom-0 w-0.5 bg-indigo-400 pointer-events-none"
                 />
               )}
-              {/* 时间轴黄色菱形标记点（单击跳转，双击删除） */}
-              {(project.timeline.markers ?? []).map((m) => (
-                <button
-                  key={m.id}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setPlayheadMs(m.timeMs);
-                  }}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    deleteMarker(m.id);
-                  }}
-                  style={{ left: msToPx(m.timeMs) - 5 }}
-                  title={`${m.label} (${formatRulerTick(m.timeMs)}) · ${bi('单击跳转 / 双击删除', 'Click to seek / Double-click to delete')}`}
-                  className="absolute bottom-0.5 w-2.5 h-2.5 rotate-45 bg-amber-400 border border-amber-100 shadow hover:scale-125 transition z-20"
-                />
-              ))}
+              {/* 时间轴标记点与范围标记（单击跳转，双击删除，范围标记右键设为导出 I/O） */}
+              {(project.timeline.markers ?? []).map((m) => {
+                const isRange = typeof m.endMs === 'number' && m.endMs > m.timeMs + 100;
+                if (isRange) {
+                  const left = msToPx(m.timeMs);
+                  const width = Math.max(12, msToPx(m.endMs! - m.timeMs));
+                  return (
+                    <button
+                      key={m.id}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPlayheadMs(m.timeMs);
+                      }}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        deleteMarker(m.id);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setExportRangeIn(m.timeMs);
+                        setExportRangeOut(m.endMs!);
+                      }}
+                      style={{ left, width }}
+                      title={`${m.label} (${formatRulerTick(m.timeMs)} – ${formatRulerTick(m.endMs!)}) · ${bi('单击跳转 / 双击删除 / 右键设为导出区间', 'Click seek / Double-click delete / Right-click set In-Out')}`}
+                      className="absolute bottom-0.5 h-3.5 rounded-sm bg-amber-500/35 border border-amber-400/80 text-[8px] leading-none text-amber-100 px-1 truncate text-left hover:bg-amber-500/55 transition z-20"
+                    >
+                      {m.label}
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    key={m.id}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPlayheadMs(m.timeMs);
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      deleteMarker(m.id);
+                    }}
+                    style={{ left: msToPx(m.timeMs) - 5 }}
+                    title={`${m.label} (${formatRulerTick(m.timeMs)}) · ${bi('单击跳转 / 双击删除', 'Click to seek / Double-click to delete')}`}
+                    className="absolute bottom-0.5 w-2.5 h-2.5 rotate-45 bg-amber-400 border border-amber-100 shadow hover:scale-125 transition z-20"
+                  />
+                );
+              })}
             </div>
 
             {/* 字幕轨道（可交互拖拽/左右边缘调时长/选中编辑） */}

@@ -3,12 +3,14 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 
 import type {
+  AgentBridgeStatus,
   AppUpdateInfo,
   Asset,
   AutosaveSnapshot,
   CloudApiConfig,
   CueSessionState,
   DepsStatus,
+  ExportCacheStats,
   ExportRequest,
   FaceSwapConfig,
   FaceSwapHardwareReport,
@@ -284,6 +286,18 @@ export const backend = {
     invoke<FinalizeRecordingResult>('cmd_record_finalize', { request }),
   recordSetHotkeys: (enabled: boolean) =>
     invoke<RecordHotkeyStatus>('cmd_record_set_hotkeys', { enabled }),
+  recordPointerControl: (sessionId: string, start: boolean) =>
+    invoke<boolean>('cmd_record_pointer_control', { sessionId, start }),
+  recordKeyHintsControl: (sessionId: string, start: boolean) =>
+    invoke<boolean>('cmd_record_key_hints_control', { sessionId, start }),
+  getExportCacheStats: () =>
+    invoke<ExportCacheStats>('cmd_get_export_cache_stats'),
+  clearExportCache: () =>
+    invoke<number>('cmd_clear_export_cache'),
+  getAgentBridgeStatus: () =>
+    invoke<AgentBridgeStatus>('cmd_agent_bridge_status'),
+  toggleAgentBridge: (enabled: boolean, port?: number) =>
+    invoke<AgentBridgeStatus>('cmd_agent_bridge_toggle', { enabled, port }),
   detectFaceSwapHardware: () =>
     invoke<FaceSwapHardwareReport>('cmd_detect_faceswap_hardware'),
   getFaceSwapConfig: () => invoke<FaceSwapConfig>('cmd_get_faceswap_config'),

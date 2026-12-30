@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { listen } from '@tauri-apps/api/event';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 import { AiAlignModal } from './components/AiAlignModal';
+import { AiCommandModal } from './components/AiCommandModal';
 import { CreatorWidgetsModal } from './components/CreatorWidgetsModal';
 import { CueStudioModal } from './components/CueStudioModal';
 import { ExportModal } from './components/ExportModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MediaBin } from './components/MediaBin';
+import { PasteAttributesModal } from './components/PasteAttributesModal';
 import { PreviewCanvas } from './components/PreviewCanvas';
 import { RecordStudioModal } from './components/RecordStudioModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -18,6 +21,7 @@ import { TitleCardModal } from './components/TitleCardModal';
 import { TopToolbar } from './components/TopToolbar';
 import { TtsStudioModal } from './components/TtsStudioModal';
 import { usePlaybackEngine } from './hooks/usePlaybackEngine';
+import { executeAgentCommand, type AgentCommandPayload } from './lib/commandBus';
 import { useI18n } from './lib/i18n';
 import {
   backend,
@@ -55,9 +59,27 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [titleCardOpen, setTitleCardOpen] = useState(false);
   const [widgetsOpen, setWidgetsOpen] = useState(false);
+  const [pasteAttributesOpen, setPasteAttributesOpen] = useState(false);
+  const [aiCommandOpen, setAiCommandOpen] = useState(false);
   const [recoverableAutosave, setRecoverableAutosave] = useState<{ savedAt: string; project: Project } | null>(null);
   /** 当前工程中已丢失（文件不存在）的素材路径列表 */
   const [missingAssets, setMissingAssets] = useState<string[]>([]);
+
+  // 监听来自本地 MCP / AI Agent HTTP 桥接服务（127.0.0.1:47321）的结构化命令
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    listen<AgentCommandPayload>('agent-command', (event) => {
+      if (!event.payload?.tool) return;
+      const res = executeAgentCommand(event.payload);
+      useProjectStore.getState().showToast(res.ok ? 'success' : 'info', `[MCP] ${res.message}`);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => unlisten?.();
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
@@ -381,6 +403,36 @@ export default function App() {
         e.preventDefault();
         s.setExportRangeOut(s.playheadMs);
         s.showToast('info', bi('已标记试导出出点 (Out)', 'Export Out point set'));
+      } else if (mod && !e.shiftKey && key === 'k') {
+        e.preventDefault();
+        setAiCommandOpen((prev) => !prev);
+      } else if (mod && e.shiftKey && key === 'c') {
+        if (s.copySelectedAttributes()) {
+          e.preventDefault();
+          s.showToast(
+            'success',
+            bi('已复制片段属性，按 Ctrl+Shift+V 粘贴到其他片段', 'Attributes copied. Press Ctrl+Shift+V to paste.')
+          );
+        }
+      } else if (mod && e.shiftKey && key === 'v') {
+        if (s.copiedAttributes) {
+          e.preventDefault();
+          setPasteAttributesOpen(true);
+        }
+      } else if (!mod && key === 'q') {
+        e.preventDefault();
+        if (s.trimSelectedStartToPlayhead()) {
+          s.showToast('info', bi('已修剪片段开头至播放头 (Q)', 'Trimmed clip start to playhead (Q)'));
+        }
+      } else if (!mod && key === 'w') {
+        e.preventDefault();
+        if (s.trimSelectedEndToPlayhead()) {
+          s.showToast('info', bi('已修剪片段结尾至播放头 (W)', 'Trimmed clip end to playhead (W)'));
+        }
+      } else if (!mod && key === 'm' && e.shiftKey) {
+        e.preventDefault();
+        s.addRangeMarker();
+        s.showToast('info', bi('已添加范围标记 (Shift+M)', 'Range marker added (Shift+M)'));
       } else if (!mod && key === 'm') {
         e.preventDefault();
         s.addMarkerAtPlayhead();
@@ -644,6 +696,14 @@ export default function App() {
       <CreatorWidgetsModal
         open={widgetsOpen}
         onClose={() => setWidgetsOpen(false)}
+      />
+      <PasteAttributesModal
+        open={pasteAttributesOpen}
+        onClose={() => setPasteAttributesOpen(false)}
+      />
+      <AiCommandModal
+        open={aiCommandOpen}
+        onClose={() => setAiCommandOpen(false)}
       />
 
       {/* 全局悬浮消息提示 */}

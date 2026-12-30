@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, Download, Loader2, Square, X } from 'lucide-react';
 
 import { useI18n } from '../lib/i18n';
-import { backend, onProgress, pickExportVideoPath } from '../lib/tauri';
+import { backend, isTauriRuntime, onProgress, pickExportVideoPath } from '../lib/tauri';
 import { formatTimecode, uid } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
-import type { ProgressEvent } from '../types/project';
+import type { ExportCacheStats, ProgressEvent } from '../types/project';
 
 /**
  * 视频导出配置与进度弹窗
@@ -44,6 +44,7 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
   const [startedAt, setStartedAt] = useState<number | null>(null);
   /** 已点击取消，禁用取消按钮避免重复请求 */
   const [cancelRequested, setCancelRequested] = useState(false);
+  const [cacheStats, setCacheStats] = useState<ExportCacheStats | null>(null);
 
   const hasValidRange =
     exportRangeInMs !== null &&
@@ -56,6 +57,9 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
     setProgress(null);
     setCancelRequested(false);
     setExportRangeOnly(hasValidRange);
+    if (isTauriRuntime()) {
+      backend.getExportCacheStats().then(setCacheStats).catch(() => {});
+    }
     // 恢复上次使用的导出偏好（编码器 / 画质 / 横竖屏双出）
     try {
       const raw = localStorage.getItem(EXPORT_PREFS_KEY);
@@ -383,6 +387,39 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
                   : bi('取消导出', 'Cancel Export')}
               </span>
             </button>
+          )}
+
+          {cacheStats && (
+            <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#121216] border border-[#25252d] text-[10px] text-zinc-400">
+              <span>
+                {bi(
+                  `片段缓存：${cacheStats.entryCount} 段 · ${(cacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`,
+                  `Segment Cache: ${cacheStats.entryCount} clip(s) · ${(cacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`
+                )}
+              </span>
+              {cacheStats.entryCount > 0 && (
+                <button
+                  onClick={() =>
+                    backend
+                      .clearExportCache()
+                      .then((freed) => {
+                        setCacheStats({ ...cacheStats, entryCount: 0, totalBytes: 0 });
+                        showToast(
+                          'success',
+                          bi(
+                            `已清理导出缓存，释放 ${(freed / (1024 * 1024)).toFixed(1)} MB`,
+                            `Cleared cache (${(freed / (1024 * 1024)).toFixed(1)} MB freed)`
+                          )
+                        );
+                      })
+                      .catch(() => {})
+                  }
+                  className="text-zinc-300 hover:text-rose-300 transition"
+                >
+                  {bi('清理缓存', 'Clear')}
+                </button>
+              )}
+            </div>
           )}
 
           <button

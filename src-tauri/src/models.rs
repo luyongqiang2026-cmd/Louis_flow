@@ -157,6 +157,27 @@ pub struct FocusZoomKeyframe {
     pub transition_ms: u64,
 }
 
+/// 录屏指针轨迹与点击事件记录（归一化坐标 0.0~1.0，仅记录坐标与时刻，不采集键盘字符）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PointerEventRecord {
+    /// 相对录制/片段起点的毫秒时间戳
+    pub time_ms: u64,
+    pub x: f32,
+    pub y: f32,
+    /// 事件类型：move | leftClick | rightClick
+    pub kind: String,
+}
+
+/// 录屏快捷键提示事件（仅记录组合快捷键标签如 "Ctrl+C"，绝不记录普通打字字符）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyHintRecord {
+    /// 相对录制/片段起点的毫秒时间戳
+    pub time_ms: u64,
+    pub label: String,
+}
+
 /// 主轨道片段（PPT 页面、封面片头或外部视频）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -186,6 +207,12 @@ pub struct MainClip {
     /// 局部放大聚焦关键帧列表
     #[serde(default)]
     pub zoom_keyframes: Vec<FocusZoomKeyframe>,
+    /// 可选录屏指针轨迹与点击事件（用于重新生成 AutoZoom 或点击音效）
+    #[serde(default)]
+    pub pointer_events: Vec<PointerEventRecord>,
+    /// 可选快捷键提示记录（仅组合快捷键，不含输入文本）
+    #[serde(default)]
+    pub key_hints: Vec<KeyHintRecord>,
 }
 
 /// 音频轨道片段（配音轨 / BGM 轨）
@@ -305,6 +332,10 @@ pub struct FinalizeRecordingResult {
     pub mic_asset: Option<Asset>,
     pub mode: String,
     pub camera_shape: OverlayShape,
+    #[serde(default)]
+    pub pointer_events: Vec<PointerEventRecord>,
+    #[serde(default)]
+    pub key_hints: Vec<KeyHintRecord>,
 }
 
 /// 字幕条目（支持双语副字幕）
@@ -379,12 +410,15 @@ pub struct AnnotationClip {
     pub animation: Option<String>,
 }
 
-/// 时间轴打点标记（用于边听边按 M 键记录翻页点）
+/// 时间轴打点/范围标记（支持点标记 M 与范围标记 Shift+M，兼容 DogSC 范围标记工作流）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineMarker {
     pub id: String,
     pub time_ms: u64,
+    /// 可选结束时间（毫秒）；为 Some 且 > time_ms 时表示范围标记
+    #[serde(default)]
+    pub end_ms: Option<u64>,
     pub label: String,
 }
 

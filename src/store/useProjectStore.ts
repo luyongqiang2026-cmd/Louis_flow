@@ -6,6 +6,7 @@ import {
   repackLinkedAudio,
   splitAudioClipAt,
 } from '../lib/alignment';
+import { planAutoZoomKeyframes } from '../lib/autoZoom';
 import { audioClipDuration, buildMainSpans, computeTotalDurationMs, uid } from '../lib/time';
 import type {
   AnnotationClip,
@@ -25,6 +26,7 @@ import type {
   SlideAlignmentResult,
   SlideTtsOutput,
   SubtitleItem,
+  TimelineMarker,
   TransitionConfig,
 } from '../types/project';
 
@@ -282,11 +284,22 @@ interface EditorState {
   // 素材库单页原位热替换（保留引用该素材的所有主轨/覆盖轨/封面的时长、转场、放大关键帧与关联配音）
   replaceAssetInProject: (oldAssetId: string, newAsset: Asset) => void;
 
-  // 时间轴打点标记（M 键随手打点 + 一键按标记对齐主轨翻页）
+  // 时间轴打点/范围标记（M 点标记 / Shift+M 范围标记 + 一键按标记对齐主轨翻页）
   addMarkerAtPlayhead: (label?: string) => void;
+  addRangeMarker: (label?: string) => void;
+  updateMarker: (id: string, patch: Partial<TimelineMarker>) => void;
   deleteMarker: (id: string) => void;
   clearMarkers: () => void;
   alignMainTrackToMarkers: () => number;
+
+  // 高效剪辑（参考 DogSC）：Q/W 修剪到播放头、粘贴属性、边看边补录旁白、AutoZoom 智能聚焦
+  trimSelectedStartToPlayhead: () => boolean;
+  trimSelectedEndToPlayhead: () => boolean;
+  copiedAttributes: { kind: 'main' | 'overlay' | 'audio'; data: Record<string, unknown>; label: string } | null;
+  copySelectedAttributes: () => boolean;
+  pasteAttributesToClips: (keys: string[], applyToAllOnTrack: boolean) => number;
+  addVoiceoverClipAt: (asset: Asset, startMs: number) => void;
+  applyAutoZoomToMainClip: (clipId: string, zoom?: number) => number;
 
   // 便捷计算
   getTotalDurationMs: () => number;
@@ -315,6 +328,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   project: createEmptyProject(),
   projectFilePath: null,
   dirty: false,
+  copiedAttributes: null,
   historyPast: [],
   historyFuture: [],
   pendingSnapshot: null,
@@ -1387,6 +1401,21 @@ export const useProjectStore = create<EditorState>((set, get) => ({
 
         if (primaryVideo) {
           const mainId = uid('main');
+          const pointerEvents =
+            result.mode !== 'cam_only' && result.pointerEvents?.length
+              ? result.pointerEvents
+              : undefined;
+          const keyHints =
+            result.mode !== 'cam_only' && result.keyHints?.length
+              ? result.keyHints
+              : undefined;
+          const zoomKeyframes = pointerEvents
+            ? planAutoZoomKeyframes(pointerEvents, primaryDur, {
+                zoom: 1.6,
+                transitionMs: 480,
+                discardLastClick: true,
+              })
+            : undefined;
           mainTrack.push({
             id: mainId,
             assetId: primaryVideo.id,
@@ -1397,6 +1426,9 @@ export const useProjectStore = create<EditorState>((set, get) => ({
             trimOutMs: primaryDur,
             transitionOut: { type: 'none', durationMs: 0 },
             motion: 'none',
+            zoomKeyframes,
+            pointerEvents,
+            keyHints,
           });
           nextSelection = { kind: 'main', id: mainId };
         }
@@ -1654,6 +1686,435 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       })
     );
     return applied;
+  },
+
+  addRangeMarker: (label) =>
+    set((s) => {
+      const existing = s.project.timeline.markers ?? [];
+      const hasInOut =
+        s.exportRangeInMs !== null &&
+        s.exportRangeOutMs !== null &&
+        s.exportRangeOutMs > s.exportRangeInMs + 100;
+      const startMs = hasInOut
+        ? Math.max(0, Math.round(s.exportRangeInMs!))
+        : Math.max(0, Math.round(s.playheadMs));
+      const endMs = hasInOut
+        ? Math.round(s.exportRangeOutMs!)
+        : Math.max(startMs + 2000, Math.min(s.getTotalDurationMs() || startMs + 2000, startMs + 2000));
+      const next: TimelineMarker[] = [
+        ...existing,
+        {
+          id: uid('mk'),
+          timeMs: startMs,
+          endMs,
+          label: label?.trim() || `R${existing.length + 1}`,
+        },
+      ].sort((a, b) => a.timeMs - b.timeMs);
+      return commitProject(s, (p) => ({
+        ...p,
+        timeline: { ...p.timeline, markers: next },
+      }));
+    }),
+
+  updateMarker: (id, patch) =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          markers: (p.timeline.markers ?? [])
+            .map((m) => (m.id === id ? { ...m, ...patch } : m))
+            .sort((a, b) => a.timeMs - b.timeMs),
+        },
+      }))
+    ),
+
+  trimSelectedStartToPlayhead: () => {
+    const s = get();
+    const sel = s.selection;
+    const ph = Math.round(s.playheadMs);
+    if (sel.kind === 'main') {
+      const spans = buildMainSpans(s.project.cover, s.project.timeline.mainTrack);
+      const span = spans.find((sp) => sp.kind === 'main' && sp.id === sel.id);
+      const clip = s.project.timeline.mainTrack.find((c) => c.id === sel.id);
+      if (!span || !clip) return false;
+      const delta = ph - span.startMs;
+      if (delta <= 80 || delta >= clip.durationMs - 250) return false;
+      const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+      set((st) =>
+        commitProject(st, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            mainTrack: p.timeline.mainTrack.map((c) =>
+              c.id === sel.id
+                ? {
+                    ...c,
+                    durationMs: c.durationMs - delta,
+                    trimInMs: c.clipType === 'video' || c.clipType === 'animatedSlide'
+                      ? Math.round(c.trimInMs + delta * speed)
+                      : c.trimInMs,
+                  }
+                : c
+            ),
+          },
+        }))
+      );
+      return true;
+    }
+    if (sel.kind === 'voice' || sel.kind === 'bgm') {
+      const list = sel.kind === 'voice' ? s.project.timeline.voiceTrack : s.project.timeline.bgmTrack;
+      const clip = list.find((c) => c.id === sel.id);
+      if (!clip) return false;
+      const dur = audioClipDuration(clip);
+      const delta = ph - clip.startMs;
+      if (delta <= 50 || delta >= dur - 200) return false;
+      const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+      const newTrimIn = Math.round(clip.trimInMs + delta * speed);
+      set((st) =>
+        commitProject(st, (p) => {
+          const trackKey = sel.kind === 'voice' ? 'voiceTrack' : 'bgmTrack';
+          return {
+            ...p,
+            timeline: {
+              ...p.timeline,
+              [trackKey]: p.timeline[trackKey].map((c) =>
+                c.id === sel.id ? { ...c, startMs: ph, trimInMs: Math.min(c.trimOutMs - 100, newTrimIn) } : c
+              ),
+            },
+          };
+        })
+      );
+      return true;
+    }
+    if (sel.kind === 'overlay') {
+      const clip = s.project.timeline.overlayTrack.find((c) => c.id === sel.id);
+      if (!clip) return false;
+      const delta = ph - clip.startMs;
+      if (delta <= 50 || delta >= clip.durationMs - 200) return false;
+      set((st) =>
+        commitProject(st, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            overlayTrack: p.timeline.overlayTrack.map((c) =>
+              c.id === sel.id ? { ...c, startMs: ph, durationMs: c.durationMs - delta } : c
+            ),
+          },
+        }))
+      );
+      return true;
+    }
+    if (sel.kind === 'annotation') {
+      const clip = (s.project.timeline.annotationTrack ?? []).find((c) => c.id === sel.id);
+      if (!clip) return false;
+      const delta = ph - clip.startMs;
+      if (delta <= 50 || delta >= clip.durationMs - 200) return false;
+      set((st) =>
+        commitProject(st, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            annotationTrack: (p.timeline.annotationTrack ?? []).map((c) =>
+              c.id === sel.id ? { ...c, startMs: ph, durationMs: c.durationMs - delta } : c
+            ),
+          },
+        }))
+      );
+      return true;
+    }
+    return false;
+  },
+
+  trimSelectedEndToPlayhead: () => {
+    const s = get();
+    const sel = s.selection;
+    const ph = Math.round(s.playheadMs);
+    if (sel.kind === 'main') {
+      const spans = buildMainSpans(s.project.cover, s.project.timeline.mainTrack);
+      const span = spans.find((sp) => sp.kind === 'main' && sp.id === sel.id);
+      const clip = s.project.timeline.mainTrack.find((c) => c.id === sel.id);
+      if (!span || !clip) return false;
+      const newDur = ph - span.startMs;
+      if (newDur < 250 || newDur >= clip.durationMs - 80) return false;
+      const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+      set((st) =>
+        commitProject(st, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            mainTrack: p.timeline.mainTrack.map((c) =>
+              c.id === sel.id
+                ? {
+                    ...c,
+                    durationMs: newDur,
+                    trimOutMs: c.clipType === 'video' || c.clipType === 'animatedSlide'
+                      ? Math.round(c.trimInMs + newDur * speed)
+                      : c.trimOutMs,
+                  }
+                : c
+            ),
+          },
+        }))
+      );
+      return true;
+    }
+    if (sel.kind === 'voice' || sel.kind === 'bgm') {
+      const list = sel.kind === 'voice' ? s.project.timeline.voiceTrack : s.project.timeline.bgmTrack;
+      const clip = list.find((c) => c.id === sel.id);
+      if (!clip) return false;
+      const dur = audioClipDuration(clip);
+      const newDur = ph - clip.startMs;
+      if (newDur < 200 || newDur >= dur - 50) return false;
+      const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+      const newTrimOut = Math.round(clip.trimInMs + newDur * speed);
+      set((st) =>
+        commitProject(st, (p) => {
+          const trackKey = sel.kind === 'voice' ? 'voiceTrack' : 'bgmTrack';
+          return {
+            ...p,
+            timeline: {
+              ...p.timeline,
+              [trackKey]: p.timeline[trackKey].map((c) =>
+                c.id === sel.id ? { ...c, trimOutMs: Math.max(c.trimInMs + 100, newTrimOut) } : c
+              ),
+            },
+          };
+        })
+      );
+      return true;
+    }
+    if (sel.kind === 'overlay') {
+      const clip = s.project.timeline.overlayTrack.find((c) => c.id === sel.id);
+      if (!clip) return false;
+      const newDur = ph - clip.startMs;
+      if (newDur < 200 || newDur >= clip.durationMs - 50) return false;
+      set((st) =>
+        commitProject(st, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            overlayTrack: p.timeline.overlayTrack.map((c) =>
+              c.id === sel.id ? { ...c, durationMs: newDur } : c
+            ),
+          },
+        }))
+      );
+      return true;
+    }
+    if (sel.kind === 'annotation') {
+      const clip = (s.project.timeline.annotationTrack ?? []).find((c) => c.id === sel.id);
+      if (!clip) return false;
+      const newDur = ph - clip.startMs;
+      if (newDur < 200 || newDur >= clip.durationMs - 50) return false;
+      set((st) =>
+        commitProject(st, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            annotationTrack: (p.timeline.annotationTrack ?? []).map((c) =>
+              c.id === sel.id ? { ...c, durationMs: newDur } : c
+            ),
+          },
+        }))
+      );
+      return true;
+    }
+    return false;
+  },
+
+  copySelectedAttributes: () => {
+    const s = get();
+    const sel = s.selection;
+    if (sel.kind === 'main') {
+      const clip = s.project.timeline.mainTrack.find((c) => c.id === sel.id);
+      if (!clip) return false;
+      set({
+        copiedAttributes: {
+          kind: 'main',
+          label: clip.label,
+          data: {
+            transitionOut: { ...clip.transitionOut },
+            motion: clip.motion,
+            speed: clip.speed ?? 1,
+          },
+        },
+      });
+      return true;
+    }
+    if (sel.kind === 'overlay') {
+      const clip = s.project.timeline.overlayTrack.find((c) => c.id === sel.id);
+      if (!clip) return false;
+      set({
+        copiedAttributes: {
+          kind: 'overlay',
+          label: clip.label,
+          data: {
+            x: clip.x,
+            y: clip.y,
+            scale: clip.scale,
+            opacity: clip.opacity,
+            shape: clip.shape ?? 'rect',
+            borderRadius: clip.borderRadius ?? 0.12,
+            borderWidth: clip.borderWidth ?? 0,
+            borderColor: clip.borderColor ?? '#ffffff',
+            animation: clip.animation ?? 'none',
+          },
+        },
+      });
+      return true;
+    }
+    if (sel.kind === 'voice' || sel.kind === 'bgm') {
+      const list = sel.kind === 'voice' ? s.project.timeline.voiceTrack : s.project.timeline.bgmTrack;
+      const clip = list.find((c) => c.id === sel.id);
+      if (!clip) return false;
+      set({
+        copiedAttributes: {
+          kind: 'audio',
+          label: clip.label,
+          data: {
+            volume: clip.volume,
+            muted: clip.muted,
+            fadeInMs: clip.fadeInMs,
+            fadeOutMs: clip.fadeOutMs,
+            duckingEnabled: clip.duckingEnabled,
+            speed: clip.speed ?? 1,
+            denoiseEnabled: clip.denoiseEnabled ?? false,
+            normalizeLufs: clip.normalizeLufs ?? null,
+          },
+        },
+      });
+      return true;
+    }
+    return false;
+  },
+
+  pasteAttributesToClips: (keys, applyToAllOnTrack) => {
+    const s = get();
+    const copied = s.copiedAttributes;
+    if (!copied || keys.length === 0) return 0;
+
+    const patch: Record<string, unknown> = {};
+    for (const k of keys) {
+      if (k in copied.data) patch[k] = copied.data[k];
+    }
+    if (Object.keys(patch).length === 0) return 0;
+
+    let count = 0;
+    const sel = s.selection;
+
+    if (copied.kind === 'main') {
+      set((st) =>
+        commitProject(st, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            mainTrack: p.timeline.mainTrack.map((c) => {
+              const hit = applyToAllOnTrack || (sel.kind === 'main' && sel.id === c.id);
+              if (!hit) return c;
+              count += 1;
+              return { ...c, ...patch } as MainClip;
+            }),
+          },
+        }))
+      );
+      return count;
+    }
+    if (copied.kind === 'overlay') {
+      set((st) =>
+        commitProject(st, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            overlayTrack: p.timeline.overlayTrack.map((c) => {
+              const hit = applyToAllOnTrack || (sel.kind === 'overlay' && sel.id === c.id);
+              if (!hit) return c;
+              count += 1;
+              return { ...c, ...patch } as OverlayClip;
+            }),
+          },
+        }))
+      );
+      return count;
+    }
+    if (copied.kind === 'audio') {
+      const targetTrack: 'voiceTrack' | 'bgmTrack' =
+        sel.kind === 'bgm' ? 'bgmTrack' : 'voiceTrack';
+      set((st) =>
+        commitProject(st, (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            [targetTrack]: p.timeline[targetTrack].map((c) => {
+              const hit =
+                applyToAllOnTrack ||
+                ((sel.kind === 'voice' || sel.kind === 'bgm') && sel.id === c.id);
+              if (!hit) return c;
+              count += 1;
+              return { ...c, ...patch } as AudioClip;
+            }),
+          },
+        }))
+      );
+      return count;
+    }
+    return 0;
+  },
+
+  addVoiceoverClipAt: (asset, startMs) =>
+    set((s) => {
+      const dur = Math.max(400, asset.durationMs ?? 2000);
+      const id = uid('voice');
+      const nextClip: AudioClip = {
+        id,
+        assetId: asset.id,
+        label: asset.name,
+        startMs: Math.max(0, Math.round(startMs)),
+        trimInMs: 0,
+        trimOutMs: dur,
+        volume: 1,
+        muted: false,
+        fadeInMs: 60,
+        fadeOutMs: 80,
+        loopEnabled: false,
+        duckingEnabled: false,
+        speed: 1,
+      };
+      return {
+        ...commitProject(s, (p) => ({
+          ...p,
+          assets: [...p.assets, asset],
+          timeline: {
+            ...p.timeline,
+            voiceTrack: [...p.timeline.voiceTrack, nextClip].sort((a, b) => a.startMs - b.startMs),
+          },
+        })),
+        selection: { kind: 'voice', id },
+      };
+    }),
+
+  applyAutoZoomToMainClip: (clipId, zoom = 1.6) => {
+    const s = get();
+    const clip = s.project.timeline.mainTrack.find((c) => c.id === clipId);
+    if (!clip?.pointerEvents?.length) return 0;
+    const kfs = planAutoZoomKeyframes(clip.pointerEvents, clip.durationMs, {
+      zoom,
+      transitionMs: 480,
+      discardLastClick: true,
+      clipTrimInMs: clip.trimInMs,
+    });
+    set((st) =>
+      commitProject(st, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          mainTrack: p.timeline.mainTrack.map((c) =>
+            c.id === clipId ? { ...c, zoomKeyframes: kfs } : c
+          ),
+        },
+      }))
+    );
+    return kfs.length;
   },
 
   updateAnnotationClip: (id, patch, recordHistory = true) =>

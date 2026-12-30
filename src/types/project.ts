@@ -86,6 +86,32 @@ export interface FocusZoomKeyframe {
   transitionMs: number;
 }
 
+export interface PointerEventRecord {
+  timeMs: number;
+  x: number;
+  y: number;
+  kind: 'move' | 'leftClick' | 'rightClick';
+}
+
+export interface KeyHintRecord {
+  timeMs: number;
+  label: string;
+}
+
+export interface ExportCacheStats {
+  cacheDir: string;
+  entryCount: number;
+  totalBytes: number;
+  maxBytes: number;
+}
+
+export interface AgentBridgeStatus {
+  running: boolean;
+  endpoint: string;
+  port: number;
+  protocol: string;
+}
+
 export interface MainClip {
   id: string;
   assetId: string;
@@ -100,6 +126,8 @@ export interface MainClip {
   notes?: string | null;
   speed?: number;
   zoomKeyframes?: FocusZoomKeyframe[];
+  pointerEvents?: PointerEventRecord[];
+  keyHints?: KeyHintRecord[];
 }
 
 export interface AudioClip {
@@ -169,6 +197,8 @@ export interface FinalizeRecordingResult {
   micAsset?: Asset | null;
   mode: RecordingMode;
   cameraShape: OverlayShape;
+  pointerEvents?: PointerEventRecord[];
+  keyHints?: KeyHintRecord[];
 }
 
 export interface SubtitleItem {
@@ -204,6 +234,8 @@ export interface AnnotationClip {
 export interface TimelineMarker {
   id: string;
   timeMs: number;
+  /** 可选结束时间（毫秒），存在且大于 timeMs 时为范围标记 */
+  endMs?: number | null;
   label: string;
 }
 

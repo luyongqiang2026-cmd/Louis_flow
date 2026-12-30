@@ -23,6 +23,7 @@ import { buildMainSpans, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 import type { AspectRatio } from '../types/project';
 import { CanvasOverlayHandles } from './CanvasOverlayHandles';
+import { KeyHintHud } from './KeyHintHud';
 
 /**
  * 中央实时预览画布与播控条
@@ -1095,6 +1096,20 @@ export function PreviewCanvas() {
 
           {/* WYSIWYG 画布直接拖拽与缩放交互层 */}
           {spans.length > 0 && <CanvasOverlayHandles />}
+
+          {/* 隐私安全的组合快捷键提示 HUD（仅在片段记录了 keyHints 时显示） */}
+          {(() => {
+            const active = spans.find(
+              (sp) => playheadMs >= sp.startMs && playheadMs < sp.endMs
+            );
+            if (!active || active.kind !== 'main' || !active.clip?.keyHints?.length) return null;
+            return (
+              <KeyHintHud
+                hints={active.clip.keyHints}
+                localTimeMs={playheadMs - active.startMs + (active.clip.trimInMs ?? 0)}
+              />
+            );
+          })()}
 
           {/* 空工程引导层（实底隔离底部黑色 canvas，确保浅色/深色主题下文字均清晰） */}
           {spans.length === 0 && (

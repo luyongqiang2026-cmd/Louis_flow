@@ -348,6 +348,8 @@ pub fn generate_sfx_wav_file(sfx_kind: &str) -> AppResult<PathBuf> {
         "flip" => "flip",
         "ding" => "ding",
         "pop" => "pop",
+        "click" => "click",
+        "type" => "type",
         "intro_tech" => "intro_tech",
         "intro_warm" => "intro_warm",
         "intro_cinematic" => "intro_cinematic",
@@ -373,6 +375,8 @@ pub fn generate_sfx_wav_file(sfx_kind: &str) -> AppResult<PathBuf> {
         "flip" => 0.22,
         "ding" => 0.55,
         "pop" => 0.14,
+        "click" => 0.08,
+        "type" => 0.09,
         "intro_tech" => 2.8,
         "intro_warm" => 3.0,
         "intro_cinematic" => 3.2,
@@ -460,6 +464,25 @@ pub fn generate_sfx_wav_file(sfx_kind: &str) -> AppResult<PathBuf> {
                 let freq = 260.0 + 520.0 * u;
                 phase += tau * freq / sample_rate as f32;
                 let s = phase.sin() * env;
+                (s, s)
+            }
+            "click" => {
+                // 清脆鼠标点击声（短促瞬态脉冲 + 高频轻衰减，类似 DogSC CrispSwitch）
+                let env = (1.0 - u).powf(6.5) * (u * 120.0).min(1.0) * 0.62;
+                let body = (tau * 1850.0 * t).sin() * 0.55 + (tau * 3400.0 * t).sin() * 0.25;
+                let n = next_noise();
+                let transient = n * (-t * 180.0).exp() * 0.45;
+                let s = (body + transient) * env;
+                (s, s)
+            }
+            "type" => {
+                // 柔和键盘轻敲声（木质低频共鸣 + 微弱键帽噪声，类似 DogSC Laptop/Walnut）
+                let env = (1.0 - u).powf(4.8) * (u * 90.0).min(1.0) * 0.48;
+                let n = next_noise();
+                lp_state += 0.22 * (n - lp_state);
+                let thock = (tau * 420.0 * t).sin() * (-t * 75.0).exp() * 0.52;
+                let cap = (n - lp_state) * (-t * 140.0).exp() * 0.35;
+                let s = (thock + cap) * env;
                 (s, s)
             }
             "intro_tech" => {

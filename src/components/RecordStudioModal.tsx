@@ -865,7 +865,7 @@ export function RecordStudioModal({
         item.rec.start(1000);
       }
 
-      // 4. 录制正式开始后才注册 Windows 全局热键（Alt+Shift+P / Alt+Shift+S）
+      // 4. 录制正式开始后才注册 Windows 全局热键（Alt+Shift+P / Alt+Shift+S）与指针轨迹采集（供 AutoZoom）
       if (isTauriRuntime()) {
         try {
           const hk = await backend.recordSetHotkeys(true);
@@ -875,6 +875,16 @@ export function RecordStudioModal({
           };
         } catch {
           hotkeyRegisteredRef.current = { pause: false, stop: false };
+        }
+        if (activeModeCfg.hasScreen) {
+          backend.recordPointerControl(session.sessionId, true).catch(() => {});
+          try {
+            if (localStorage.getItem('louisflow_record_key_hints') === '1') {
+              backend.recordKeyHintsControl(session.sessionId, true).catch(() => {});
+            }
+          } catch {
+            // ignore
+          }
         }
       }
 

@@ -492,33 +492,60 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   <Focus className="w-3.5 h-3.5 text-zinc-400" />
                   <span>{bi('局部放大聚焦', 'Focus Zoom')}</span>
                 </span>
-                <button
-                  onClick={() => {
-                    const span = buildMainSpans(project.cover, project.timeline.mainTrack).find(
-                      (sp) => sp.kind === 'main' && sp.id === selectedMain.id
-                    );
-                    const localStart = span
-                      ? Math.max(0, Math.min(selectedMain.durationMs - 600, Math.round(playheadMs - span.startMs)))
-                      : 0;
-                    const localEnd = Math.min(selectedMain.durationMs, localStart + 2200);
-                    const nextKf: FocusZoomKeyframe = {
-                      id: `zf_${Date.now().toString(36)}`,
-                      startMs: localStart,
-                      endMs: Math.max(localStart + 400, localEnd),
-                      zoom: 1.8,
-                      centerX: 0.5,
-                      centerY: 0.5,
-                      transitionMs: 320,
-                    };
-                    updateMainClip(selectedMain.id, {
-                      zoomKeyframes: [...(selectedMain.zoomKeyframes ?? []), nextKf],
-                    });
-                  }}
-                  className="px-2 py-0.5 rounded bg-[#222226] hover:bg-[#2d2d34] border border-[#34343c] text-[10px] text-zinc-200 flex items-center gap-1 transition"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>{bi('加聚焦点', 'Add Zoom')}</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  {selectedMain.pointerEvents && selectedMain.pointerEvents.length > 0 && (
+                    <button
+                      onClick={() => {
+                        const count = useProjectStore
+                          .getState()
+                          .applyAutoZoomToMainClip(selectedMain.id, 1.6);
+                        showToast(
+                          count > 0 ? 'success' : 'info',
+                          count > 0
+                            ? bi(
+                                `已按鼠标点击自动生成 ${count} 段平滑聚焦缩放`,
+                                `Generated ${count} auto-zoom keyframe(s) from clicks`
+                              )
+                            : bi('未检测到有效点击事件', 'No valid clicks found')
+                        );
+                      }}
+                      className="px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-500/40 text-[10px] text-indigo-200 transition"
+                      title={bi(
+                        '参考录屏时记录的鼠标点击重新规划平滑缩放镜头',
+                        'Regenerate smooth zoom keyframes from recorded clicks'
+                      )}
+                    >
+                      {bi('智能聚焦', 'Auto Zoom')}
+                    </button>
+                  )}
+                  <button
+                    onClick={() => {
+                      const span = buildMainSpans(project.cover, project.timeline.mainTrack).find(
+                        (sp) => sp.kind === 'main' && sp.id === selectedMain.id
+                      );
+                      const localStart = span
+                        ? Math.max(0, Math.min(selectedMain.durationMs - 600, Math.round(playheadMs - span.startMs)))
+                        : 0;
+                      const localEnd = Math.min(selectedMain.durationMs, localStart + 2200);
+                      const nextKf: FocusZoomKeyframe = {
+                        id: `zf_${Date.now().toString(36)}`,
+                        startMs: localStart,
+                        endMs: Math.max(localStart + 400, localEnd),
+                        zoom: 1.8,
+                        centerX: 0.5,
+                        centerY: 0.5,
+                        transitionMs: 320,
+                      };
+                      updateMainClip(selectedMain.id, {
+                        zoomKeyframes: [...(selectedMain.zoomKeyframes ?? []), nextKf],
+                      });
+                    }}
+                    className="px-2 py-0.5 rounded bg-[#222226] hover:bg-[#2d2d34] border border-[#34343c] text-[10px] text-zinc-200 flex items-center gap-1 transition"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{bi('加聚焦点', 'Add Zoom')}</span>
+                  </button>
+                </div>
               </div>
               {(selectedMain.zoomKeyframes ?? []).length === 0 ? (
                 <div className="text-[10px] text-zinc-500">
