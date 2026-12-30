@@ -412,7 +412,8 @@ input[type="checkbox"] {
   :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#28282d\],
   :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#282830\],
   :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-white\/10,
-  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-white\/15 {
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-white\/15,
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).divide-\[\#202026\] > :not(:last-child) {
     border-color: var(--border-subtle);
   }
 
@@ -578,6 +579,11 @@ input[type="checkbox"] {
   :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:text-amber-100:hover,
   :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:text-amber-200:hover {
     color: #92400e;
+  }
+
+  :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-amber-500\/40 {
+    background-color: rgba(254, 243, 199, 0.94);
+    color: #78350f;
   }
 
   :where([data-theme="light"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-emerald-100,

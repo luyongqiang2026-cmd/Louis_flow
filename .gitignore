@@ -6,6 +6,10 @@ build/
 out/
 *.local
 *.tsbuildinfo
+docs-site/node_modules/
+docs-site/package-lock.json
+docs-site/.vitepress/cache/
+docs-site/.vitepress/dist/
 
 # Rust 与 Tauri 构建产物
 target/

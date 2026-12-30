@@ -100,9 +100,13 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   );
   const addMarkerAtPlayhead = useProjectStore((s) => s.addMarkerAtPlayhead);
   const addRangeMarker = useProjectStore((s) => s.addRangeMarker);
+  const updateMarker = useProjectStore((s) => s.updateMarker);
   const deleteMarker = useProjectStore((s) => s.deleteMarker);
   const clearMarkers = useProjectStore((s) => s.clearMarkers);
   const alignMainTrackToMarkers = useProjectStore((s) => s.alignMainTrackToMarkers);
+
+  const [editingMarkerId, setEditingMarkerId] = useState<string | null>(null);
+  const [markerDraft, setMarkerDraft] = useState('');
   const getTotalDurationMs = useProjectStore((s) => s.getTotalDurationMs);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -923,7 +927,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
           style={{ width: TRACK_HEADER_W }}
           className="shrink-0 bg-[#161618] border-r border-[#252529] flex flex-col"
         >
-          <div className="h-6 border-b border-[#252529] px-2 flex items-center text-[9px] text-zinc-500">
+          <div className="h-7 border-b border-[#252529] px-2 flex items-center text-[9px] text-zinc-500">
             {bi('Ctrl+滚轮缩放', 'Ctrl+Wheel Zoom')}
           </div>
           <div className="h-[34px] border-b border-[#222226] px-2.5 flex items-center gap-1.5 text-[11px] text-zinc-300">
@@ -959,13 +963,13 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             <div
               onPointerDown={handleRulerPointerDown}
               onPointerMove={handleRulerPointerMove}
-              className="h-6 border-b border-[#252529] bg-[#161618] relative cursor-ew-resize"
+              className="h-7 border-b border-[#252529] bg-[#161618] relative cursor-ew-resize"
             >
               {ticks.map((ms) => (
                 <div
                   key={ms}
                   style={{ left: msToPx(ms) }}
-                  className="absolute top-0 bottom-0 border-l border-[#2e3545] pl-1 text-[10px] text-zinc-500 tabular-nums pt-0.5 pointer-events-none"
+                  className="absolute top-0 bottom-0 border-l border-[#2e3545] pl-1 text-[9px] leading-none text-zinc-500 tabular-nums pt-0.5 pointer-events-none"
                 >
                   {formatRulerTick(ms)}
                 </div>
@@ -994,23 +998,58 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                   className="absolute top-0 bottom-0 w-0.5 bg-indigo-400 pointer-events-none"
                 />
               )}
-              {/* 时间轴标记点与范围标记（单击跳转，双击删除，范围标记右键设为导出 I/O） */}
+              {/* 时间轴标记点与范围标记（范围标记支持左右拖拽伸缩、平移、双击改名、右键设导出区间） */}
               {(project.timeline.markers ?? []).map((m) => {
                 const isRange = typeof m.endMs === 'number' && m.endMs > m.timeMs + 100;
                 if (isRange) {
                   const left = msToPx(m.timeMs);
-                  const width = Math.max(12, msToPx(m.endMs! - m.timeMs));
-                  return (
-                    <button
-                      key={m.id}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
+                  const width = Math.max(24, msToPx(m.endMs! - m.timeMs));
+                  const isEditing = editingMarkerId === m.id;
+                  const startDragRange = (
+                    e: React.PointerEvent,
+                    mode: 'move' | 'left' | 'right'
+                  ) => {
+                    e.stopPropagation();
+                    if (e.button !== 0 || isEditing) return;
+                    const startX = e.clientX;
+                    const origStart = m.timeMs;
+                    const origEnd = m.endMs!;
+                    let moved = false;
+                    const onMove = (ev: PointerEvent) => {
+                      const dx = ev.clientX - startX;
+                      if (Math.abs(dx) > 3) moved = true;
+                      if (!moved) return;
+                      const deltaMs = Math.round((dx / Math.max(1, pxPerSecond)) * 1000);
+                      if (mode === 'left') {
+                        const nextStart = Math.max(0, Math.min(origEnd - 250, origStart + deltaMs));
+                        updateMarker(m.id, { timeMs: nextStart });
+                      } else if (mode === 'right') {
+                        const nextEnd = Math.max(origStart + 250, origEnd + deltaMs);
+                        updateMarker(m.id, { endMs: nextEnd });
+                      } else {
+                        const spanLen = origEnd - origStart;
+                        const nextStart = Math.max(0, origStart + deltaMs);
+                        updateMarker(m.id, { timeMs: nextStart, endMs: nextStart + spanLen });
+                      }
+                    };
+                    const onUp = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                      if (!moved && mode === 'move') {
                         setPlayheadMs(m.timeMs);
-                      }}
+                      }
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                  };
+                  return (
+                    <div
+                      key={m.id}
+                      onPointerDown={(e) => startDragRange(e, 'move')}
                       onDoubleClick={(e) => {
                         e.stopPropagation();
-                        deleteMarker(m.id);
+                        setEditingMarkerId(m.id);
+                        setMarkerDraft(m.label);
                       }}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -1019,11 +1058,58 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                         setExportRangeOut(m.endMs!);
                       }}
                       style={{ left, width }}
-                      title={`${m.label} (${formatRulerTick(m.timeMs)} – ${formatRulerTick(m.endMs!)}) · ${bi('单击跳转 / 双击删除 / 右键设为导出区间', 'Click seek / Double-click delete / Right-click set In-Out')}`}
-                      className="absolute bottom-0.5 h-3.5 rounded-sm bg-amber-500/35 border border-amber-400/80 text-[8px] leading-none text-amber-100 px-1 truncate text-left hover:bg-amber-500/55 transition z-20"
+                      title={`${m.label} (${formatRulerTick(m.timeMs)} – ${formatRulerTick(m.endMs!)}) · ${bi('拖拽平移或伸缩边缘 / 双击改名 / 右键设为导出区间', 'Drag to move or resize / Double-click rename / Right-click set In-Out')}`}
+                      className="group absolute bottom-0 h-3 rounded-xs bg-amber-500/40 border border-amber-500/80 text-[8px] leading-none text-amber-100 flex items-center hover:bg-amber-500/55 transition z-20 cursor-grab active:cursor-grabbing select-none"
                     >
-                      {m.label}
-                    </button>
+                      <div
+                        onPointerDown={(e) => startDragRange(e, 'left')}
+                        className="w-1.5 h-full shrink-0 cursor-ew-resize hover:bg-amber-300/70"
+                      />
+                      {isEditing ? (
+                        <input
+                          autoFocus
+                          value={markerDraft}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onChange={(e) => setMarkerDraft(e.target.value)}
+                          onBlur={() => {
+                            const nextLabel = markerDraft.trim();
+                            if (nextLabel) updateMarker(m.id, { label: nextLabel });
+                            setEditingMarkerId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter') {
+                              const nextLabel = markerDraft.trim();
+                              if (nextLabel) updateMarker(m.id, { label: nextLabel });
+                              setEditingMarkerId(null);
+                            } else if (e.key === 'Escape') {
+                              setEditingMarkerId(null);
+                            }
+                          }}
+                          className="flex-1 min-w-0 bg-[#111113] text-zinc-100 px-1 text-[9px] outline-none rounded-xs"
+                        />
+                      ) : (
+                        <span className="flex-1 min-w-0 truncate px-0.5 font-medium">{m.label}</span>
+                      )}
+                      {!isEditing && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteMarker(m.id);
+                          }}
+                          title={bi('删除范围标记', 'Delete range marker')}
+                          className="opacity-0 group-hover:opacity-100 px-0.5 text-amber-200 hover:text-rose-300 transition shrink-0"
+                        >
+                          ×
+                        </button>
+                      )}
+                      <div
+                        onPointerDown={(e) => startDragRange(e, 'right')}
+                        className="w-1.5 h-full shrink-0 cursor-ew-resize hover:bg-amber-300/70"
+                      />
+                    </div>
                   );
                 }
                 return (

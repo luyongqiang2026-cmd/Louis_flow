@@ -1,27 +1,52 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
-import { AiAlignModal } from './components/AiAlignModal';
-import { AiCommandModal } from './components/AiCommandModal';
-import { CreatorWidgetsModal } from './components/CreatorWidgetsModal';
-import { CueStudioModal } from './components/CueStudioModal';
-import { ExportModal } from './components/ExportModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MediaBin } from './components/MediaBin';
-import { PasteAttributesModal } from './components/PasteAttributesModal';
 import { PreviewCanvas } from './components/PreviewCanvas';
-import { RecordStudioModal } from './components/RecordStudioModal';
-import { SettingsModal } from './components/SettingsModal';
-import { ShortcutsModal } from './components/ShortcutsModal';
-import { TemplateModal } from './components/TemplateModal';
 import { Timeline } from './components/Timeline';
-import { TitleCardModal } from './components/TitleCardModal';
 import { TopToolbar } from './components/TopToolbar';
-import { TtsStudioModal } from './components/TtsStudioModal';
 import { usePlaybackEngine } from './hooks/usePlaybackEngine';
 import { executeAgentCommand, type AgentCommandPayload } from './lib/commandBus';
+
+const AiAlignModal = lazy(() =>
+  import('./components/AiAlignModal').then((m) => ({ default: m.AiAlignModal }))
+);
+const AiCommandModal = lazy(() =>
+  import('./components/AiCommandModal').then((m) => ({ default: m.AiCommandModal }))
+);
+const CreatorWidgetsModal = lazy(() =>
+  import('./components/CreatorWidgetsModal').then((m) => ({ default: m.CreatorWidgetsModal }))
+);
+const CueStudioModal = lazy(() =>
+  import('./components/CueStudioModal').then((m) => ({ default: m.CueStudioModal }))
+);
+const ExportModal = lazy(() =>
+  import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
+);
+const PasteAttributesModal = lazy(() =>
+  import('./components/PasteAttributesModal').then((m) => ({ default: m.PasteAttributesModal }))
+);
+const RecordStudioModal = lazy(() =>
+  import('./components/RecordStudioModal').then((m) => ({ default: m.RecordStudioModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const ShortcutsModal = lazy(() =>
+  import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
+const TemplateModal = lazy(() =>
+  import('./components/TemplateModal').then((m) => ({ default: m.TemplateModal }))
+);
+const TitleCardModal = lazy(() =>
+  import('./components/TitleCardModal').then((m) => ({ default: m.TitleCardModal }))
+);
+const TtsStudioModal = lazy(() =>
+  import('./components/TtsStudioModal').then((m) => ({ default: m.TtsStudioModal }))
+);
 import { useI18n } from './lib/i18n';
 import {
   backend,
@@ -643,71 +668,97 @@ export default function App() {
 
       <Timeline onOpenAiAlign={() => setAiAlignOpen(true)} />
 
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsTab}
-        onClose={() => setSettingsOpen(false)}
-      />
-      <AiAlignModal
-        open={aiAlignOpen}
-        onClose={() => setAiAlignOpen(false)}
-        onOpenWhisperSettings={() => {
-          setSettingsTab('whisper');
-          setSettingsOpen(true);
-        }}
-      />
-      <CueStudioModal
-        open={cueStudioOpen}
-        onClose={() => setCueStudioOpen(false)}
-      />
-      <TtsStudioModal
-        open={ttsOpen}
-        onClose={() => setTtsOpen(false)}
-      />
-      <RecordStudioModal
-        open={recordOpen}
-        onClose={() => setRecordOpen(false)}
-        onOpenSettings={() => {
-          setSettingsTab('ffmpeg');
-          setSettingsOpen(true);
-        }}
-        onOpenFaceSwapSettings={() => {
-          setSettingsTab('faceswap');
-          setSettingsOpen(true);
-        }}
-      />
-      <ExportModal
-        open={exportOpen}
-        onClose={() => setExportOpen(false)}
-        onOpenSettings={() => {
-          setSettingsTab('ffmpeg');
-          setSettingsOpen(true);
-        }}
-      />
-      <TemplateModal
-        open={templatesOpen}
-        onClose={() => setTemplatesOpen(false)}
-      />
-      <ShortcutsModal
-        open={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-      />
-      <TitleCardModal
-        open={titleCardOpen}
-        onClose={() => setTitleCardOpen(false)}
-      />
-      <CreatorWidgetsModal
-        open={widgetsOpen}
-        onClose={() => setWidgetsOpen(false)}
-      />
-      <PasteAttributesModal
-        open={pasteAttributesOpen}
-        onClose={() => setPasteAttributesOpen(false)}
-      />
-      <AiCommandModal
-        open={aiCommandOpen}
-        onClose={() => setAiCommandOpen(false)}
-      />
+      <Suspense fallback={null}>
+        {settingsOpen && (
+          <SettingsModal
+            open={settingsOpen}
+            initialTab={settingsTab}
+            onClose={() => setSettingsOpen(false)}
+          />
+        )}
+        {aiAlignOpen && (
+          <AiAlignModal
+            open={aiAlignOpen}
+            onClose={() => setAiAlignOpen(false)}
+            onOpenWhisperSettings={() => {
+              setSettingsTab('whisper');
+              setSettingsOpen(true);
+            }}
+          />
+        )}
+        {cueStudioOpen && (
+          <CueStudioModal
+            open={cueStudioOpen}
+            onClose={() => setCueStudioOpen(false)}
+          />
+        )}
+        {ttsOpen && (
+          <TtsStudioModal
+            open={ttsOpen}
+            onClose={() => setTtsOpen(false)}
+          />
+        )}
+        {recordOpen && (
+          <RecordStudioModal
+            open={recordOpen}
+            onClose={() => setRecordOpen(false)}
+            onOpenSettings={() => {
+              setSettingsTab('ffmpeg');
+              setSettingsOpen(true);
+            }}
+            onOpenFaceSwapSettings={() => {
+              setSettingsTab('faceswap');
+              setSettingsOpen(true);
+            }}
+          />
+        )}
+        {exportOpen && (
+          <ExportModal
+            open={exportOpen}
+            onClose={() => setExportOpen(false)}
+            onOpenSettings={() => {
+              setSettingsTab('ffmpeg');
+              setSettingsOpen(true);
+            }}
+          />
+        )}
+        {templatesOpen && (
+          <TemplateModal
+            open={templatesOpen}
+            onClose={() => setTemplatesOpen(false)}
+          />
+        )}
+        {shortcutsOpen && (
+          <ShortcutsModal
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+          />
+        )}
+        {titleCardOpen && (
+          <TitleCardModal
+            open={titleCardOpen}
+            onClose={() => setTitleCardOpen(false)}
+          />
+        )}
+        {widgetsOpen && (
+          <CreatorWidgetsModal
+            open={widgetsOpen}
+            onClose={() => setWidgetsOpen(false)}
+          />
+        )}
+        {pasteAttributesOpen && (
+          <PasteAttributesModal
+            open={pasteAttributesOpen}
+            onClose={() => setPasteAttributesOpen(false)}
+          />
+        )}
+        {aiCommandOpen && (
+          <AiCommandModal
+            open={aiCommandOpen}
+            onClose={() => setAiCommandOpen(false)}
+          />
+        )}
+      </Suspense>
 
       {/* 全局悬浮消息提示 */}
       {toast && (

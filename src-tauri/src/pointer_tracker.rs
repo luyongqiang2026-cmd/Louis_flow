@@ -10,10 +10,11 @@ use crate::models::PointerEventRecord;
 
 /**
  * Windows 屏幕录制指针轨迹与点击事件采集器
- * 在录制期间以 ~60Hz 轮询鼠标位置与左右键按下边沿（零额外依赖，仅调用 user32），
- * 落盘为 pointer_events.json，供停止录制后由前端 AutoZoom 规划器自动生成平滑聚焦缩放关键帧。
- *
- * 仅记录坐标与点击时刻，不记录任何键盘输入字符（隐私安全，参考 DogSC 设计）。
+ * 在录制期间以 ~60Hz 轮询鼠标位置与左右键按下边沿（零额外依赖，仅调用 user32）：
+ * - 通过 MonitorFromPoint + GetMonitorInfoW 获取指针所在显示器的真实边界矩形，
+ *   完整兼容多显示器（含负坐标副屏）与高 DPI 缩放；
+ * - 落盘为 pointer_events.json，供停止录制后由前端 AutoZoom 规划器生成平滑聚焦缩放关键帧；
+ * - 仅记录坐标与点击时刻，绝不记录任何键盘输入字符（隐私安全）。
  */
 
 struct TrackerHandle {
@@ -37,16 +38,36 @@ mod win_pointer {
         pub y: i32,
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct Rect {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
+
+    #[repr(C)]
+    pub struct MonitorInfo {
+        pub cb_size: u32,
+        pub rc_monitor: Rect,
+        pub rc_work: Rect,
+        pub dw_flags: u32,
+    }
+
     pub const VK_LBUTTON: i32 = 0x01;
     pub const VK_RBUTTON: i32 = 0x02;
     pub const SM_CXSCREEN: i32 = 0;
     pub const SM_CYSCREEN: i32 = 1;
+    pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
     #[link(name = "user32")]
     extern "system" {
         pub fn GetCursorPos(lp_point: *mut Point) -> i32;
         pub fn GetAsyncKeyState(v_key: i32) -> i16;
         pub fn GetSystemMetrics(n_index: i32) -> i32;
+        pub fn MonitorFromPoint(pt: Point, dw_flags: u32) -> isize;
+        pub fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MonitorInfo) -> i32;
     }
 
     pub fn sample_cursor_and_buttons() -> Option<(f32, f32, bool, bool)> {
@@ -55,10 +76,53 @@ mod win_pointer {
             if GetCursorPos(&mut pt) == 0 {
                 return None;
             }
-            let sw = GetSystemMetrics(SM_CXSCREEN).max(1) as f32;
-            let sh = GetSystemMetrics(SM_CYSCREEN).max(1) as f32;
-            let nx = (pt.x as f32 / sw).clamp(0.0, 1.0);
-            let ny = (pt.y as f32 / sh).clamp(0.0, 1.0);
+            // 优先使用光标当前所在显示器的真实边界（兼容多显示器、负坐标副屏与高 DPI）
+            let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let (origin_x, origin_y, sw, sh) = if hmon != 0 {
+                let mut info = MonitorInfo {
+                    cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                    rc_monitor: Rect {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    },
+                    rc_work: Rect {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    },
+                    dw_flags: 0,
+                };
+                if GetMonitorInfoW(hmon, &mut info) != 0 {
+                    let mw = (info.rc_monitor.right - info.rc_monitor.left).max(1) as f32;
+                    let mh = (info.rc_monitor.bottom - info.rc_monitor.top).max(1) as f32;
+                    (
+                        info.rc_monitor.left as f32,
+                        info.rc_monitor.top as f32,
+                        mw,
+                        mh,
+                    )
+                } else {
+                    (
+                        0.0,
+                        0.0,
+                        GetSystemMetrics(SM_CXSCREEN).max(1) as f32,
+                        GetSystemMetrics(SM_CYSCREEN).max(1) as f32,
+                    )
+                }
+            } else {
+                (
+                    0.0,
+                    0.0,
+                    GetSystemMetrics(SM_CXSCREEN).max(1) as f32,
+                    GetSystemMetrics(SM_CYSCREEN).max(1) as f32,
+                )
+            };
+
+            let nx = ((pt.x as f32 - origin_x) / sw).clamp(0.0, 1.0);
+            let ny = ((pt.y as f32 - origin_y) / sh).clamp(0.0, 1.0);
             let l_down = (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000) != 0;
             let r_down = (GetAsyncKeyState(VK_RBUTTON) as u16 & 0x8000) != 0;
             Some((nx, ny, l_down, r_down))
@@ -73,7 +137,8 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
     #[cfg(target_os = "windows")]
     {
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let events: Arc<Mutex<Vec<PointerEventRecord>>> = Arc::new(Mutex::new(Vec::with_capacity(512)));
+        let events: Arc<Mutex<Vec<PointerEventRecord>>> =
+            Arc::new(Mutex::new(Vec::with_capacity(512)));
         let flag_clone = Arc::clone(&stop_flag);
         let events_clone = Arc::clone(&events);
         let start_time = Instant::now();
@@ -114,7 +179,10 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
                         }
                         // 对移动事件节流（距离超过 1.2% 且间隔 >= 90ms），保持文件体积小巧
                         let moved = (nx - last_x).abs() > 0.012 || (ny - last_y).abs() > 0.012;
-                        if moved && elapsed_ms.saturating_sub(last_move_ms) >= 90 && list.len() < 12_000 {
+                        if moved
+                            && elapsed_ms.saturating_sub(last_move_ms) >= 90
+                            && list.len() < 12_000
+                        {
                             list.push(PointerEventRecord {
                                 time_ms: elapsed_ms,
                                 x: nx,
@@ -173,11 +241,7 @@ pub fn stop_and_save(expected_session_id: Option<&str>) -> Vec<PointerEventRecor
     if let Some(h) = handle {
         h.stop_flag.store(true, Ordering::Relaxed);
         let _ = h.join_handle.join();
-        return h
-            .events
-            .lock()
-            .map(|v| v.clone())
-            .unwrap_or_default();
+        return h.events.lock().map(|v| v.clone()).unwrap_or_default();
     }
     Vec::new()
 }

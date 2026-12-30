@@ -23,25 +23,29 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
       title: bi('播放与时间轴导航', 'Playback & Navigation'),
       items: [
         { keys: 'Space / K', desc: bi('播放 / 暂停', 'Play / Pause') },
-        { keys: 'J / L', desc: bi('快退 2 秒 / 快进 2 秒', 'Jump Back / Forward 2s') },
+        { keys: 'J / L', desc: bi('快退 3 秒 / 快进 3 秒', 'Jump Back / Forward 3s') },
         { keys: '← / →', desc: bi('逐帧微调（±1 帧）', 'Step ±1 Frame') },
         { keys: 'Shift + ← / →', desc: bi('微调 ±1 秒', 'Jump ±1 Second') },
         { keys: 'Ctrl + 滚轮', desc: bi('以光标为中心缩放时间轴', 'Zoom Timeline at Cursor') },
       ],
     },
     {
-      title: bi('剪辑与区间试导出', 'Editing & Range Export'),
+      title: bi('高效剪辑、标记与区间试导出', 'Editing, Markers & Range Export'),
       items: [
         { keys: 'S / Ctrl + B', desc: bi('在指针处分割选中片段', 'Split Selected Clip at Playhead') },
-        { keys: 'M', desc: bi('在播放指针处打标记点（可一键按标记翻页）', 'Add Timeline Marker at Playhead') },
+        { keys: 'Q / W', desc: bi('修剪选中片段开头 / 结尾至播放头', 'Trim Clip Start / End to Playhead') },
+        { keys: 'M / Shift + M', desc: bi('添加点标记 / 添加范围标记（可拖拽边缘、双击改名）', 'Add Point / Range Marker (drag edges, double-click rename)') },
         { keys: 'I / O', desc: bi('标记区间试导出入点 / 出点', 'Set Export Range In / Out') },
+        { keys: 'Ctrl + Shift + C / V', desc: bi('复制片段属性 / 打开选择性粘贴属性弹窗', 'Copy / Paste Clip Attributes') },
         { keys: 'Alt + 拖拽', desc: bi('临时关闭时间轴磁吸对齐', 'Temporarily Bypass Snapping') },
         { keys: 'Delete', desc: bi('删除当前选中片段/标注/字幕', 'Delete Selected Item') },
       ],
     },
     {
-      title: bi('素材、工程与历史', 'Media, Project & History'),
+      title: bi('AI 助手、素材与工程历史', 'AI Assistant, Media & History'),
       items: [
+        { keys: 'Ctrl + K', desc: bi('呼出内置 AI 快捷指令面板与本地 MCP 桥接', 'Open AI Command Palette & MCP Bridge') },
+        { keys: 'Ctrl + D', desc: bi('复制选中的主轨道片段', 'Duplicate Selected Main Clip') },
         { keys: 'Ctrl + V', desc: bi('粘贴剪贴板截图并直接插入主轨道', 'Paste Clipboard Screenshot to Main Track') },
         { keys: 'Ctrl + S', desc: bi('保存当前工程', 'Save Project') },
         { keys: 'Ctrl + Z / Y', desc: bi('撤销 / 重做', 'Undo / Redo') },
