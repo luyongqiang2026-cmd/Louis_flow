@@ -6,6 +6,7 @@ export default defineConfig({
   lang: 'zh-CN',
   base: '/Louis_flow/',
   cleanUrls: true,
+  appearance: 'dark',
   head: [
     ['link', { rel: 'icon', type: 'image/png', href: '/Louis_flow/logo.png' }],
   ],
@@ -16,6 +17,7 @@ export default defineConfig({
       { text: '快速上手', link: '/guide/getting-started' },
       { text: '核心功能', link: '/guide/features' },
       { text: 'AI 与 MCP 桥接', link: '/guide/mcp' },
+      { text: '下载 v0.2.0', link: 'https://github.com/luyongqiang2026-cmd/Louis_flow/releases/latest' },
     ],
     sidebar: [
       {
