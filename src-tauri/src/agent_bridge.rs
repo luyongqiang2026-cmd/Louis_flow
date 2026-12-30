@@ -1,19 +1,22 @@
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
 
 /**
  * 本地 MCP / AI Agent HTTP 桥接服务（参考 DogSC AgentBridgeServer / dogsc-mcp）
  * 仅监听本机回环地址 127.0.0.1:47321，零外部依赖（纯 std::net::TcpListener），
- * 为外部 AI Agent（Codex / Claude Code / Antigravity / 自定义 MCP Wrapper）提供统一的工具发现与命令执行入口：
+ * 为外部 AI Agent（Codex / Claude Code / Antigravity / scripts/louisflow-mcp.mjs）提供统一入口：
  * - GET  /health   健康检查
  * - GET  /tools    列出可用时间轴编辑工具清单
- * - POST /command  投递 JSON 命令并通过 Tauri 事件 "agent-command" 转发给前端命令总线执行
+ * - POST /command  投递 JSON 命令并同步等待前端命令总线返回执行结果（超时 5 秒）
  */
 
 pub const DEFAULT_BRIDGE_PORT: u16 = 47321;
@@ -38,6 +41,25 @@ fn state() -> &'static Mutex<Option<BridgeHandle>> {
     STATE.get_or_init(|| Mutex::new(None))
 }
 
+fn pending_replies() -> &'static Mutex<HashMap<String, mpsc::SyncSender<serde_json::Value>>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, mpsc::SyncSender<serde_json::Value>>>> =
+        OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 由前端命令总线执行完成后回传真实结果，唤醒正在等待的 HTTP 请求
+pub fn resolve_command_result(request_id: &str, result: serde_json::Value) -> bool {
+    let tx = pending_replies()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(request_id));
+    if let Some(sender) = tx {
+        sender.send(result).is_ok()
+    } else {
+        false
+    }
+}
+
 fn tool_catalog_json() -> String {
     serde_json::json!({
         "protocol": "louisflow-mcp-bridge-v1",
@@ -54,6 +76,7 @@ fn tool_catalog_json() -> String {
             { "name": "set_aspect_ratio", "description": "Change canvas aspect ratio (16:9, 9:16, 4:3, 3:4)", "args": { "aspectRatio": "string" } },
             { "name": "auto_zoom", "description": "Generate smooth AutoZoom keyframes on selected clip from recorded clicks" },
             { "name": "add_subtitle", "description": "Add subtitle item at current playhead", "args": { "text": "string", "durationMs": "number?" } },
+            { "name": "get_project_summary", "description": "Get structured summary of current project timeline" },
             { "name": "undo", "description": "Undo last timeline edit" },
             { "name": "redo", "description": "Redo last undone timeline edit" }
         ]
@@ -70,8 +93,8 @@ fn write_http_json(stream: &mut TcpStream, status: &str, body: &str) {
 }
 
 fn handle_client(mut stream: TcpStream, app: &AppHandle) {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-    let mut buf = [0u8; 16_384];
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buf = [0u8; 32_768];
     let n = match stream.read(&mut buf) {
         Ok(n) if n > 0 => n,
         _ => return,
@@ -99,13 +122,42 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
         ("POST", "/command") => {
             let body_str = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
             match serde_json::from_str::<serde_json::Value>(body_str.trim()) {
-                Ok(cmd) => {
+                Ok(mut cmd) => {
+                    let request_id = Uuid::new_v4().to_string();
+                    if let Some(obj) = cmd.as_object_mut() {
+                        obj.insert(
+                            "requestId".to_string(),
+                            serde_json::Value::String(request_id.clone()),
+                        );
+                    }
+                    let (tx, rx) = mpsc::sync_channel::<serde_json::Value>(1);
+                    if let Ok(mut map) = pending_replies().lock() {
+                        map.insert(request_id.clone(), tx);
+                    }
                     let _ = app.emit("agent-command", &cmd);
-                    let ok = serde_json::json!({ "ok": true, "dispatched": true }).to_string();
-                    write_http_json(&mut stream, "200 OK", &ok);
+
+                    match rx.recv_timeout(Duration::from_secs(5)) {
+                        Ok(reply) => {
+                            let body = reply.to_string();
+                            write_http_json(&mut stream, "200 OK", &body);
+                        }
+                        Err(_) => {
+                            if let Ok(mut map) = pending_replies().lock() {
+                                map.remove(&request_id);
+                            }
+                            let timeout = serde_json::json!({
+                                "ok": false,
+                                "error": "Timed out waiting for LouisFlow UI response (5s)"
+                            })
+                            .to_string();
+                            write_http_json(&mut stream, "504 Gateway Timeout", &timeout);
+                        }
+                    }
                 }
                 Err(e) => {
-                    let err = serde_json::json!({ "ok": false, "error": format!("Invalid JSON: {e}") }).to_string();
+                    let err =
+                        serde_json::json!({ "ok": false, "error": format!("Invalid JSON: {e}") })
+                            .to_string();
                     write_http_json(&mut stream, "400 Bad Request", &err);
                 }
             }
@@ -150,13 +202,17 @@ pub fn start(app: AppHandle, port: u16) -> Result<AgentBridgeStatus, String> {
         while !flag_clone.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    handle_client(stream, &app);
+                    let app_clone = app.clone();
+                    // 独立线程处理，避免等待前端回传期间阻塞健康检查或其他请求
+                    std::thread::spawn(move || {
+                        handle_client(stream, &app_clone);
+                    });
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    std::thread::sleep(Duration::from_millis(60));
                 }
                 Err(_) => {
-                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    std::thread::sleep(Duration::from_millis(120));
                 }
             }
         }
@@ -177,6 +233,9 @@ pub fn stop() -> AgentBridgeStatus {
     if let Some(h) = existing {
         h.stop_flag.store(true, Ordering::Relaxed);
         let _ = h.join_handle.join();
+    }
+    if let Ok(mut map) = pending_replies().lock() {
+        map.clear();
     }
     get_status()
 }

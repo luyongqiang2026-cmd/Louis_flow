@@ -145,6 +145,7 @@ interface EditorState {
   /** 当前时间轴指针位置（毫秒） */
   playheadMs: number;
   isPlaying: boolean;
+  mutePreviewAudio: boolean;
   /** 时间轴缩放（每秒像素数） */
   pxPerSecond: number;
   selection: Selection;
@@ -180,6 +181,7 @@ interface EditorState {
   // 播放与视图控制
   setPlayheadMs: (ms: number) => void;
   setIsPlaying: (playing: boolean) => void;
+  setMutePreviewAudio: (muted: boolean) => void;
   setPxPerSecond: (px: number) => void;
   setSelection: (sel: Selection) => void;
   toggleSnap: () => void;
@@ -334,6 +336,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   pendingSnapshot: null,
   playheadMs: 0,
   isPlaying: false,
+  mutePreviewAudio: false,
   pxPerSecond: 48,
   selection: { kind: 'none' },
   snapEnabled: true,
@@ -450,6 +453,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
 
   setPlayheadMs: (ms) => set({ playheadMs: Math.max(0, ms) }),
   setIsPlaying: (playing) => set({ isPlaying: playing }),
+  setMutePreviewAudio: (muted) => set({ mutePreviewAudio: muted }),
   setPxPerSecond: (px) => set({ pxPerSecond: Math.max(8, Math.min(240, Math.round(px))) }),
   setSelection: (sel) => set({ selection: sel }),
 

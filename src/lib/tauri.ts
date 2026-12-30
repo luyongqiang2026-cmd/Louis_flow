@@ -298,6 +298,8 @@ export const backend = {
     invoke<AgentBridgeStatus>('cmd_agent_bridge_status'),
   toggleAgentBridge: (enabled: boolean, port?: number) =>
     invoke<AgentBridgeStatus>('cmd_agent_bridge_toggle', { enabled, port }),
+  replyAgentCommand: (requestId: string, result: unknown) =>
+    invoke<boolean>('cmd_agent_bridge_reply', { requestId, result }),
   detectFaceSwapHardware: () =>
     invoke<FaceSwapHardwareReport>('cmd_detect_faceswap_hardware'),
   getFaceSwapConfig: () => invoke<FaceSwapConfig>('cmd_get_faceswap_config'),

@@ -607,6 +607,133 @@ fn run_ffmpeg_export(
 
     emit(1.0, &format!("正在编排渲染管线（编码器：{encoder}）..."), false);
 
+    // 0. 查询/预渲染片段级 SHA-256 缓存（命中时跳过 zoompan/局部放大/变速 等重计算滤镜）
+    let mut resolved_segs: Vec<RenderVideoSegment> = Vec::with_capacity(video_segs.len());
+    let mut cache_hits = 0usize;
+    let mut cache_stored = 0usize;
+    let temp_cache_dir = tempfile::tempdir().ok();
+    for (idx, seg) in video_segs.into_iter().enumerate() {
+        let zoom_json = serde_json::to_string(&seg.zoom_keyframes).unwrap_or_default();
+        let motion_key = format!("{:?}", seg.motion);
+        let fp = crate::export_cache::compute_segment_fingerprint(
+            &seg.path,
+            seg.is_video,
+            seg.trim_in_ms,
+            seg.duration_ms + seg.transition_ms,
+            seg.speed,
+            &motion_key,
+            &zoom_json,
+            width,
+            height,
+            fps,
+            encoder,
+        );
+        if let Some(cached_path) = crate::export_cache::lookup_cached_segment(&fp) {
+            cache_hits += 1;
+            resolved_segs.push(RenderVideoSegment {
+                path: cached_path.to_string_lossy().to_string(),
+                is_video: true,
+                trim_in_ms: 0,
+                motion: MotionPreset::None,
+                speed: 1.0,
+                zoom_keyframes: Vec::new(),
+                duration_ms: seg.duration_ms,
+                transition_type: seg.transition_type,
+                transition_ms: seg.transition_ms,
+                transition_sfx: seg.transition_sfx,
+            });
+            continue;
+        }
+        // 对包含局部放大或视频变速的耗时片段做一次独立预渲染并写入指纹缓存（静态 zoompan 运镜仍走主滤镜图保持逐帧一致）
+        let heavy_segment = seg.motion == MotionPreset::None
+            && (!seg.zoom_keyframes.is_empty() || (seg.is_video && (seg.speed - 1.0).abs() >= 0.01));
+        if heavy_segment {
+            if let Some(tdir) = temp_cache_dir.as_ref() {
+                let tmp_out = tdir.path().join(format!("seg_{idx}.mp4"));
+                let seg_dur_s = (seg.duration_ms + seg.transition_ms) as f64 / 1000.0;
+                let mut pre_args: Vec<String> = vec!["-y".into(), "-hide_banner".into()];
+                if seg.is_video {
+                    if seg.trim_in_ms > 0 {
+                        pre_args.push("-ss".into());
+                        pre_args.push(format!("{:.3}", seg.trim_in_ms as f64 / 1000.0));
+                    }
+                    pre_args.push("-i".into());
+                    pre_args.push(seg.path.clone());
+                } else if seg.motion != MotionPreset::None {
+                    pre_args.push("-i".into());
+                    pre_args.push(seg.path.clone());
+                } else {
+                    pre_args.push("-loop".into());
+                    pre_args.push("1".into());
+                    pre_args.push("-framerate".into());
+                    pre_args.push(fps.to_string());
+                    pre_args.push("-t".into());
+                    pre_args.push(format!("{seg_dur_s:.3}"));
+                    pre_args.push("-i".into());
+                    pre_args.push(seg.path.clone());
+                }
+                let mut vf_parts: Vec<String> = vec![format!(
+                    "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+                )];
+                if seg.is_video && (seg.speed - 1.0).abs() >= 0.01 {
+                    vf_parts.push(format!("setpts=PTS/{:.4}", seg.speed.clamp(0.25, 4.0)));
+                }
+                if let Some(zf) = build_focus_zoom_filter(&seg.zoom_keyframes, width, height) {
+                    vf_parts.push(zf);
+                }
+                vf_parts.push(format!("fps={fps},format=yuv420p"));
+                pre_args.extend([
+                    "-an".into(),
+                    "-vf".into(),
+                    vf_parts.join(","),
+                    "-t".into(),
+                    format!("{seg_dur_s:.3}"),
+                    "-c:v".into(),
+                    "libx264".into(),
+                    "-preset".into(),
+                    "veryfast".into(),
+                    "-crf".into(),
+                    "18".into(),
+                    "-movflags".into(),
+                    "+faststart".into(),
+                    tmp_out.to_string_lossy().to_string(),
+                ]);
+                if let Ok(out) = hidden_command(ffmpeg_path).args(&pre_args).output() {
+                    if out.status.success() && tmp_out.is_file() {
+                        if let Ok(stored) = crate::export_cache::store_cached_segment(&fp, &tmp_out) {
+                            cache_stored += 1;
+                            resolved_segs.push(RenderVideoSegment {
+                                path: stored.to_string_lossy().to_string(),
+                                is_video: true,
+                                trim_in_ms: 0,
+                                motion: MotionPreset::None,
+                                speed: 1.0,
+                                zoom_keyframes: Vec::new(),
+                                duration_ms: seg.duration_ms,
+                                transition_type: seg.transition_type,
+                                transition_ms: seg.transition_ms,
+                                transition_sfx: seg.transition_sfx,
+                            });
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        resolved_segs.push(seg);
+    }
+    let video_segs = resolved_segs;
+    if cache_hits > 0 || cache_stored > 0 {
+        emit(
+            4.0,
+            &format!(
+                "片段缓存命中 {cache_hits}/{} 段，新建缓存 {cache_stored} 段...",
+                video_segs.len()
+            ),
+            false,
+        );
+    }
+
     let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into()];
 
     // 1. 注册视频/图片输入源（多加 1 个退出转场时长，保证 xfade 后总时长与音频精确对齐）

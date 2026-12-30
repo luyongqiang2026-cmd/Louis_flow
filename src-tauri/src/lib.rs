@@ -473,6 +473,12 @@ async fn cmd_agent_bridge_toggle(
     }
 }
 
+/// 前端命令总线执行完成后回传真实结果给本地 MCP 桥接请求
+#[tauri::command]
+async fn cmd_agent_bridge_reply(request_id: String, result: serde_json::Value) -> AppResult<bool> {
+    Ok(agent_bridge::resolve_command_result(&request_id, result))
+}
+
 /// 检测本机 GPU / 显存 / CPU 算力档位并返回换脸推荐配置
 #[tauri::command]
 async fn cmd_detect_faceswap_hardware() -> AppResult<FaceSwapHardwareReport> {
@@ -833,6 +839,7 @@ pub fn run() {
             cmd_clear_export_cache,
             cmd_agent_bridge_status,
             cmd_agent_bridge_toggle,
+            cmd_agent_bridge_reply,
             cmd_detect_faceswap_hardware,
             cmd_get_faceswap_config,
             cmd_save_faceswap_config,

@@ -183,6 +183,13 @@ export function RecordStudioModal({
   const [autoFaceTrack, setAutoFaceTrack] = useState(true);
   const [mirrorCam, setMirrorCam] = useState(true);
   const [autoMinimize, setAutoMinimize] = useState(true);
+  const [recordKeyHints, setRecordKeyHints] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('louisflow_record_key_hints') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   // 实时轻量美颜参数（直接作用于摄像头 Canvas 管线，预览与录出 MP4 同步生效）
   const [beautyPreset, setBeautyPreset] = useState<BeautyPreset>('off');
@@ -1564,6 +1571,30 @@ export function RecordStudioModal({
                     {bi(
                       '开始录制后 3 秒倒计时并自动最小化主窗口（防遮挡目标窗口）',
                       '3s countdown & auto-minimize main window on start'
+                    )}
+                  </span>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none pt-0.5">
+                  <input
+                    type="checkbox"
+                    disabled={status !== 'idle'}
+                    checked={recordKeyHints}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setRecordKeyHints(next);
+                      try {
+                        localStorage.setItem('louisflow_record_key_hints', next ? '1' : '0');
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="accent-indigo-400"
+                  />
+                  <span>
+                    {bi(
+                      '记录组合快捷键提示（仅 Ctrl / Alt / Win 组合键，不记录普通打字内容）',
+                      'Record shortcut hints HUD (Ctrl/Alt/Win combos only, no typed text)'
                     )}
                   </span>
                 </label>

@@ -6,7 +6,11 @@ export default defineConfig({
   lang: 'zh-CN',
   base: '/Louis_flow/',
   cleanUrls: true,
+  head: [
+    ['link', { rel: 'icon', type: 'image/png', href: '/Louis_flow/logo.png' }],
+  ],
   themeConfig: {
+    logo: '/logo.png',
     nav: [
       { text: '首页', link: '/' },
       { text: '快速上手', link: '/guide/getting-started' },

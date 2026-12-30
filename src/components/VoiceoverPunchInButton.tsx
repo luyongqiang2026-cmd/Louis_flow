@@ -51,6 +51,7 @@ export function VoiceoverPunchInButton() {
   useEffect(() => {
     return () => {
       discardedRef.current = true;
+      useProjectStore.getState().setMutePreviewAudio(false);
       try {
         recorderRef.current?.stop();
       } catch {
@@ -66,6 +67,7 @@ export function VoiceoverPunchInButton() {
     setBusy(true);
     const store = useProjectStore.getState();
     store.setIsPlaying(false);
+    store.setMutePreviewAudio(false);
 
     const rec = recorderRef.current;
     const sid = sessionIdRef.current;
@@ -204,15 +206,17 @@ export function VoiceoverPunchInButton() {
       setRecording(true);
       setBusy(false);
 
-      // 同步开始播放时间轴（供看着画面配音）
+      // 同步静音预览音轨并开始播放时间轴（供看着画面配音且防止串音）
+      store.setMutePreviewAudio(true);
       if (store.getTotalDurationMs() > store.playheadMs + 100) {
         store.setIsPlaying(true);
       }
       store.showToast(
         'info',
-        bi('正在补录旁白：按空格停止并插入，按 Esc 放弃', 'Recording VO: Space to save, Esc to cancel')
+        bi('正在补录旁白（已自动静音原音轨）：按空格停止并插入，按 Esc 放弃', 'Recording VO (audio muted): Space to save, Esc to cancel')
       );
     } catch (err) {
+      store.setMutePreviewAudio(false);
       cleanupMedia();
       if (sessionIdRef.current) {
         backend.recordDiscardSession(sessionIdRef.current).catch(() => {});

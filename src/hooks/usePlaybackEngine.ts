@@ -54,7 +54,7 @@ export function usePlaybackEngine(): void {
       const inRange = playheadMs >= clip.startMs && playheadMs < clip.startMs + dur;
 
       let el = audioPoolRef.current.get(clip.id);
-      if (!inRange || clip.muted || clip.volume <= 0.001 || !playing) {
+      if (!inRange || clip.muted || state.mutePreviewAudio || clip.volume <= 0.001 || !playing) {
         if (el && !el.paused) {
           el.pause();
         }

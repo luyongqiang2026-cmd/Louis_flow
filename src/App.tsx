@@ -69,9 +69,12 @@ export default function App() {
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let unlisten: (() => void) | undefined;
-    listen<AgentCommandPayload>('agent-command', (event) => {
+    listen<AgentCommandPayload & { requestId?: string }>('agent-command', (event) => {
       if (!event.payload?.tool) return;
       const res = executeAgentCommand(event.payload);
+      if (event.payload.requestId) {
+        backend.replyAgentCommand(event.payload.requestId, res).catch(() => {});
+      }
       useProjectStore.getState().showToast(res.ok ? 'success' : 'info', `[MCP] ${res.message}`);
     })
       .then((fn) => {
