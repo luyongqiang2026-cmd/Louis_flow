@@ -360,6 +360,10 @@ export interface ExportRequest {
   encoder: string;
   quality: number;
   exportVerticalCompanion?: boolean;
+  /** 批量导出额外画幅预设（"9:16" | "1:1" | "4:5"） */
+  extraAspects?: Array<'9:16' | '1:1' | '4:5'>;
+  /** 伴随画幅适配模式 */
+  verticalCropMode?: 'blur' | 'followPointer' | 'center';
   /** 可选任务取消标识（供「取消导出」按钮调用 cmd_cancel_job） */
   jobId?: string | null;
   /** 可选局部区间试导出起止毫秒 */
@@ -657,9 +661,11 @@ export interface SpeechPauseGroup {
 /** AI 口头禅/填充词候选 */
 export interface SpeechFillerCandidate {
   wordId: number;
+  endWordId?: number | null;
   text: string;
   startMs: number;
   endMs: number;
+  reason?: string | null;
 }
 
 /** AI 重复重录候选区间 */
@@ -669,6 +675,7 @@ export interface SpeechRepeatCandidate {
   secondFrom: number;
   secondTo: number;
   preview: string;
+  kind?: 'repeat' | 'stutter' | 'retake' | null;
 }
 
 /** 请求 Rust 后端执行口播声学 + Whisper 词级分析 */
@@ -709,3 +716,62 @@ export interface ReviewFrame {
 }
 
 
+
+/** 自动章节：输入的字幕文本单元 */
+export interface ChapterTextUnit {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface ChapterRequest {
+  units: ChapterTextUnit[];
+  totalDurationMs: number;
+  targetChapters?: number | null;
+  minChapterMs?: number | null;
+  maxChapters?: number | null;
+}
+
+export interface GeneratedChapter {
+  startMs: number;
+  endMs: number;
+  title: string;
+  keywords: string[];
+}
+
+export interface ChapterResult {
+  chapters: GeneratedChapter[];
+  timestampsText: string;
+}
+
+/** 智能封面：主轨视频采样源 */
+export interface CoverSource {
+  mediaPath: string;
+  trimInMs: number;
+  trimOutMs: number;
+  timelineOffsetMs: number;
+}
+
+export interface CoverPickRequest {
+  sources: CoverSource[];
+  candidateCount?: number | null;
+  topK?: number | null;
+  width?: number | null;
+}
+
+export interface CoverCandidate {
+  mediaPath: string;
+  sourceTimeMs: number;
+  timelineMs: number;
+  score: number;
+  sharpness: number;
+  brightness: number;
+  contrast: number;
+  dataUrl: string;
+}
+
+export interface SavedCoverFrame {
+  path: string;
+  width?: number | null;
+  height?: number | null;
+}

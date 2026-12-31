@@ -53,9 +53,13 @@ pub struct SpeechPauseGroup {
 #[serde(rename_all = "camelCase")]
 pub struct SpeechFillerCandidate {
     pub word_id: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_word_id: Option<usize>,
     pub text: String,
     pub start_ms: u64,
     pub end_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +70,8 @@ pub struct SpeechRepeatCandidate {
     pub second_from: usize,
     pub second_to: usize,
     pub preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,95 +282,281 @@ fn split_text_to_units(text: &str) -> Vec<String> {
     out
 }
 
+fn normalize_token(text: &str) -> String {
+    text.trim()
+        .trim_matches(|c: char| {
+            c.is_ascii_punctuation()
+                || matches!(c, '，' | '。' | '、' | '！' | '？' | '；' | '：' | '…')
+        })
+        .to_ascii_lowercase()
+}
+
+fn gap_before_ms(words: &[SpeechWord], idx: usize) -> u64 {
+    idx.checked_sub(1)
+        .map(|p| words[idx].start_ms.saturating_sub(words[p].end_ms))
+        .unwrap_or(400)
+}
+
+fn gap_after_ms(words: &[SpeechWord], idx: usize) -> u64 {
+    words
+        .get(idx + 1)
+        .map(|n| n.start_ms.saturating_sub(words[idx].end_ms))
+        .unwrap_or(400)
+}
+
 fn detect_fillers(words: &[SpeechWord]) -> Vec<SpeechFillerCandidate> {
-    const FILLERS: &[&str] = &[
-        "嗯", "呃", "啊", "哦", "额", "呐", "um", "uh", "erm", "hmm", "ah",
+    const SINGLE_FILLERS: &[&str] = &[
+        "嗯", "呃", "啊", "哦", "额", "呐", "唔", "哼", "um", "uh", "uhh", "umm", "erm", "hmm",
+        "ah",
     ];
+    // 词级口头禅短语（按长到短匹配），仅在前后存在明显停顿或紧邻填充音时才标记，避免误伤正常语义表达
+    const PHRASE_FILLERS: &[(&[&str], &str)] = &[
+        (&["呃", "那", "个"], "phrase_filler"),
+        (&["嗯", "那", "个"], "phrase_filler"),
+        (&["那", "个"], "phrase_filler"),
+        (&["那个"], "phrase_filler"),
+        (&["就", "是"], "phrase_filler"),
+        (&["就是"], "phrase_filler"),
+        (&["然", "后"], "phrase_filler"),
+        (&["然后"], "phrase_filler"),
+        (&["you", "know"], "phrase_filler"),
+        (&["i", "mean"], "phrase_filler"),
+        (&["sort", "of"], "phrase_filler"),
+        (&["kind", "of"], "phrase_filler"),
+    ];
+
+    let norm: Vec<String> = words.iter().map(|w| normalize_token(&w.text)).collect();
+    let is_single_filler = |i: usize| -> bool {
+        norm.get(i)
+            .is_some_and(|s| SINGLE_FILLERS.contains(&s.as_str()))
+    };
+
     let mut res = Vec::new();
-    for (idx, w) in words.iter().enumerate() {
-        let clean = w
-            .text
-            .trim()
-            .trim_matches(|c: char| {
-                c.is_ascii_punctuation() || matches!(c, '，' | '。' | '、' | '！' | '？')
-            })
-            .to_ascii_lowercase();
-        if FILLERS.contains(&clean.as_str()) {
-            // 优先标记孤立填充音（前后存在停顿，或处于句首）
-            let gap_before = idx
-                .checked_sub(1)
-                .map(|p| w.start_ms.saturating_sub(words[p].end_ms))
-                .unwrap_or(400);
-            let gap_after = words
-                .get(idx + 1)
-                .map(|n| n.start_ms.saturating_sub(w.end_ms))
-                .unwrap_or(400);
-            if gap_before >= 120 || gap_after >= 120 {
+    let mut i = 0;
+    while i < words.len() {
+        // 1. 优先匹配多词口头禅短语（需前后至少一侧存在 >= 180ms 停顿，或处于句首/句尾）
+        let mut matched_phrase = false;
+        for (pat, reason) in PHRASE_FILLERS {
+            let plen = pat.len();
+            if i + plen <= words.len()
+                && pat.iter().enumerate().all(|(k, p)| norm[i + k] == *p)
+            {
+                let gb = gap_before_ms(words, i);
+                let ga = gap_after_ms(words, i + plen - 1);
+                let adjacent_hesitation =
+                    (i > 0 && is_single_filler(i - 1)) || is_single_filler(i + plen);
+                // 两字中文短语内部不能停顿太长（否则不是同一口头禅）
+                let internal_ok = (0..plen.saturating_sub(1))
+                    .all(|k| words[i + k + 1].start_ms.saturating_sub(words[i + k].end_ms) <= 350);
+                if internal_ok && (gb >= 180 || ga >= 180 || adjacent_hesitation) {
+                    let first = &words[i];
+                    let last = &words[i + plen - 1];
+                    let joined = if pat[0].is_ascii() {
+                        words[i..i + plen]
+                            .iter()
+                            .map(|w| w.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    } else {
+                        words[i..i + plen]
+                            .iter()
+                            .map(|w| w.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("")
+                    };
+                    res.push(SpeechFillerCandidate {
+                        word_id: first.id,
+                        end_word_id: (plen > 1).then_some(last.id),
+                        text: joined,
+                        start_ms: first.start_ms,
+                        end_ms: last.end_ms,
+                        reason: Some((*reason).to_string()),
+                    });
+                    i += plen;
+                    matched_phrase = true;
+                    break;
+                }
+            }
+        }
+        if matched_phrase {
+            continue;
+        }
+
+        // 2. 孤立填充音（前后存在 >= 100ms 停顿，或紧邻其他填充音）
+        if is_single_filler(i) {
+            let gb = gap_before_ms(words, i);
+            let ga = gap_after_ms(words, i);
+            let adj_filler = (i > 0 && is_single_filler(i - 1)) || is_single_filler(i + 1);
+            if gb >= 100 || ga >= 100 || adj_filler {
+                let w = &words[i];
                 res.push(SpeechFillerCandidate {
                     word_id: w.id,
+                    end_word_id: None,
                     text: w.text.clone(),
                     start_ms: w.start_ms,
                     end_ms: w.end_ms,
+                    reason: Some("filler".to_string()),
                 });
             }
         }
+        i += 1;
     }
     res
 }
 
+fn join_preview(words: &[SpeechWord], from: usize, to: usize) -> String {
+    let slice = &words[from..=to.min(words.len().saturating_sub(1))];
+    let all_ascii = slice
+        .iter()
+        .all(|w| w.text.is_ascii() && !w.text.trim().is_empty());
+    let sep = if all_ascii { " " } else { "" };
+    slice
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+fn is_single_cjk_char(s: &str) -> bool {
+    let mut chars = s.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF),
+        _ => false,
+    }
+}
+
 fn detect_repeats(words: &[SpeechWord]) -> Vec<SpeechRepeatCandidate> {
     let mut res = Vec::new();
-    if words.len() < 6 {
+    if words.len() < 2 {
         return res;
     }
-    let norm: Vec<String> = words
-        .iter()
-        .map(|w| {
-            w.text
-                .trim()
-                .trim_matches(|c: char| c.is_ascii_punctuation() || matches!(c, '，' | '。' | '、'))
-                .to_ascii_lowercase()
-        })
-        .collect();
+    let norm: Vec<String> = words.iter().map(|w| normalize_token(&w.text)).collect();
 
     let mut i = 0;
-    while i + 3 < norm.len() {
-        let mut matched = false;
-        // 在后续 12 个词 / 10 秒窗口内寻找连续 3 个以上相同词的起句重录
-        let max_j = (i + 24).min(norm.len().saturating_sub(3));
-        for j in (i + 3)..=max_j {
-            if words[j].start_ms.saturating_sub(words[i].start_ms) > 10_000 {
-                break;
-            }
-            if !norm[i].is_empty()
-                && norm[i] == norm[j]
-                && norm[i + 1] == norm[j + 1]
-                && norm[i + 2] == norm[j + 2]
-            {
-                let mut len = 3;
-                while i + len < j && j + len < norm.len() && norm[i + len] == norm[j + len] {
-                    len += 1;
+    while i < norm.len() {
+        if norm[i].is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // 1. 连续 3+ 词完全重复的起句重录（10 秒 / 24 词窗口）
+        if i + 3 < norm.len() {
+            let mut matched = false;
+            let max_j = (i + 24).min(norm.len().saturating_sub(3));
+            for j in (i + 3)..=max_j {
+                if words[j].start_ms.saturating_sub(words[i].start_ms) > 10_000 {
+                    break;
                 }
-                let preview = words[i..(i + len)]
-                    .iter()
-                    .map(|w| w.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("");
+                if !norm[i + 1].is_empty()
+                    && !norm[i + 2].is_empty()
+                    && norm[i] == norm[j]
+                    && norm[i + 1] == norm[j + 1]
+                    && norm[i + 2] == norm[j + 2]
+                {
+                    let mut len = 3;
+                    while i + len < j && j + len < norm.len() && norm[i + len] == norm[j + len] {
+                        len += 1;
+                    }
+                    res.push(SpeechRepeatCandidate {
+                        first_from: words[i].id,
+                        first_to: words[j - 1].id,
+                        second_from: words[j].id,
+                        second_to: words[(j + len).min(words.len()) - 1].id,
+                        preview: join_preview(words, i, i + len - 1),
+                        kind: Some("repeat".to_string()),
+                    });
+                    i = j + len;
+                    matched = true;
+                    break;
+                }
+            }
+            if matched {
+                continue;
+            }
+        }
+
+        // 2. 紧邻 2 词结巴/重复（如 "我们 我们" / "in the in the"）
+        if i + 3 < norm.len()
+            && !norm[i + 1].is_empty()
+            && norm[i] == norm[i + 2]
+            && norm[i + 1] == norm[i + 3]
+            && words[i + 2].start_ms.saturating_sub(words[i + 1].end_ms) <= 1_500
+        {
+            res.push(SpeechRepeatCandidate {
+                first_from: words[i].id,
+                first_to: words[i + 1].id,
+                second_from: words[i + 2].id,
+                second_to: words[i + 3].id,
+                preview: join_preview(words, i, i + 1),
+                kind: Some("stutter".to_string()),
+            });
+            i += 4;
+            continue;
+        }
+
+        // 3. 紧邻单词结巴重复（如 "the the" / "我 ... 我"）；单个汉字需存在 >= 80ms 停顿避免误伤「谢谢/看看/慢慢」
+        if i + 1 < norm.len() && norm[i] == norm[i + 1] {
+            let gap = words[i + 1].start_ms.saturating_sub(words[i].end_ms);
+            let is_cjk_char = is_single_cjk_char(&norm[i]);
+            let ok = if is_cjk_char {
+                (80..=1_500).contains(&gap)
+            } else {
+                gap <= 1_500
+            };
+            if ok {
                 res.push(SpeechRepeatCandidate {
                     first_from: words[i].id,
-                    first_to: words[j - 1].id,
-                    second_from: words[j].id,
-                    second_to: words[(j + len).min(words.len()) - 1].id,
-                    preview,
+                    first_to: words[i].id,
+                    second_from: words[i + 1].id,
+                    second_to: words[i + 1].id,
+                    preview: words[i].text.clone(),
+                    kind: Some("stutter".to_string()),
                 });
-                i = j + len;
-                matched = true;
-                break;
+                i += 2;
+                continue;
             }
         }
-        if !matched {
-            i += 1;
+
+        // 4. 带停顿的模糊起句重录（如前句说错后停顿 >= 200ms 重来，前 2 词与新起句一致且后续 4 词内还有第 3 个词对齐）
+        if i + 5 < norm.len() && !norm[i + 1].is_empty() {
+            let max_j = (i + 16).min(norm.len().saturating_sub(2));
+            let mut matched = false;
+            for j in (i + 3)..=max_j {
+                if words[j].start_ms.saturating_sub(words[i].start_ms) > 12_000 {
+                    break;
+                }
+                let pause_before = words[j].start_ms.saturating_sub(words[j - 1].end_ms);
+                if pause_before < 200 {
+                    continue;
+                }
+                if norm[i] == norm[j] && norm[i + 1] == norm[j + 1] {
+                    // 在接下来 3 个词内确认有至少 1 个额外锚点词对齐，降低误报
+                    let has_anchor = ((i + 2)..(i + 5).min(j)).any(|ai| {
+                        !norm[ai].is_empty()
+                            && ((j + 2)..(j + 5).min(norm.len())).any(|aj| norm[ai] == norm[aj])
+                    });
+                    if has_anchor {
+                        let end_second = (j + 2).min(norm.len() - 1);
+                        res.push(SpeechRepeatCandidate {
+                            first_from: words[i].id,
+                            first_to: words[j - 1].id,
+                            second_from: words[j].id,
+                            second_to: words[end_second].id,
+                            preview: join_preview(words, i, (i + 2).min(j - 1)),
+                            kind: Some("retake".to_string()),
+                        });
+                        i = end_second + 1;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if matched {
+                continue;
+            }
         }
+
+        i += 1;
     }
     res
 }
@@ -620,4 +812,85 @@ pub fn export_builtin_skills() -> AppResult<String> {
         SKILL_BILINGUAL_SUBTITLES_MD,
     )?;
     Ok(dir.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(id: usize, text: &str, start_ms: u64, end_ms: u64) -> SpeechWord {
+        SpeechWord {
+            id,
+            text: text.to_string(),
+            start_ms,
+            end_ms,
+        }
+    }
+
+    #[test]
+    fn detects_phrase_and_single_fillers_with_pauses() {
+        let words = vec![
+            word(0, "今天", 0, 300),
+            word(1, "嗯", 500, 700),
+            word(2, "我们", 950, 1150),
+            word(3, "呃", 1400, 1520),
+            word(4, "那", 1560, 1660),
+            word(5, "个", 1680, 1780),
+            word(6, "然后", 2050, 2250),
+            word(7, "you", 2500, 2650),
+            word(8, "know", 2680, 2850),
+            word(9, "start", 3100, 3400),
+        ];
+        let fillers = detect_fillers(&words);
+        assert!(fillers
+            .iter()
+            .any(|f| f.text == "嗯" && f.reason.as_deref() == Some("filler")));
+        assert!(fillers
+            .iter()
+            .any(|f| f.text == "呃那个" && f.word_id == 3 && f.end_word_id == Some(5)));
+        assert!(fillers
+            .iter()
+            .any(|f| f.text == "you know" && f.end_word_id == Some(8)));
+    }
+
+    #[test]
+    fn detects_stutters_and_ignores_fluent_cjk_reduplication() {
+        let words = vec![
+            word(0, "谢谢", 0, 300),
+            word(1, "看", 320, 440),
+            word(2, "看", 450, 560), // 无停顿叠词，不应误报
+            word(3, "the", 700, 820),
+            word(4, "the", 860, 980), // 英文连词结巴
+            word(5, "我", 1200, 1320),
+            word(6, "我", 1500, 1620), // 中文带停顿结巴
+        ];
+        let reps = detect_repeats(&words);
+        assert!(!reps.iter().any(|r| r.first_from == 1));
+        assert!(reps
+            .iter()
+            .any(|r| r.preview == "the" && r.kind.as_deref() == Some("stutter")));
+        assert!(reps
+            .iter()
+            .any(|r| r.preview == "我" && r.kind.as_deref() == Some("stutter")));
+    }
+
+    #[test]
+    fn detects_exact_repeat_and_pause_backed_retake() {
+        let words = vec![
+            word(0, "今天", 0, 200),
+            word(1, "我们", 210, 400),
+            word(2, "先", 410, 500),
+            word(3, "讲", 510, 620),
+            // 停顿后模糊重录（跳过「先」字）
+            word(4, "今天", 1000, 1200),
+            word(5, "我们", 1210, 1400),
+            word(6, "直接", 1410, 1600),
+            word(7, "讲", 1610, 1720),
+        ];
+        let reps = detect_repeats(&words);
+        assert_eq!(reps.len(), 1);
+        assert_eq!(reps[0].first_from, 0);
+        assert_eq!(reps[0].first_to, 3);
+        assert_eq!(reps[0].kind.as_deref(), Some("retake"));
+    }
 }

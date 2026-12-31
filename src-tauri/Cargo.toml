@@ -32,3 +32,11 @@ symphonia = { version = "0.5", features = ["mp3", "wav", "aac", "isomp4", "flac"
 tempfile = "3"
 ring = "0.17"
 base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+

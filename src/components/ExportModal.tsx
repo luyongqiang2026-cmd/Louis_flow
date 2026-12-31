@@ -34,7 +34,8 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
 
   const [encoder, setEncoder] = useState('auto');
   const [quality, setQuality] = useState(21);
-  const [exportVerticalCompanion, setExportVerticalCompanion] = useState(false);
+  const [extraAspects, setExtraAspects] = useState<Array<'9:16' | '1:1' | '4:5'>>([]);
+  const [verticalCropMode, setVerticalCropMode] = useState<'blur' | 'followPointer' | 'center'>('blur');
   const [exportRangeOnly, setExportRangeOnly] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
@@ -60,7 +61,7 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
     if (isTauriRuntime()) {
       backend.getExportCacheStats().then(setCacheStats).catch(() => {});
     }
-    // 恢复上次使用的导出偏好（编码器 / 画质 / 横竖屏双出）
+    // 恢复上次使用的导出偏好（编码器 / 画质 / 多比例批量导出）
     try {
       const raw = localStorage.getItem(EXPORT_PREFS_KEY);
       if (raw) {
@@ -68,10 +69,27 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
           encoder?: string;
           quality?: number;
           vertical?: boolean;
+          extraAspects?: Array<'9:16' | '1:1' | '4:5'>;
+          verticalCropMode?: 'blur' | 'followPointer' | 'center';
         };
         if (prefs.encoder) setEncoder(prefs.encoder);
         if (typeof prefs.quality === 'number') setQuality(prefs.quality);
-        if (typeof prefs.vertical === 'boolean') setExportVerticalCompanion(prefs.vertical);
+        if (Array.isArray(prefs.extraAspects)) {
+          setExtraAspects(
+            prefs.extraAspects.filter((a): a is '9:16' | '1:1' | '4:5' =>
+              a === '9:16' || a === '1:1' || a === '4:5'
+            )
+          );
+        } else if (prefs.vertical === true) {
+          setExtraAspects(['9:16']);
+        }
+        if (
+          prefs.verticalCropMode === 'blur' ||
+          prefs.verticalCropMode === 'followPointer' ||
+          prefs.verticalCropMode === 'center'
+        ) {
+          setVerticalCropMode(prefs.verticalCropMode);
+        }
       }
     } catch {
       // 忽略损坏的本地偏好
@@ -92,6 +110,12 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
     project.timeline.mainTrack.length > 0 ||
     (project.cover.assetId !== null && project.cover.introDurationMs > 0);
   const ffmpegReady = depsStatus?.ffmpegAvailable ?? false;
+
+  const toggleAspect = (aspect: '9:16' | '1:1' | '4:5') => {
+    setExtraAspects((prev) =>
+      prev.includes(aspect) ? prev.filter((a) => a !== aspect) : [...prev, aspect]
+    );
+  };
 
   const handleStartExport = async () => {
     if (!ffmpegReady) {
@@ -118,7 +142,13 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
       try {
         localStorage.setItem(
           EXPORT_PREFS_KEY,
-          JSON.stringify({ encoder, quality, vertical: exportVerticalCompanion })
+          JSON.stringify({
+            encoder,
+            quality,
+            vertical: extraAspects.includes('9:16'),
+            extraAspects,
+            verticalCropMode,
+          })
         );
       } catch {
         // 忽略存储失败
@@ -130,7 +160,9 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
         outputPath,
         encoder,
         quality,
-        exportVerticalCompanion,
+        exportVerticalCompanion: extraAspects.includes('9:16'),
+        extraAspects,
+        verticalCropMode,
         jobId,
         rangeStartMs: hasValidRange && exportRangeOnly ? exportRangeInMs : null,
         rangeEndMs: hasValidRange && exportRangeOnly ? exportRangeOutMs : null,
@@ -139,8 +171,11 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
       setDonePath(result);
       showToast(
         'success',
-        exportVerticalCompanion && project.meta.width > project.meta.height
-          ? bi('横竖屏双版本导出成功！', 'Landscape + 9:16 vertical videos exported!')
+        extraAspects.length > 0
+          ? bi(
+              `主视频及 ${extraAspects.length} 个伴随比例版本导出成功！`,
+              `Exported main video + ${extraAspects.length} companion aspect(s)!`
+            )
           : bi('视频导出成功！', 'Video exported successfully!')
       );
     } catch (err) {
@@ -306,23 +341,77 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
           )}
 
           {project.meta.width > project.meta.height && (
-            <label className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#131315] border border-[#252529] cursor-pointer select-none">
+            <div className="p-2.5 rounded-lg bg-[#131315] border border-[#252529] space-y-2.5">
               <div>
                 <div className="text-[11px] font-medium text-zinc-200">
-                  {bi('一键横竖屏双出（同时生成 9:16 竖屏伴随版）', 'Dual-Aspect Export (+ 9:16 Vertical Companion)')}
+                  {bi('多比例批量导出（同时生成社媒伴随版）', 'Batch Aspect Export (Social Companions)')}
                 </div>
                 <div className="text-[10px] text-zinc-500 mt-0.5">
-                  {bi('自动以毛玻璃背景填充输出 *_9x16.mp4，适配视频号/抖音', 'Outputs *_9x16.mp4 with blurred backdrop for Shorts/Reels/WeChat')}
+                  {bi('一次导出多个平台比例（视频号 / 抖音 / 小红书 / 方形）', 'Export additional ratios alongside the main video')}
                 </div>
               </div>
-              <input
-                type="checkbox"
-                disabled={exporting}
-                checked={exportVerticalCompanion}
-                onChange={(e) => setExportVerticalCompanion(e.target.checked)}
-                className="accent-zinc-100 w-3.5 h-3.5"
-              />
-            </label>
+              <div className="flex items-center gap-2 flex-wrap">
+                {(
+                  [
+                    { key: '9:16', label: bi('9:16 竖屏', '9:16 Vertical') },
+                    { key: '4:5', label: bi('4:5 信息流', '4:5 Feed') },
+                    { key: '1:1', label: bi('1:1 方形', '1:1 Square') },
+                  ] as const
+                ).map((item) => {
+                  const active = extraAspects.includes(item.key);
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      disabled={exporting}
+                      onClick={() => toggleAspect(item.key)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] border transition ${
+                        active
+                          ? 'bg-indigo-500/20 border-indigo-400/60 text-indigo-100'
+                          : 'bg-[#1a1a1f] border-[#2e2e36] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {extraAspects.length > 0 && (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#232329]">
+                  <span className="text-[10px] text-zinc-400">
+                    {bi('画面适配模式', 'Framing mode')}
+                  </span>
+                  <select
+                    disabled={exporting}
+                    value={verticalCropMode}
+                    onChange={(e) =>
+                      setVerticalCropMode(e.target.value as 'blur' | 'followPointer' | 'center')
+                    }
+                    className="bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-[11px] text-zinc-200 outline-none"
+                  >
+                    <option value="blur">
+                      {bi('毛玻璃背景填充（完整保留 PPT）', 'Blurred Backdrop (keep full frame)')}
+                    </option>
+                    <option value="followPointer">
+                      {bi('跟随鼠标智能裁切（适合录屏）', 'Follow Pointer Crop (screen recordings)')}
+                    </option>
+                    <option value="center">
+                      {bi('居中填满裁切', 'Center Fill Crop')}
+                    </option>
+                  </select>
+                </div>
+              )}
+              {extraAspects.length > 0 &&
+                verticalCropMode === 'followPointer' &&
+                !project.timeline.mainTrack.some((c) => (c.pointerEvents?.length ?? 0) > 0) && (
+                  <div className="text-[10px] text-amber-300/90">
+                    {bi(
+                      '当前工程暂无录屏鼠标轨迹，导出时将自动回退为毛玻璃填充。',
+                      'No pointer events recorded; export will safely fall back to blurred backdrop.'
+                    )}
+                  </div>
+                )}
+            </div>
           )}
 
           {!ffmpegReady && (

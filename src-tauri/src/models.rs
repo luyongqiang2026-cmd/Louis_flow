@@ -661,6 +661,12 @@ pub struct ExportRequest {
     /// 是否同时导出 9:16 竖屏伴随版（*_9x16.mp4，用于视频号/抖音）
     #[serde(default)]
     pub export_vertical_companion: bool,
+    /// 批量导出额外画幅预设（支持 "9:16" | "1:1" | "4:5"）
+    #[serde(default)]
+    pub extra_aspects: Vec<String>,
+    /// 伴随画幅适配模式："blur"（毛玻璃填充，默认）| "followPointer"（跟随鼠标智能裁切）| "center"（居中裁切）
+    #[serde(default)]
+    pub vertical_crop_mode: Option<String>,
     /// 可选任务取消标识（与前端 job_manager 协作）
     #[serde(default)]
     pub job_id: Option<String>,

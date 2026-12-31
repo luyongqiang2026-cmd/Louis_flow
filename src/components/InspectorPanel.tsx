@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import {
   Copy,
   FileDown,
@@ -43,6 +43,10 @@ import {
   type TransitionType,
 } from '../types/project';
 
+const AutoChapterCoverModal = lazy(() =>
+  import('./AutoChapterCoverModal').then((m) => ({ default: m.AutoChapterCoverModal }))
+);
+
 interface InspectorPanelProps {
   onOpenFaceSwapSettings?: () => void;
 }
@@ -57,6 +61,7 @@ interface InspectorPanelProps {
  */
 export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps = {}) {
   const { bi, locale } = useI18n();
+  const [autoChapterOpen, setAutoChapterOpen] = useState(false);
   const project = useProjectStore((s) => s.project);
   const selection = useProjectStore((s) => s.selection);
   const playheadMs = useProjectStore((s) => s.playheadMs);
@@ -2031,6 +2036,18 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   <Copy className="w-3.5 h-3.5 text-zinc-400" />
                   <span>{bi('复制 B站 / YouTube 章节时间戳', 'Copy Chapter Timestamps')}</span>
                 </button>
+                <button
+                  onClick={() => setAutoChapterOpen(true)}
+                  className="w-full py-1.5 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/30 text-[11px] text-indigo-200 flex items-center justify-center gap-1.5 transition"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{bi('AI 自动章节与智能封面', 'AI Auto Chapters & Cover')}</span>
+                </button>
+                {autoChapterOpen && (
+                  <Suspense fallback={null}>
+                    <AutoChapterCoverModal open onClose={() => setAutoChapterOpen(false)} />
+                  </Suspense>
+                )}
               </div>
             </div>
           </>

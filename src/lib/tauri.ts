@@ -35,6 +35,11 @@ import type {
   RecordSessionInfo,
   RelinkPair,
   ReviewFrame,
+  ChapterRequest,
+  ChapterResult,
+  CoverPickRequest,
+  CoverCandidate,
+  SavedCoverFrame,
   SilenceRegion,
   SlidesTtsRequest,
   SlidesTtsResult,
@@ -322,6 +327,12 @@ export const backend = {
     invoke<SpeechAnalysisReport>('cmd_ai_analyze_timeline_speech', { request }),
   extractReviewFrames: (request: ExtractFramesRequest) =>
     invoke<ReviewFrame[]>('cmd_ai_extract_review_frames', { request }),
+  generateChapters: (request: ChapterRequest) =>
+    invoke<ChapterResult>('cmd_ai_generate_chapters', { request }),
+  pickCoverFrames: (request: CoverPickRequest) =>
+    invoke<CoverCandidate[]>('cmd_ai_pick_cover_frames', { request }),
+  saveCoverFrame: (mediaPath: string, timeMs: number) =>
+    invoke<SavedCoverFrame>('cmd_ai_save_cover_frame', { request: { mediaPath, timeMs } }),
   exportBuiltinSkills: () => invoke<string>('cmd_ai_export_builtin_skills'),
   detectFaceSwapHardware: () =>
     invoke<FaceSwapHardwareReport>('cmd_detect_faceswap_hardware'),

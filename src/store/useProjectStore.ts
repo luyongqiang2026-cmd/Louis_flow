@@ -634,6 +634,7 @@ interface EditorState {
   updateMarker: (id: string, patch: Partial<TimelineMarker>) => void;
   deleteMarker: (id: string) => void;
   clearMarkers: () => void;
+  replaceMarkers: (markers: TimelineMarker[]) => void;
   alignMainTrackToMarkers: () => number;
 
   // 高效剪辑（参考 DogSC）：Q/W 修剪到播放头、粘贴属性、边看边补录旁白、AutoZoom 智能聚焦
@@ -1990,6 +1991,17 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         timeline: {
           ...p.timeline,
           markers: (p.timeline.markers ?? []).filter((m) => m.id !== id),
+        },
+      }))
+    ),
+
+  replaceMarkers: (markers) =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          markers: [...markers].sort((a, b) => a.timeMs - b.timeMs),
         },
       }))
     ),

@@ -3,6 +3,7 @@ mod ai_chat_engine;
 mod ai_media_tools;
 mod asr_engine;
 mod audio_engine;
+mod chapter_cover;
 mod cue_engine;
 mod deps_manager;
 mod error;
@@ -535,6 +536,32 @@ async fn cmd_ai_extract_review_frames(
     ai_media_tools::extract_review_frames(request).await
 }
 
+/// 自动章节：基于字幕文本话题断层 + 停顿加权切分章节并生成标题
+#[tauri::command]
+async fn cmd_ai_generate_chapters(
+    request: chapter_cover::ChapterRequest,
+) -> AppResult<chapter_cover::ChapterResult> {
+    tokio::task::spawn_blocking(move || chapter_cover::generate_chapters(request))
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("章节生成线程异常：{e}")))?
+}
+
+/// 智能封面：在主轨视频中采样并按清晰度/对比度/曝光评分挑选候选封面帧
+#[tauri::command]
+async fn cmd_ai_pick_cover_frames(
+    request: chapter_cover::CoverPickRequest,
+) -> AppResult<Vec<chapter_cover::CoverCandidate>> {
+    chapter_cover::pick_cover_frames(request).await
+}
+
+/// 将选中的封面帧以原始分辨率导出为 PNG
+#[tauri::command]
+async fn cmd_ai_save_cover_frame(
+    request: chapter_cover::SaveCoverFrameRequest,
+) -> AppResult<chapter_cover::SavedCoverFrame> {
+    chapter_cover::save_cover_frame(request).await
+}
+
 /// 导出内置本地 Skill Markdown 到本机应用数据目录，供外部 AI Agent / MCP 使用
 #[tauri::command]
 async fn cmd_ai_export_builtin_skills() -> AppResult<String> {
@@ -912,6 +939,9 @@ pub fn run() {
             cmd_ai_llm_chat,
             cmd_ai_analyze_timeline_speech,
             cmd_ai_extract_review_frames,
+            cmd_ai_generate_chapters,
+            cmd_ai_pick_cover_frames,
+            cmd_ai_save_cover_frame,
             cmd_ai_export_builtin_skills,
             cmd_detect_faceswap_hardware,
             cmd_get_faceswap_config,

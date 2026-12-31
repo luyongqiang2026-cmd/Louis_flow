@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter};
 
@@ -388,11 +390,20 @@ fn choose_encoder(ffmpeg_path: &Path, requested: &str) -> String {
     if requested != "auto" && !requested.trim().is_empty() {
         return requested.to_string();
     }
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(ffmpeg_path) {
+            return hit.clone();
+        }
+    }
+
     let candidates: &[&str] = if cfg!(target_os = "macos") {
         &["h264_videotoolbox"]
     } else {
         &["h264_nvenc", "h264_qsv", "h264_amf"]
     };
+    let mut chosen = "libx264".to_string();
     for hw in candidates {
         let probe_ok = hidden_command(ffmpeg_path)
             .args([
@@ -415,10 +426,14 @@ fn choose_encoder(ffmpeg_path: &Path, requested: &str) -> String {
             .map(|out| out.status.success())
             .unwrap_or(false);
         if probe_ok {
-            return (*hw).to_string();
+            chosen = (*hw).to_string();
+            break;
         }
     }
-    "libx264".to_string()
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(ffmpeg_path.to_path_buf(), chosen.clone());
+    }
+    chosen
 }
 
 /// 根据编码器构造对应的质量参数
@@ -492,66 +507,96 @@ pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResu
             Err(err) => return Err(err),
         };
 
-        if req_clone.export_vertical_companion
-            && req_clone.project.meta.width > req_clone.project.meta.height
-        {
-            if job_manager::is_cancelled(&job_id_in) {
-                return Err(AppError::Render("导出任务已取消".to_string()));
-            }
+        let targets = resolve_companion_targets(&req_clone);
+        if !targets.is_empty() {
             let src = PathBuf::from(&primary_out);
             let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
-            let vert_path = src.with_file_name(format!("{stem}_9x16.mp4"));
-            let _ = app_clone.emit(
-                "export-progress",
-                ProgressEvent {
-                    task: "export".to_string(),
-                    percent: 96.0,
-                    message: "正在生成 9:16 竖屏伴随版（视频号/抖音）...".to_string(),
-                    done: false,
-                },
-            );
-            let v_filter = "[0:v]split[bg][fg];\
-                [bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=28:3[bgb];\
-                [fg]scale=1080:-2[fgm];\
-                [bgb][fgm]overlay=(W-w)/2:(H-h)/2,format=yuv420p[vout]";
-            let mut v_args: Vec<String> = vec![
-                "-y".into(),
-                "-hide_banner".into(),
-                "-i".into(),
-                primary_out.clone(),
-                "-filter_complex".into(),
-                v_filter.into(),
-                "-map".into(),
-                "[vout]".into(),
-                "-map".into(),
-                "0:a?".into(),
-                "-c:v".into(),
-                final_enc.clone(),
-            ];
-            v_args.extend(encoder_quality_args(&final_enc, req_clone.quality));
-            v_args.extend([
-                "-pix_fmt".into(),
-                "yuv420p".into(),
-                "-c:a".into(),
-                "copy".into(),
-                "-movflags".into(),
-                "+faststart".into(),
-                vert_path.to_string_lossy().to_string(),
-            ]);
-            let v_status = hidden_command(&ffmpeg_clone).args(&v_args).output()?;
-            if !v_status.status.success() {
-                let err_txt = String::from_utf8_lossy(&v_status.stderr);
-                return Err(AppError::Render(format!(
-                    "9:16 竖屏伴随版导出失败：{}",
-                    err_txt.chars().take(300).collect::<String>()
-                )));
+            let crop_mode = req_clone
+                .vertical_crop_mode
+                .as_deref()
+                .unwrap_or("blur");
+            let pointer_kfs = if crop_mode == "followPointer" {
+                collect_pointer_keyframes(
+                    &req_clone.project,
+                    req_clone.range_start_ms,
+                    req_clone.range_end_ms,
+                    28,
+                )
+            } else {
+                Vec::new()
+            };
+            let total_targets = targets.len();
+            for (idx, (label, suffix, tw, th)) in targets.into_iter().enumerate() {
+                if job_manager::is_cancelled(&job_id_in) {
+                    return Err(AppError::Render("导出任务已取消".to_string()));
+                }
+                let out_path = src.with_file_name(format!("{stem}_{suffix}.mp4"));
+                let (v_filter, effective_mode) = build_companion_filter(
+                    req_clone.project.meta.width,
+                    req_clone.project.meta.height,
+                    tw,
+                    th,
+                    crop_mode,
+                    &pointer_kfs,
+                );
+                let mode_note = match (crop_mode, effective_mode) {
+                    ("followPointer", "followPointer") => "，跟随鼠标裁切",
+                    ("followPointer", _) => "，无鼠标轨迹自动毛玻璃填充",
+                    ("center", _) => "，居中裁切",
+                    _ => "，毛玻璃填充",
+                };
+                let pct = 92.0 + (idx as f32 / total_targets as f32) * 7.0;
+                let _ = app_clone.emit(
+                    "export-progress",
+                    ProgressEvent {
+                        task: "export".to_string(),
+                        percent: pct,
+                        message: format!(
+                            "正在生成 {label} 伴随版 ({}/{total_targets}{mode_note})...",
+                            idx + 1
+                        ),
+                        done: false,
+                    },
+                );
+                let mut v_args: Vec<String> = vec![
+                    "-y".into(),
+                    "-hide_banner".into(),
+                    "-i".into(),
+                    primary_out.clone(),
+                    "-filter_complex".into(),
+                    v_filter,
+                    "-map".into(),
+                    "[vout]".into(),
+                    "-map".into(),
+                    "0:a?".into(),
+                    "-c:v".into(),
+                    final_enc.clone(),
+                ];
+                v_args.extend(encoder_quality_args(&final_enc, req_clone.quality));
+                v_args.extend([
+                    "-pix_fmt".into(),
+                    "yuv420p".into(),
+                    "-c:a".into(),
+                    "copy".into(),
+                    "-movflags".into(),
+                    "+faststart".into(),
+                    out_path.to_string_lossy().to_string(),
+                ]);
+                let v_status = hidden_command(&ffmpeg_clone).args(&v_args).output()?;
+                if !v_status.status.success() {
+                    let err_txt = String::from_utf8_lossy(&v_status.stderr);
+                    return Err(AppError::Render(format!(
+                        "{label} 伴随版导出失败：{}",
+                        err_txt.chars().take(300).collect::<String>()
+                    )));
+                }
             }
             let _ = app_clone.emit(
                 "export-progress",
                 ProgressEvent {
                     task: "export".to_string(),
                     percent: 100.0,
-                    message: "横竖屏双版本导出完成！".to_string(),
+                    message: format!("多比例批量导出完成（共 {} 个伴随版本）！", total_targets),
                     done: true,
                 },
             );
@@ -565,6 +610,240 @@ pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResu
     job_manager::finish(&job_id);
     let result = result.map_err(|e| AppError::Render(format!("导出线程异常中断：{e}")))?;
     result
+}
+
+/// 解析需要批量导出的伴随画幅预设：(显示名, 文件后缀, 宽, 高)
+fn resolve_companion_targets(req: &ExportRequest) -> Vec<(&'static str, &'static str, u32, u32)> {
+    let mut keys: Vec<&str> = req.extra_aspects.iter().map(String::as_str).collect();
+    if req.export_vertical_companion && !keys.contains(&"9:16") {
+        keys.insert(0, "9:16");
+    }
+    let src_w = req.project.meta.width.max(1) as f64;
+    let src_h = req.project.meta.height.max(1) as f64;
+    let src_ratio = src_w / src_h;
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for key in keys {
+        let spec = match key {
+            "9:16" => ("9:16", "9x16", 1080u32, 1920u32),
+            "1:1" => ("1:1", "1x1", 1080u32, 1080u32),
+            "4:5" => ("4:5", "4x5", 1080u32, 1350u32),
+            _ => continue,
+        };
+        let target_ratio = spec.2 as f64 / spec.3 as f64;
+        // 跳过与主导出比例几乎相同的画幅，避免冗余编码
+        if (src_ratio - target_ratio).abs() < 0.08 {
+            continue;
+        }
+        if seen.insert(spec.1) {
+            out.push(spec);
+        }
+    }
+    out
+}
+
+/// 从主轨录屏片段提取并平滑下采样鼠标 X 轨迹关键帧（返回成片时间秒数 + 归一化 x 坐标 0..1）
+fn collect_pointer_keyframes(
+    project: &Project,
+    range_start_ms: Option<u64>,
+    range_end_ms: Option<u64>,
+    max_points: usize,
+) -> Vec<(f64, f64)> {
+    let mut raw: Vec<(u64, f64)> = Vec::new();
+    let mut cursor = if project.cover.asset_id.is_some() {
+        project.cover.intro_duration_ms
+    } else {
+        0
+    };
+    let r_start = range_start_ms.unwrap_or(0);
+    let r_end = range_end_ms.unwrap_or(u64::MAX);
+
+    for clip in &project.timeline.main_track {
+        let speed = clip.speed.clamp(0.25, 4.0) as f64;
+        let clip_end = cursor.saturating_add(clip.duration_ms);
+        if clip_end > r_start && cursor < r_end && !clip.pointer_events.is_empty() {
+            for ev in &clip.pointer_events {
+                if ev.time_ms < clip.trim_in_ms {
+                    continue;
+                }
+                let local_ms = ((ev.time_ms - clip.trim_in_ms) as f64 / speed).round() as u64;
+                if local_ms > clip.duration_ms {
+                    continue;
+                }
+                let timeline_ms = cursor.saturating_add(local_ms);
+                if timeline_ms >= r_start && timeline_ms <= r_end {
+                    raw.push((timeline_ms - r_start, (ev.x as f64).clamp(0.0, 1.0)));
+                }
+            }
+        }
+        cursor = clip_end;
+    }
+
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    raw.sort_by_key(|p| p.0);
+
+    // 按 >= 500ms 分桶并做轻量指数平滑，避免竖屏镜头高频抖动
+    let bucket_ms = 500u64;
+    let total_ms = raw.last().map(|p| p.0).unwrap_or(0);
+    let effective_bucket = if max_points > 1 && total_ms / bucket_ms >= max_points as u64 {
+        (total_ms / (max_points as u64 - 1)).max(bucket_ms)
+    } else {
+        bucket_ms
+    };
+
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut ema = raw[0].1;
+    let mut bucket_start = raw[0].0;
+    let mut sum = 0.0;
+    let mut count = 0usize;
+
+    for (t_ms, x) in raw {
+        if t_ms.saturating_sub(bucket_start) >= effective_bucket && count > 0 {
+            let avg = sum / count as f64;
+            ema = ema * 0.45 + avg * 0.55;
+            out.push((bucket_start as f64 / 1000.0, ema));
+            bucket_start = t_ms;
+            sum = 0.0;
+            count = 0;
+        }
+        sum += x;
+        count += 1;
+    }
+    if count > 0 {
+        let avg = sum / count as f64;
+        ema = ema * 0.45 + avg * 0.55;
+        out.push((bucket_start as f64 / 1000.0, ema));
+    }
+    out.truncate(max_points.max(1));
+    out
+}
+
+/// 将平滑鼠标关键帧编译为 FFmpeg `crop` 滤镜的分段线性 `x` 表达式（逗号已按 filter_complex 转义）
+fn build_pointer_crop_x_expr(keyframes: &[(f64, f64)]) -> String {
+    if keyframes.is_empty() {
+        return "(iw-ow)/2".to_string();
+    }
+    if keyframes.len() == 1 {
+        let x = keyframes[0].1.clamp(0.0, 1.0);
+        return format!("clip(iw*{x:.4}-ow/2\\,0\\,iw-ow)");
+    }
+    // 从后向前构造嵌套 if(lt(t, t_next), lerp(...), ...)
+    let last_x = keyframes.last().unwrap().1.clamp(0.0, 1.0);
+    let mut expr = format!("iw*{last_x:.4}-ow/2");
+    for w in keyframes.windows(2).rev() {
+        let (t0, x0) = w[0];
+        let (t1, x1) = w[1];
+        let dt = (t1 - t0).max(0.05);
+        let dx = x1 - x0;
+        let seg = format!("iw*({x0:.4}+({dx:.4})*(t-{t0:.2})/{dt:.2})-ow/2");
+        expr = format!("if(lt(t\\,{t1:.2})\\,{seg}\\,{expr})");
+    }
+    format!("clip({expr}\\,0\\,iw-ow)")
+}
+
+/// 根据源画幅、目标画幅、适配模式与鼠标轨迹构造 FFmpeg `-filter_complex` 字符串
+fn build_companion_filter(
+    src_w: u32,
+    src_h: u32,
+    tw: u32,
+    th: u32,
+    mode: &str,
+    pointer_kfs: &[(f64, f64)],
+) -> (String, &'static str) {
+    let src_wider = src_w.max(1) as u64 * th as u64 > tw as u64 * src_h.max(1) as u64;
+    match mode {
+        "followPointer" if src_wider && !pointer_kfs.is_empty() => {
+            let x_expr = build_pointer_crop_x_expr(pointer_kfs);
+            (
+                format!(
+                    "[0:v]scale=-2:{th}:flags=lanczos,crop={tw}:{th}:x='{x_expr}':y=0,format=yuv420p[vout]"
+                ),
+                "followPointer",
+            )
+        }
+        "center" => (
+            format!(
+                "[0:v]scale={tw}:{th}:force_original_aspect_ratio=increase:flags=lanczos,crop={tw}:{th}:(iw-ow)/2:(ih-oh)/2,format=yuv420p[vout]"
+            ),
+            "center",
+        ),
+        _ => (
+            format!(
+                "[0:v]split[bg][fg];\
+                 [bg]scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},boxblur=28:3[bgb];\
+                 [fg]scale={tw}:-2[fgm];\
+                 [bgb][fgm]overlay=(W-w)/2:(H-h)/2,format=yuv420p[vout]"
+            ),
+            "blur",
+        ),
+    }
+}
+
+/// 构造单个耗时片段（局部放大 / 变速）预渲染的 FFmpeg 参数，支持限制单任务线程数避免并发过载
+fn build_prerender_args(
+    seg: &RenderVideoSegment,
+    width: u32,
+    height: u32,
+    fps: u32,
+    threads: usize,
+    tmp_out: &Path,
+) -> Vec<String> {
+    let seg_dur_s = (seg.duration_ms + seg.transition_ms) as f64 / 1000.0;
+    let mut pre_args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-threads".into(),
+        threads.max(1).to_string(),
+    ];
+    if seg.is_video {
+        if seg.trim_in_ms > 0 {
+            pre_args.push("-ss".into());
+            pre_args.push(format!("{:.3}", seg.trim_in_ms as f64 / 1000.0));
+        }
+        pre_args.push("-i".into());
+        pre_args.push(seg.path.clone());
+    } else {
+        pre_args.push("-loop".into());
+        pre_args.push("1".into());
+        pre_args.push("-framerate".into());
+        pre_args.push(fps.to_string());
+        pre_args.push("-t".into());
+        pre_args.push(format!("{seg_dur_s:.3}"));
+        pre_args.push("-i".into());
+        pre_args.push(seg.path.clone());
+    }
+    let mut vf_parts: Vec<String> = vec![format!(
+        "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+    )];
+    if seg.is_video && (seg.speed - 1.0).abs() >= 0.01 {
+        vf_parts.push(format!("setpts=PTS/{:.4}", seg.speed.clamp(0.25, 4.0)));
+    }
+    if let Some(zf) = build_focus_zoom_filter(&seg.zoom_keyframes, width, height) {
+        vf_parts.push(zf);
+    }
+    vf_parts.push(format!("fps={fps},format=yuv420p"));
+    pre_args.extend([
+        "-an".into(),
+        "-vf".into(),
+        vf_parts.join(","),
+        "-t".into(),
+        format!("{seg_dur_s:.3}"),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "veryfast".into(),
+        "-crf".into(),
+        "18".into(),
+        "-threads".into(),
+        threads.max(1).to_string(),
+        "-movflags".into(),
+        "+faststart".into(),
+        tmp_out.to_string_lossy().to_string(),
+    ]);
+    pre_args
 }
 
 /// 构建并执行单次 FFmpeg 渲染任务
@@ -645,123 +924,149 @@ fn run_ffmpeg_export(
         false,
     );
 
-    // 0. 查询/预渲染片段级 SHA-256 缓存（命中时跳过 zoompan/局部放大/变速 等重计算滤镜）
-    let mut resolved_segs: Vec<RenderVideoSegment> = Vec::with_capacity(video_segs.len());
-    let mut cache_hits = 0usize;
-    let mut cache_stored = 0usize;
+    // 0. 查询/并行预渲染片段级 SHA-256 缓存（命中时跳过 局部放大/变速 等重计算滤镜）
+    const PRERENDER_ENCODER_KEY: &str = "prerender-x264-crf18";
+    let seg_fps: Vec<String> = video_segs
+        .iter()
+        .map(|seg| {
+            let zoom_json = serde_json::to_string(&seg.zoom_keyframes).unwrap_or_default();
+            let motion_key = format!("{:?}", seg.motion);
+            crate::export_cache::compute_segment_fingerprint(
+                &seg.path,
+                seg.is_video,
+                seg.trim_in_ms,
+                seg.duration_ms + seg.transition_ms,
+                seg.speed,
+                &motion_key,
+                &zoom_json,
+                width,
+                height,
+                fps,
+                PRERENDER_ENCODER_KEY,
+            )
+        })
+        .collect();
+
+    // 批量查询缓存（单次读写 index.json）
+    let mut cached_paths = crate::export_cache::lookup_cached_segments(&seg_fps);
+    let cache_hits = seg_fps
+        .iter()
+        .filter(|fp| cached_paths.contains_key(fp.as_str()))
+        .count();
+
+    // 收集未命中且需要独立预渲染的耗时片段（按指纹去重，避免重复编码同一片段）
     let temp_cache_dir = tempfile::tempdir().ok();
-    for (idx, seg) in video_segs.into_iter().enumerate() {
-        let zoom_json = serde_json::to_string(&seg.zoom_keyframes).unwrap_or_default();
-        let motion_key = format!("{:?}", seg.motion);
-        let fp = crate::export_cache::compute_segment_fingerprint(
-            &seg.path,
-            seg.is_video,
-            seg.trim_in_ms,
-            seg.duration_ms + seg.transition_ms,
-            seg.speed,
-            &motion_key,
-            &zoom_json,
-            width,
-            height,
-            fps,
-            encoder,
-        );
-        if let Some(cached_path) = crate::export_cache::lookup_cached_segment(&fp) {
-            cache_hits += 1;
-            resolved_segs.push(RenderVideoSegment {
-                path: cached_path.to_string_lossy().to_string(),
-                is_video: true,
-                trim_in_ms: 0,
-                motion: MotionPreset::None,
-                speed: 1.0,
-                zoom_keyframes: Vec::new(),
-                duration_ms: seg.duration_ms,
-                transition_type: seg.transition_type,
-                transition_ms: seg.transition_ms,
-                transition_sfx: seg.transition_sfx,
-            });
-            continue;
-        }
-        // 对包含局部放大或视频变速的耗时片段做一次独立预渲染并写入指纹缓存（静态 zoompan 运镜仍走主滤镜图保持逐帧一致）
-        let heavy_segment = seg.motion == MotionPreset::None
-            && (!seg.zoom_keyframes.is_empty()
-                || (seg.is_video && (seg.speed - 1.0).abs() >= 0.01));
-        if heavy_segment {
-            if let Some(tdir) = temp_cache_dir.as_ref() {
-                let tmp_out = tdir.path().join(format!("seg_{idx}.mp4"));
-                let seg_dur_s = (seg.duration_ms + seg.transition_ms) as f64 / 1000.0;
-                let mut pre_args: Vec<String> = vec!["-y".into(), "-hide_banner".into()];
-                if seg.is_video {
-                    if seg.trim_in_ms > 0 {
-                        pre_args.push("-ss".into());
-                        pre_args.push(format!("{:.3}", seg.trim_in_ms as f64 / 1000.0));
-                    }
-                    pre_args.push("-i".into());
-                    pre_args.push(seg.path.clone());
-                } else if seg.motion != MotionPreset::None {
-                    pre_args.push("-i".into());
-                    pre_args.push(seg.path.clone());
-                } else {
-                    pre_args.push("-loop".into());
-                    pre_args.push("1".into());
-                    pre_args.push("-framerate".into());
-                    pre_args.push(fps.to_string());
-                    pre_args.push("-t".into());
-                    pre_args.push(format!("{seg_dur_s:.3}"));
-                    pre_args.push("-i".into());
-                    pre_args.push(seg.path.clone());
-                }
-                let mut vf_parts: Vec<String> = vec![format!(
-                    "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
-                )];
-                if seg.is_video && (seg.speed - 1.0).abs() >= 0.01 {
-                    vf_parts.push(format!("setpts=PTS/{:.4}", seg.speed.clamp(0.25, 4.0)));
-                }
-                if let Some(zf) = build_focus_zoom_filter(&seg.zoom_keyframes, width, height) {
-                    vf_parts.push(zf);
-                }
-                vf_parts.push(format!("fps={fps},format=yuv420p"));
-                pre_args.extend([
-                    "-an".into(),
-                    "-vf".into(),
-                    vf_parts.join(","),
-                    "-t".into(),
-                    format!("{seg_dur_s:.3}"),
-                    "-c:v".into(),
-                    "libx264".into(),
-                    "-preset".into(),
-                    "veryfast".into(),
-                    "-crf".into(),
-                    "18".into(),
-                    "-movflags".into(),
-                    "+faststart".into(),
-                    tmp_out.to_string_lossy().to_string(),
-                ]);
-                if let Ok(out) = hidden_command(ffmpeg_path).args(&pre_args).output() {
-                    if out.status.success() && tmp_out.is_file() {
-                        if let Ok(stored) = crate::export_cache::store_cached_segment(&fp, &tmp_out)
-                        {
-                            cache_stored += 1;
-                            resolved_segs.push(RenderVideoSegment {
-                                path: stored.to_string_lossy().to_string(),
-                                is_video: true,
-                                trim_in_ms: 0,
-                                motion: MotionPreset::None,
-                                speed: 1.0,
-                                zoom_keyframes: Vec::new(),
-                                duration_ms: seg.duration_ms,
-                                transition_type: seg.transition_type,
-                                transition_ms: seg.transition_ms,
-                                transition_sfx: seg.transition_sfx,
-                            });
-                            continue;
-                        }
-                    }
-                }
+    let mut jobs: Vec<(String, &RenderVideoSegment, PathBuf)> = Vec::new();
+    let mut seen_job_fps = std::collections::HashSet::new();
+    if let Some(tdir) = temp_cache_dir.as_ref() {
+        for (idx, (seg, fp)) in video_segs.iter().zip(seg_fps.iter()).enumerate() {
+            if cached_paths.contains_key(fp.as_str()) {
+                continue;
+            }
+            // 对包含局部放大或视频变速的耗时片段做一次独立预渲染并写入指纹缓存（静态 zoompan 运镜仍走主滤镜图保持逐帧一致）
+            let heavy_segment = seg.motion == MotionPreset::None
+                && (!seg.zoom_keyframes.is_empty()
+                    || (seg.is_video && (seg.speed - 1.0).abs() >= 0.01));
+            if heavy_segment && seen_job_fps.insert(fp.as_str()) {
+                jobs.push((fp.clone(), seg, tdir.path().join(format!("seg_{idx}.mp4"))));
             }
         }
-        resolved_segs.push(seg);
     }
+
+    let mut cache_stored = 0usize;
+    if !jobs.is_empty() {
+        let total_jobs = jobs.len();
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
+        let workers = (cpus / 2).clamp(1, 4).min(total_jobs);
+        let threads_per_job = (cpus / workers).max(1);
+        emit(
+            2.0,
+            &format!("正在并行预渲染 {total_jobs} 个耗时片段（{workers} 路并发）..."),
+            false,
+        );
+
+        let next_idx = AtomicUsize::new(0);
+        let done_count = AtomicUsize::new(0);
+        let rendered: Vec<(String, PathBuf)> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let jobs_ref = &jobs;
+                let next_ref = &next_idx;
+                let done_ref = &done_count;
+                handles.push(scope.spawn(move || {
+                    let mut local_done = Vec::new();
+                    loop {
+                        if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+                            break;
+                        }
+                        let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if i >= jobs_ref.len() {
+                            break;
+                        }
+                        let (fp, seg, tmp_out) = &jobs_ref[i];
+                        let pre_args =
+                            build_prerender_args(seg, width, height, fps, threads_per_job, tmp_out);
+                        if let Ok(out) = hidden_command(ffmpeg_path).args(&pre_args).output() {
+                            if out.status.success() && tmp_out.is_file() {
+                                local_done.push((fp.clone(), tmp_out.clone()));
+                            }
+                        }
+                        let finished = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                        let pct = 2.0 + (finished as f32 / total_jobs as f32) * 2.0;
+                        emit(
+                            pct,
+                            &format!("正在并行预渲染耗时片段 ({finished}/{total_jobs})..."),
+                            false,
+                        );
+                    }
+                    local_done
+                }));
+            }
+            let mut all = Vec::new();
+            for h in handles {
+                if let Ok(mut part) = h.join() {
+                    all.append(&mut part);
+                }
+            }
+            all
+        });
+
+        if !job_id.is_empty() && job_manager::is_cancelled(job_id) {
+            return Err(AppError::Render("导出任务已取消".to_string()));
+        }
+
+        if !rendered.is_empty() {
+            if let Ok(stored_map) = crate::export_cache::store_cached_segments(&rendered) {
+                cache_stored = stored_map.len();
+                cached_paths.extend(stored_map);
+            }
+        }
+    }
+
+    let resolved_segs: Vec<RenderVideoSegment> = video_segs
+        .into_iter()
+        .zip(seg_fps.into_iter())
+        .map(|(seg, fp)| {
+            if let Some(cached_path) = cached_paths.get(&fp) {
+                RenderVideoSegment {
+                    path: cached_path.to_string_lossy().to_string(),
+                    is_video: true,
+                    trim_in_ms: 0,
+                    motion: MotionPreset::None,
+                    speed: 1.0,
+                    zoom_keyframes: Vec::new(),
+                    duration_ms: seg.duration_ms,
+                    transition_type: seg.transition_type,
+                    transition_ms: seg.transition_ms,
+                    transition_sfx: seg.transition_sfx,
+                }
+            } else {
+                seg
+            }
+        })
+        .collect();
     let video_segs = resolved_segs;
     if cache_hits > 0 || cache_stored > 0 {
         emit(
@@ -1752,5 +2057,50 @@ mod tests {
             Some("circleopen")
         );
         assert_eq!(map_xfade_name(&TransitionType::Pixelize), Some("pixelize"));
+    }
+
+    #[test]
+    fn test_build_prerender_args_sets_threads_and_speed() {
+        let seg = RenderVideoSegment {
+            path: "/tmp/in.mp4".into(),
+            is_video: true,
+            trim_in_ms: 1500,
+            motion: MotionPreset::None,
+            speed: 1.5,
+            zoom_keyframes: Vec::new(),
+            duration_ms: 4000,
+            transition_type: TransitionType::None,
+            transition_ms: 500,
+            transition_sfx: None,
+        };
+        let args = build_prerender_args(&seg, 1920, 1080, 30, 2, Path::new("/tmp/out.mp4"));
+        assert!(args.windows(2).any(|w| w == ["-threads", "2"]));
+        assert!(args.windows(2).any(|w| w == ["-ss", "1.500"]));
+        assert!(args.windows(2).any(|w| w == ["-t", "4.500"]));
+        let vf = args
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].as_str())
+            .unwrap();
+        assert!(vf.contains("setpts=PTS/1.5000"));
+        assert!(vf.contains("fps=30,format=yuv420p"));
+    }
+
+    #[test]
+    fn test_build_companion_filter_modes_and_fallback() {
+        let kfs = vec![(0.0, 0.2), (2.0, 0.8)];
+        let (flt, eff) = build_companion_filter(1920, 1080, 1080, 1920, "followPointer", &kfs);
+        assert_eq!(eff, "followPointer");
+        assert!(flt.contains("crop=1080:1920:x='clip("));
+        assert!(flt.contains("if(lt(t\\,2.00)"));
+
+        // 无鼠标轨迹时安全回退毛玻璃模式，避免切掉 PPT 两侧文字
+        let (fb, fb_eff) = build_companion_filter(1920, 1080, 1080, 1920, "followPointer", &[]);
+        assert_eq!(fb_eff, "blur");
+        assert!(fb.contains("boxblur=28:3"));
+
+        let (ctr, ctr_eff) = build_companion_filter(1920, 1080, 1080, 1080, "center", &[]);
+        assert_eq!(ctr_eff, "center");
+        assert!(ctr.contains("crop=1080:1080:(iw-ow)/2:(ih-oh)/2"));
     }
 }
