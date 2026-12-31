@@ -439,7 +439,7 @@ pub async fn analyze_timeline_speech(
             id: format!("p{}", i + 1),
             start_ms: timeline_offset_ms + s.start_ms,
             end_ms: timeline_offset_ms + s.end_ms,
-            duration_ms: s.duration_ms,
+            duration_ms: s.end_ms.saturating_sub(s.start_ms),
         })
         .collect();
 
