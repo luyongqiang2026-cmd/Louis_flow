@@ -53,7 +53,6 @@ const footer = [
   '## 📦 跨平台安装包说明',
   `- **Windows (x64)**：\`LouisFlow_${ver}_x64-setup.exe\`（NSIS 推荐）与 \`.msi\``,
   `- **macOS (Apple Silicon M1–M4)**：\`LouisFlow_${ver}_aarch64.dmg\``,
-  `- **macOS (Intel)**：\`LouisFlow_${ver}_x64.dmg\``,
   '- **Linux (x64)**：`.AppImage` / `.deb`',
   '',
   '## 💡 首次打开提示',

@@ -15,7 +15,7 @@
 ### 2. 硬件加速编码自动适配
 LouisFlow 会根据当前操作系统自动探测并优先调用硬件视频编码器，大幅缩短导出耗时：
 - **Windows**：自动识别 NVIDIA `h264_nvenc` / Intel `h264_qsv` / AMD `h264_amf`，无独显时自动平滑回退 `libx264`。
-- **macOS**：原生调用 Apple Silicon / Intel `h264_videotoolbox` 硬件加速。
+- **macOS**：原生调用 Apple Silicon `h264_videotoolbox` 硬件加速。
 - **Linux**：按环境自动探测 VAAPI / NVENC 或 `libx264`。
 
 ### 3. 局部试导出（In / Out 区间）

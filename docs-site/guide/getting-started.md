@@ -9,12 +9,11 @@
 | 平台 | 推荐安装包 | 首次打开说明 |
 | :--- | :--- | :--- |
 | **Windows 10 / 11 (x64)** | `LouisFlow_*_x64-setup.exe`（NSIS 安装包）或 `.msi` | 若出现 SmartScreen 提示，点击 **「更多信息 → 仍要运行」**。系统需具备 Microsoft Edge WebView2（Win11 已内置）。 |
-| **macOS (Apple Silicon M1–M4)** | `LouisFlow_*_aarch64.dmg` | 拖入 `Applications` 后，因开源版本未购置 Apple 公证签名，若首次提示“已损坏/无法验证开发者”，在终端执行：<br>`xattr -cr /Applications/LouisFlow.app` |
-| **macOS (Intel x64)** | `LouisFlow_*_x64.dmg` | 同上；并在「系统设置 → 隐私与安全性」授予 **屏幕录制 / 摄像头 / 麦克风** 权限。 |
+| **macOS (Apple Silicon M1–M4)** | `LouisFlow_*_aarch64.dmg` | 拖入 `Applications` 后，因开源版本未购置 Apple 公证签名，若首次提示“已损坏/无法验证开发者”，在终端执行：<br>`xattr -cr /Applications/LouisFlow.app`<br>并在「系统设置 → 隐私与安全性」授予 **屏幕录制 / 摄像头 / 麦克风** 权限。 |
 | **Linux (x64)** | `.AppImage`（免安装）或 `.deb`（Ubuntu / Debian） | `.AppImage` 需先执行 `chmod +x LouisFlow_*.AppImage` 后双击或终端运行。 |
 
-::: tip 如何确认自己是什么版本的 Mac？
-点击左上角苹果图标 ` → 关于本机`：芯片显示 **Apple M1 / M2 / M3 / M4** 请下载 `aarch64.dmg`；显示 **Intel** 请下载 `x64.dmg`。
+::: tip macOS 架构说明
+目前仅支持 **Apple Silicon（M1 / M2 / M3 / M4）** 系列 Mac，不再提供 Intel x64 安装包。点击左上角苹果图标 ` → 关于本机` 即可确认芯片型号。
 :::
 
 ## 2. 首次启动后的引擎配置（应用内一键完成）
