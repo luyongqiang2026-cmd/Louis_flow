@@ -3,14 +3,14 @@ layout: home
 
 hero:
   name: "LouisFlow"
-  text: "Windows 离线多轨录屏与 PPT 视频工作室"
-  tagline: "Tauri v2 (Rust) + React 19 构建：集多轨录屏、智能自动运镜、快捷键 HUD、PPT 听音卡点、Whisper 双语字幕、原地补录旁白与 Ctrl+K AI 指令于一体。"
+  text: "跨平台离线多轨录屏与 PPT 视频工作室"
+  tagline: "Tauri v2 (Rust) + React 19 构建，支持 Windows / macOS / Linux：集多轨录屏、智能自动运镜、快捷键 HUD、PPT 剪辑、Whisper 双语字幕、原地补录旁白与内置 AI 对话助手于一体。"
   image:
     src: /logo.png
     alt: LouisFlow 梅花鹿图标
   actions:
     - theme: brand
-      text: 下载 v0.3.0（Windows）
+      text: 下载最新版本（Win / Mac / Linux）
       link: https://github.com/luyongqiang2026-cmd/Louis_flow/releases/latest
     - theme: alt
       text: 快速上手

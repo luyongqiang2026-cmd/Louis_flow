@@ -218,10 +218,8 @@ fn detect_gpu() -> (String, String, u64) {
                             continue;
                         }
                         let lower = name.to_lowercase();
-                        let ram_bytes = item
-                            .get("AdapterRAM")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
+                        let ram_bytes =
+                            item.get("AdapterRAM").and_then(|v| v.as_u64()).unwrap_or(0);
                         let vram_mb = ram_bytes / (1024 * 1024);
                         let (vendor, score) = if lower.contains("nvidia") {
                             ("NVIDIA".to_string(), 30)
@@ -252,7 +250,11 @@ fn detect_gpu() -> (String, String, u64) {
         }
     }
 
-    ("CPU Only / 未检测到独立显卡".to_string(), "CPU".to_string(), 0)
+    (
+        "CPU Only / 未检测到独立显卡".to_string(),
+        "CPU".to_string(),
+        0,
+    )
 }
 
 /// 探测本机 Python 路径
@@ -302,7 +304,11 @@ fn detect_model_path(configured: &Option<String>) -> Option<String> {
         candidates.push(app_dir.join("inswapper_128.onnx"));
     }
     if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join(".insightface").join("models").join("inswapper_128.onnx"));
+        candidates.push(
+            home.join(".insightface")
+                .join("models")
+                .join("inswapper_128.onnx"),
+        );
     }
     for c in candidates {
         if c.exists() {
@@ -321,8 +327,8 @@ pub fn detect_faceswap_hardware() -> AppResult<FaceSwapHardwareReport> {
         .unwrap_or(4);
 
     let is_nvidia = gpu_vendor == "NVIDIA";
-    let is_discrete_non_nvidia = (gpu_vendor == "AMD" || gpu_name.to_lowercase().contains("arc"))
-        && vram_mb >= 3000;
+    let is_discrete_non_nvidia =
+        (gpu_vendor == "AMD" || gpu_name.to_lowercase().contains("arc")) && vram_mb >= 3000;
 
     let (tier, recommended_provider, recommended_realtime_mode, summary_zh, summary_en, pip_cmd) =
         if is_nvidia && vram_mb >= 6000 {
@@ -487,14 +493,16 @@ fn run_offline_face_swap_blocking(
         emit_progress(
             app,
             10.0,
-            format!("正在调用 FaceFusion（{} 模式）换脸...", provider.to_uppercase()),
+            format!(
+                "正在调用 FaceFusion（{} 模式）换脸...",
+                provider.to_uppercase()
+            ),
             false,
         );
         let mut cmd = if ff_path.to_lowercase().ends_with(".py") {
-            let py = report
-                .python_path
-                .clone()
-                .ok_or_else(|| AppError::Dependency("未找到 Python 环境以运行 facefusion.py".to_string()))?;
+            let py = report.python_path.clone().ok_or_else(|| {
+                AppError::Dependency("未找到 Python 环境以运行 facefusion.py".to_string())
+            })?;
             let mut c = quiet_cmd(&py);
             if py == "py" {
                 c.arg("-3");
@@ -606,7 +614,11 @@ fn run_offline_face_swap_blocking(
                         emit_progress(
                             app,
                             pct,
-                            format!("正在逐帧照片换脸（{}）... {}%", provider.to_uppercase(), pct as u32),
+                            format!(
+                                "正在逐帧照片换脸（{}）... {}%",
+                                provider.to_uppercase(),
+                                pct as u32
+                            ),
                             false,
                         );
                     }
@@ -667,7 +679,8 @@ fn run_offline_face_swap_blocking(
     }
 
     emit_progress(app, 98.0, "正在导入换脸后的视频素材...", false);
-    let mut assets = project_store::import_video_files(vec![final_output.to_string_lossy().to_string()])?;
+    let mut assets =
+        project_store::import_video_files(vec![final_output.to_string_lossy().to_string()])?;
     let asset = assets
         .pop()
         .ok_or_else(|| AppError::Render("无法读取换脸输出视频的元信息".to_string()))?;
@@ -694,14 +707,23 @@ pub async fn install_offline_faceswap_env(
 
     let app_dir = deps_manager::app_data_dir()?;
     let venv_dir = app_dir.join("venv_faceswap");
-    let venv_python = venv_dir.join("Scripts").join("python.exe");
+    let venv_python = if cfg!(target_os = "windows") {
+        venv_dir.join("Scripts").join("python.exe")
+    } else {
+        venv_dir.join("bin").join("python3")
+    };
     let models_dir = app_dir.join("models");
     fs::create_dir_all(&models_dir)?;
     let model_dest = models_dir.join("inswapper_128.onnx");
 
     // 1. 创建隔离 venv（如尚未创建）
     if !venv_python.is_file() {
-        emit_progress(&app, 8.0, "正在创建隔离 Python 虚拟环境（venv_faceswap）...", false);
+        emit_progress(
+            &app,
+            8.0,
+            "正在创建隔离 Python 虚拟环境（venv_faceswap）...",
+            false,
+        );
         let base_py_clone = base_python.clone();
         let venv_dir_clone = venv_dir.clone();
         tokio::task::spawn_blocking(move || -> AppResult<()> {
@@ -780,7 +802,12 @@ pub async fn install_offline_faceswap_env(
             ],
         };
 
-        emit_progress(&app, 62.0, "正在下载 inswapper_128.onnx 模型（约 554 MB）...", false);
+        emit_progress(
+            &app,
+            62.0,
+            "正在下载 inswapper_128.onnx 模型（约 554 MB）...",
+            false,
+        );
         let client = reqwest::Client::builder()
             // 大文件下载改用 connect/read 分离超时，避免 600 秒总超时掐断慢速网络下载
             .connect_timeout(std::time::Duration::from_secs(20))

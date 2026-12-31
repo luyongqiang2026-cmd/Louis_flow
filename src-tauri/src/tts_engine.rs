@@ -59,11 +59,19 @@ fn venv_dir() -> AppResult<PathBuf> {
 }
 
 fn venv_python_path() -> AppResult<PathBuf> {
-    Ok(venv_dir()?.join("Scripts").join("python.exe"))
+    if cfg!(target_os = "windows") {
+        Ok(venv_dir()?.join("Scripts").join("python.exe"))
+    } else {
+        Ok(venv_dir()?.join("bin").join("python3"))
+    }
 }
 
 fn venv_edge_tts_path() -> AppResult<PathBuf> {
-    Ok(venv_dir()?.join("Scripts").join("edge-tts.exe"))
+    if cfg!(target_os = "windows") {
+        Ok(venv_dir()?.join("Scripts").join("edge-tts.exe"))
+    } else {
+        Ok(venv_dir()?.join("bin").join("edge-tts"))
+    }
 }
 
 fn sherpa_melo_dir() -> AppResult<PathBuf> {
@@ -295,7 +303,10 @@ pub async fn install_tts_runtime(
                 .map_err(|e| AppError::Audio(format!("创建 venv_tts 失败：{e}")))?;
             if !out.status.success() || !py.is_file() {
                 let err = String::from_utf8_lossy(&out.stderr);
-                return Err(AppError::Audio(format!("创建 venv_tts 失败：{}", err.trim())));
+                return Err(AppError::Audio(format!(
+                    "创建 venv_tts 失败：{}",
+                    err.trim()
+                )));
             }
         }
 
@@ -424,47 +435,131 @@ fn synthesize_one_windows_sapi(
     rate: f32,
     out_path: &PathBuf,
 ) -> AppResult<()> {
-    let sapi_rate = (((rate.clamp(0.6, 1.8) - 1.0) * 8.0).round() as i32).clamp(-6, 6);
     let tmp_txt = out_path.with_extension("txt");
     fs::write(&tmp_txt, text)?;
 
-    let voice_escaped = voice.replace('\'', "''");
-    let txt_escaped = tmp_txt.to_string_lossy().replace('\'', "''");
-    let out_escaped = out_path.to_string_lossy().replace('\'', "''");
+    #[cfg(target_os = "windows")]
+    {
+        let sapi_rate = (((rate.clamp(0.6, 1.8) - 1.0) * 8.0).round() as i32).clamp(-6, 6);
+        let voice_escaped = voice.replace('\'', "''");
+        let txt_escaped = tmp_txt.to_string_lossy().replace('\'', "''");
+        let out_escaped = out_path.to_string_lossy().replace('\'', "''");
 
-    let script = format!(
-        "Add-Type -AssemblyName System.Speech; \
-         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-         $s.Rate = {sapi_rate}; \
-         $wanted = '{voice_escaped}'; \
-         if ($wanted -ne '' -and $wanted -ne 'auto') {{ \
-           foreach ($v in $s.GetInstalledVoices()) {{ \
-             if ($v.VoiceInfo.Name -like \"*$wanted*\" -or $v.VoiceInfo.Culture.Name -like \"$wanted*\") {{ \
-               $s.SelectVoice($v.VoiceInfo.Name); break \
-             }} \
-           }} \
-         }}; \
-         $txt = Get-Content -LiteralPath '{txt_escaped}' -Raw -Encoding UTF8; \
-         $s.SetOutputToWaveFile('{out_escaped}'); \
-         $s.Speak($txt); \
-         $s.Dispose();"
-    );
+        let script = format!(
+            "Add-Type -AssemblyName System.Speech; \
+             $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+             $s.Rate = {sapi_rate}; \
+             $wanted = '{voice_escaped}'; \
+             if ($wanted -ne '' -and $wanted -ne 'auto') {{ \
+               foreach ($v in $s.GetInstalledVoices()) {{ \
+                 if ($v.VoiceInfo.Name -like \"*$wanted*\" -or $v.VoiceInfo.Culture.Name -like \"$wanted*\") {{ \
+                   $s.SelectVoice($v.VoiceInfo.Name); break \
+                 }} \
+               }} \
+             }}; \
+             $txt = Get-Content -LiteralPath '{txt_escaped}' -Raw -Encoding UTF8; \
+             $s.SetOutputToWaveFile('{out_escaped}'); \
+             $s.Speak($txt); \
+             $s.Dispose();"
+        );
 
-    let output = quiet_cmd("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
-        .output()
-        .map_err(|e| AppError::Audio(format!("调用 Windows 本地语音合成失败：{e}")))?;
+        let output = quiet_cmd("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
+            .output()
+            .map_err(|e| AppError::Audio(format!("调用 Windows 本地语音合成失败：{e}")))?;
 
-    let _ = fs::remove_file(&tmp_txt);
+        let _ = fs::remove_file(&tmp_txt);
 
-    if !output.status.success() || !out_path.is_file() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::Audio(format!(
-            "Windows 本地离线语音合成失败：{}",
-            stderr.trim()
-        )));
+        if !output.status.success() || !out_path.is_file() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(AppError::Audio(format!(
+                "Windows 本地离线语音合成失败：{}",
+                stderr.trim()
+            )));
+        }
+        return Ok(());
     }
-    Ok(())
+
+    #[cfg(target_os = "macos")]
+    {
+        let wpm = (180.0 * rate.clamp(0.6, 1.8)).round() as u32;
+        let mut cmd = quiet_cmd("say");
+        let trimmed_voice = voice.trim();
+        if !trimmed_voice.is_empty() && trimmed_voice != "auto" {
+            let mapped = if trimmed_voice.to_ascii_lowercase().starts_with("zh") {
+                "Tingting"
+            } else if trimmed_voice.to_ascii_lowercase().starts_with("en") {
+                "Samantha"
+            } else {
+                trimmed_voice
+            };
+            cmd.args(["-v", mapped]);
+        }
+        let output = cmd
+            .args([
+                "-r",
+                &wpm.to_string(),
+                "-f",
+                &tmp_txt.to_string_lossy(),
+                "-o",
+                &out_path.to_string_lossy(),
+                "--data-format=LEI16@22050",
+            ])
+            .output()
+            .map_err(|e| AppError::Audio(format!("调用 macOS 系统语音 say 失败：{e}")))?;
+        let _ = fs::remove_file(&tmp_txt);
+        if !output.status.success() || !out_path.is_file() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(AppError::Audio(format!(
+                "macOS 系统语音合成失败：{}",
+                stderr.trim()
+            )));
+        }
+        return Ok(());
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let wpm = (165.0 * rate.clamp(0.6, 1.8)).round() as u32;
+        let mut ran_ok = false;
+        for bin in ["espeak-ng", "espeak"] {
+            let mut cmd = quiet_cmd(bin);
+            let trimmed_voice = voice.trim();
+            if !trimmed_voice.is_empty() && trimmed_voice != "auto" {
+                cmd.args(["-v", trimmed_voice]);
+            }
+            if let Ok(output) = cmd
+                .args([
+                    "-s",
+                    &wpm.to_string(),
+                    "-f",
+                    &tmp_txt.to_string_lossy(),
+                    "-w",
+                    &out_path.to_string_lossy(),
+                ])
+                .output()
+            {
+                if output.status.success() && out_path.is_file() {
+                    ran_ok = true;
+                    break;
+                }
+            }
+        }
+        let _ = fs::remove_file(&tmp_txt);
+        if !ran_ok {
+            return Err(AppError::Audio(
+                "Linux 系统离线语音需要安装 espeak-ng，或请直接切换「Sherpa-ONNX 离线神经语音 / Edge TTS」。"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -690,7 +785,12 @@ async fn synthesize_slides_openai_api(
         });
 
         let mut builder = client.post(&endpoint).json(&payload);
-        if let Some(key) = req.api_key.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(key) = req
+            .api_key
+            .as_ref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
             builder = builder.bearer_auth(key);
         }
 
@@ -829,7 +929,9 @@ pub async fn synthesize_slides_tts(
     req: SlidesTtsRequest,
 ) -> AppResult<SlidesTtsResult> {
     if req.items.is_empty() {
-        return Err(AppError::InvalidInput("没有可合成的页面讲稿内容".to_string()));
+        return Err(AppError::InvalidInput(
+            "没有可合成的页面讲稿内容".to_string(),
+        ));
     }
 
     let jid = req.job_id.clone().unwrap_or_default();
@@ -850,10 +952,7 @@ pub async fn synthesize_slides_tts(
             // 1. Sherpa-ONNX 离线神经模型（支持 MeloTTS 与 Kokoro 多音色）
             if req.engine == "sherpa-onnx" {
                 let py = venv_python_path()?;
-                let model_kind = req
-                    .sherpa_model_id
-                    .as_deref()
-                    .unwrap_or("melo-zh-en");
+                let model_kind = req.sherpa_model_id.as_deref().unwrap_or("melo-zh-en");
                 let (model_dir, ready) = if model_kind == "kokoro-multi" {
                     let d = sherpa_kokoro_dir()?;
                     let r = is_sherpa_kokoro_ready(&d);
@@ -898,14 +997,7 @@ pub async fn synthesize_slides_tts(
 
                 let sid = req.voice.trim().parse::<i32>().unwrap_or(0);
                 synthesize_batch_sherpa(
-                    &app,
-                    &py,
-                    &model_dir,
-                    model_kind,
-                    sid,
-                    req.rate,
-                    &manifest,
-                    &out_dir,
+                    &app, &py, &model_dir, model_kind, sid, req.rate, &manifest, &out_dir,
                     &jid_inner,
                 )?;
 
@@ -924,7 +1016,10 @@ pub async fn synthesize_slides_tts(
                     ProgressEvent {
                         task: "tts".to_string(),
                         percent: 100.0,
-                        message: format!("已完成 {} 页 Sherpa-ONNX 离线神经语音合成！", outputs.len()),
+                        message: format!(
+                            "已完成 {} 页 Sherpa-ONNX 离线神经语音合成！",
+                            outputs.len()
+                        ),
                         done: true,
                     },
                 );
@@ -965,7 +1060,12 @@ pub async fn synthesize_slides_tts(
                     ProgressEvent {
                         task: "tts".to_string(),
                         percent: pct,
-                        message: format!("正在合成第 {}/{} 页配音：{}...", idx + 1, total, item.label),
+                        message: format!(
+                            "正在合成第 {}/{} 页配音：{}...",
+                            idx + 1,
+                            total,
+                            item.label
+                        ),
                         done: false,
                     },
                 );

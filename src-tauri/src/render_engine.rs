@@ -66,7 +66,10 @@ fn map_xfade_name(kind: &TransitionType) -> Option<&'static str> {
 }
 
 /// 构建最终待渲染的视频片段序列（含可选封面片头）
-fn build_video_segments(project: &Project, asset_map: &HashMap<&str, &Asset>) -> AppResult<Vec<RenderVideoSegment>> {
+fn build_video_segments(
+    project: &Project,
+    asset_map: &HashMap<&str, &Asset>,
+) -> AppResult<Vec<RenderVideoSegment>> {
     let mut segments: Vec<RenderVideoSegment> = Vec::new();
 
     // 1. 如果配置了封面且片头展示时长 > 0，将封面放在序列最前面
@@ -202,7 +205,10 @@ fn build_atempo_chain(speed: f32) -> String {
 /// 现按顺序串联全部关键帧（各关键帧时间区间互不重叠时逐段生效，与预览一致）。
 fn build_focus_zoom_filter(kfs: &[FocusZoomKeyframe], width: u32, height: u32) -> Option<String> {
     let mut parts = Vec::new();
-    for kf in kfs.iter().filter(|k| k.end_ms > k.start_ms && k.zoom > 1.02) {
+    for kf in kfs
+        .iter()
+        .filter(|k| k.end_ms > k.start_ms && k.zoom > 1.02)
+    {
         let s = kf.start_ms as f64 / 1000.0;
         let e = kf.end_ms as f64 / 1000.0;
         let tr = (kf.transition_ms.max(80) as f64 / 1000.0)
@@ -240,7 +246,11 @@ fn generate_ass_content(
     } else {
         (height as f32 * 0.065).round() as u32
     };
-    let base_size = subtitles.first().map(|s| s.font_size).unwrap_or(44).clamp(18, 96);
+    let base_size = subtitles
+        .first()
+        .map(|s| s.font_size)
+        .unwrap_or(44)
+        .clamp(18, 96);
 
     let mut ass = format!(
         "[Script Info]\n\
@@ -323,7 +333,11 @@ fn generate_ass_content(
         let px = (ann.x.clamp(0.05, 0.95) * width as f32).round() as u32;
         let py = (ann.y.clamp(0.05, 0.95) * height as f32).round() as u32;
         let bg = hex_to_ass_color(&ann.color, 0.12);
-        let fs = if ann.kind == AnnotationKind::Arrow { 56 } else { 32 };
+        let fs = if ann.kind == AnnotationKind::Arrow {
+            56
+        } else {
+            32
+        };
         let esc = label_txt
             .replace('\\', "\\\\")
             .replace('{', "\\{")
@@ -374,7 +388,12 @@ fn choose_encoder(ffmpeg_path: &Path, requested: &str) -> String {
     if requested != "auto" && !requested.trim().is_empty() {
         return requested.to_string();
     }
-    for hw in ["h264_nvenc", "h264_qsv", "h264_amf"] {
+    let candidates: &[&str] = if cfg!(target_os = "macos") {
+        &["h264_videotoolbox"]
+    } else {
+        &["h264_nvenc", "h264_qsv", "h264_amf"]
+    };
+    for hw in candidates {
         let probe_ok = hidden_command(ffmpeg_path)
             .args([
                 "-hide_banner",
@@ -396,7 +415,7 @@ fn choose_encoder(ffmpeg_path: &Path, requested: &str) -> String {
             .map(|out| out.status.success())
             .unwrap_or(false);
         if probe_ok {
-            return hw.to_string();
+            return (*hw).to_string();
         }
     }
     "libx264".to_string()
@@ -404,11 +423,29 @@ fn choose_encoder(ffmpeg_path: &Path, requested: &str) -> String {
 
 /// 根据编码器构造对应的质量参数
 fn encoder_quality_args(encoder: &str, quality: u32) -> Vec<String> {
-    let q = quality.clamp(16, 35).to_string();
+    let clamped = quality.clamp(16, 35);
+    let q = clamped.to_string();
     match encoder {
+        "h264_videotoolbox" => {
+            // VideoToolbox 质量值 1..100（越高画质越好），由 CRF(16..35) 映射过来
+            let vt_q = (100u32.saturating_sub((clamped - 16) * 3)).clamp(45, 82);
+            vec!["-q:v".into(), vt_q.to_string()]
+        }
         "h264_nvenc" => vec!["-preset".into(), "p4".into(), "-cq".into(), q],
-        "h264_qsv" => vec!["-preset".into(), "medium".into(), "-global_quality".into(), q],
-        "h264_amf" => vec!["-quality".into(), "balanced".into(), "-qp_i".into(), q.clone(), "-qp_p".into(), q],
+        "h264_qsv" => vec![
+            "-preset".into(),
+            "medium".into(),
+            "-global_quality".into(),
+            q,
+        ],
+        "h264_amf" => vec![
+            "-quality".into(),
+            "balanced".into(),
+            "-qp_i".into(),
+            q.clone(),
+            "-qp_p".into(),
+            q,
+        ],
         _ => vec!["-preset".into(), "medium".into(), "-crf".into(), q],
     }
 }
@@ -543,11 +580,8 @@ fn run_ffmpeg_export(
     let height = project.meta.height.max(240) & !1;
     let fps = project.meta.fps.clamp(15, 60);
 
-    let asset_map: HashMap<&str, &Asset> = project
-        .assets
-        .iter()
-        .map(|a| (a.id.as_str(), a))
-        .collect();
+    let asset_map: HashMap<&str, &Asset> =
+        project.assets.iter().map(|a| (a.id.as_str(), a)).collect();
 
     let video_segs = build_video_segments(project, &asset_map)?;
     let audio_clips = collect_audio_clips(project, &asset_map);
@@ -605,7 +639,11 @@ fn run_ffmpeg_export(
         );
     };
 
-    emit(1.0, &format!("正在编排渲染管线（编码器：{encoder}）..."), false);
+    emit(
+        1.0,
+        &format!("正在编排渲染管线（编码器：{encoder}）..."),
+        false,
+    );
 
     // 0. 查询/预渲染片段级 SHA-256 缓存（命中时跳过 zoompan/局部放大/变速 等重计算滤镜）
     let mut resolved_segs: Vec<RenderVideoSegment> = Vec::with_capacity(video_segs.len());
@@ -646,7 +684,8 @@ fn run_ffmpeg_export(
         }
         // 对包含局部放大或视频变速的耗时片段做一次独立预渲染并写入指纹缓存（静态 zoompan 运镜仍走主滤镜图保持逐帧一致）
         let heavy_segment = seg.motion == MotionPreset::None
-            && (!seg.zoom_keyframes.is_empty() || (seg.is_video && (seg.speed - 1.0).abs() >= 0.01));
+            && (!seg.zoom_keyframes.is_empty()
+                || (seg.is_video && (seg.speed - 1.0).abs() >= 0.01));
         if heavy_segment {
             if let Some(tdir) = temp_cache_dir.as_ref() {
                 let tmp_out = tdir.path().join(format!("seg_{idx}.mp4"));
@@ -700,7 +739,8 @@ fn run_ffmpeg_export(
                 ]);
                 if let Ok(out) = hidden_command(ffmpeg_path).args(&pre_args).output() {
                     if out.status.success() && tmp_out.is_file() {
-                        if let Ok(stored) = crate::export_cache::store_cached_segment(&fp, &tmp_out) {
+                        if let Ok(stored) = crate::export_cache::store_cached_segment(&fp, &tmp_out)
+                        {
                             cache_stored += 1;
                             resolved_segs.push(RenderVideoSegment {
                                 path: stored.to_string_lossy().to_string(),
@@ -944,24 +984,24 @@ fn run_ffmpeg_export(
             let up_h = height * 2;
             let f_denom = (frames.saturating_sub(1)).max(1);
             let zp = match seg.motion {
-                MotionPreset::ZoomInSlow => format!(
-                    "z='1+0.12*(on/{f_denom})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-                ),
+                MotionPreset::ZoomInSlow => {
+                    format!("z='1+0.12*(on/{f_denom})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'")
+                }
                 MotionPreset::ZoomOutSlow => format!(
                     "z='1.12-0.12*(on/{f_denom})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
                 ),
-                MotionPreset::PanLeft => format!(
-                    "z='1.12':x='(iw-iw/zoom)*(1-on/{f_denom})':y='ih/2-(ih/zoom/2)'"
-                ),
-                MotionPreset::PanRight => format!(
-                    "z='1.12':x='(iw-iw/zoom)*(on/{f_denom})':y='ih/2-(ih/zoom/2)'"
-                ),
-                MotionPreset::PanUp => format!(
-                    "z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{f_denom})'"
-                ),
-                MotionPreset::PanDown => format!(
-                    "z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(on/{f_denom})'"
-                ),
+                MotionPreset::PanLeft => {
+                    format!("z='1.12':x='(iw-iw/zoom)*(1-on/{f_denom})':y='ih/2-(ih/zoom/2)'")
+                }
+                MotionPreset::PanRight => {
+                    format!("z='1.12':x='(iw-iw/zoom)*(on/{f_denom})':y='ih/2-(ih/zoom/2)'")
+                }
+                MotionPreset::PanUp => {
+                    format!("z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{f_denom})'")
+                }
+                MotionPreset::PanDown => {
+                    format!("z='1.12':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(on/{f_denom})'")
+                }
                 MotionPreset::None => unreachable!(),
             };
             filters.push(format!(
@@ -1066,9 +1106,7 @@ fn run_ffmpeg_export(
             filters.push(format!(
                 "[{m_idx}:v]format=gray,setpts=PTS-STARTPTS+{start_s:.3}/TB{m_lbl}"
             ));
-            filters.push(format!(
-                "{ov_base_lbl}{m_lbl}alphamerge{ov_shaped_lbl}"
-            ));
+            filters.push(format!("{ov_base_lbl}{m_lbl}alphamerge{ov_shaped_lbl}"));
             ov_shaped_lbl
         } else {
             ov_base_lbl
@@ -1267,7 +1305,10 @@ fn run_ffmpeg_export(
                 chain.push_str(",highpass=f=80,afftdn=nf=-25");
             }
             if let Some(lufs) = clip.normalize_lufs {
-                chain.push_str(&format!(",loudnorm=I={:.1}:TP=-1.5:LRA=11", lufs.clamp(-24.0, -9.0)));
+                chain.push_str(&format!(
+                    ",loudnorm=I={:.1}:TP=-1.5:LRA=11",
+                    lufs.clamp(-24.0, -9.0)
+                ));
             }
             let atempo = build_atempo_chain(speed);
             if !atempo.is_empty() {
@@ -1314,7 +1355,10 @@ fn run_ffmpeg_export(
                 ));
             }
             if bgm_duck_labels.len() == 1 {
-                filters.push(format!("{}apad=whole_dur={total_secs:.3}[bgm_duck_raw]", bgm_duck_labels[0]));
+                filters.push(format!(
+                    "{}apad=whole_dur={total_secs:.3}[bgm_duck_raw]",
+                    bgm_duck_labels[0]
+                ));
             } else {
                 filters.push(format!(
                     "{}amix=inputs={}:normalize=0:dropout_transition=0,apad=whole_dur={total_secs:.3}[bgm_duck_raw]",
@@ -1649,9 +1693,8 @@ fn write_overlay_border_pam(
         .tempfile()
         .map_err(|e| AppError::Render(format!("创建覆盖轨描边临时文件失败：{e}")))?;
     let (r, g, b) = parse_hex_rgb(hex_color);
-    let header = format!(
-        "P7\nWIDTH {w}\nHEIGHT {h}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
-    );
+    let header =
+        format!("P7\nWIDTH {w}\nHEIGHT {h}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n");
     let mut buf = Vec::with_capacity(header.len() + (w * h * 4) as usize);
     buf.extend_from_slice(header.as_bytes());
     let wf = w as f32;
@@ -1700,8 +1743,14 @@ mod tests {
     #[test]
     fn test_map_xfade_new_transitions() {
         assert_eq!(map_xfade_name(&TransitionType::SlideUp), Some("slideup"));
-        assert_eq!(map_xfade_name(&TransitionType::SmoothLeft), Some("smoothleft"));
-        assert_eq!(map_xfade_name(&TransitionType::CircleOpen), Some("circleopen"));
+        assert_eq!(
+            map_xfade_name(&TransitionType::SmoothLeft),
+            Some("smoothleft")
+        );
+        assert_eq!(
+            map_xfade_name(&TransitionType::CircleOpen),
+            Some("circleopen")
+        );
         assert_eq!(map_xfade_name(&TransitionType::Pixelize), Some("pixelize"));
     }
 }

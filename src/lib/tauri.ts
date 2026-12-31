@@ -114,12 +114,13 @@ export async function pickAudioFiles(multiple = true): Promise<string[]> {
   return Array.isArray(result) ? result : [result];
 }
 
-/** 选择 whisper-cli.exe 或其他可执行文件 */
-export async function pickExecutableFile(title = '选择 ffmpeg.exe 可执行文件'): Promise<string | null> {
+/** 选择 ffmpeg / whisper-cli 等可执行文件（兼容 Windows .exe 与 macOS/Linux 无后缀二进制） */
+export async function pickExecutableFile(title = '选择 FFmpeg 可执行文件'): Promise<string | null> {
+  const isWin = typeof navigator !== 'undefined' && /Win/i.test(navigator.userAgent);
   const result = await open({
     title,
     multiple: false,
-    filters: [{ name: '可执行文件', extensions: ['exe'] }],
+    ...(isWin ? { filters: [{ name: '可执行文件', extensions: ['exe'] }] } : {}),
   });
   return typeof result === 'string' ? result : null;
 }

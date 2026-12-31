@@ -1,9 +1,12 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+#[cfg(target_os = "windows")]
+use std::process::Stdio;
+use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::Mutex;
 use std::time::Instant;
 
+#[cfg(target_os = "windows")]
 use crate::deps_manager::hidden_command;
 use crate::error::{AppError, AppResult};
 use crate::models::{CueEvent, CueSessionState};
@@ -17,6 +20,7 @@ use crate::models::{CueEvent, CueSessionState};
  * @date 2026-12-19
  */
 
+#[allow(dead_code)]
 struct ActiveCueSession {
     child: Child,
     stdin: ChildStdin,

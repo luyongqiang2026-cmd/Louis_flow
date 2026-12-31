@@ -959,7 +959,7 @@ pub async fn send_llm_api_chat(req: LlmChatRequest) -> Result<LlmChatResponse, S
     }
 
     let client = reqwest::Client::builder()
-        .user_agent("LouisFlow/0.3.0")
+        .user_agent("LouisFlow/0.4.0")
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(120))
         .build()

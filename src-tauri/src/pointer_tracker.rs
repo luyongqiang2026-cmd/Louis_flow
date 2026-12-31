@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::time::Instant;
 
 use crate::error::AppResult;
@@ -130,11 +131,110 @@ mod win_pointer {
     }
 }
 
-/// 启动指定录制会话的指针与点击采集
+#[cfg(target_os = "macos")]
+mod mac_pointer {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION: i32 = 0;
+    const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
+    const K_CG_MOUSE_BUTTON_RIGHT: u32 = 1;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> CGPoint;
+        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+        fn CGMainDisplayID() -> u32;
+        fn CGGetDisplaysWithPoint(
+            point: CGPoint,
+            max_displays: u32,
+            displays: *mut u32,
+            matching_display_count: *mut u32,
+        ) -> i32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    /// 采样 macOS 光标在当前所在显示器内的归一化坐标（支持多屏与 Retina）与左右键状态
+    pub fn sample_cursor_and_buttons() -> Option<(f32, f32, bool, bool)> {
+        unsafe {
+            let ev = CGEventCreate(std::ptr::null());
+            if ev.is_null() {
+                return None;
+            }
+            let pt = CGEventGetLocation(ev);
+            CFRelease(ev);
+
+            let mut disp: u32 = 0;
+            let mut count: u32 = 0;
+            let display_id =
+                if CGGetDisplaysWithPoint(pt, 1, &mut disp, &mut count) == 0 && count > 0 {
+                    disp
+                } else {
+                    CGMainDisplayID()
+                };
+
+            let bounds = CGDisplayBounds(display_id);
+            let sw = bounds.size.width.max(1.0);
+            let sh = bounds.size.height.max(1.0);
+            let nx = ((pt.x - bounds.origin.x) / sw).clamp(0.0, 1.0) as f32;
+            let ny = ((pt.y - bounds.origin.y) / sh).clamp(0.0, 1.0) as f32;
+
+            let l_down = CGEventSourceButtonState(
+                K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
+                K_CG_MOUSE_BUTTON_LEFT,
+            );
+            let r_down = CGEventSourceButtonState(
+                K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
+                K_CG_MOUSE_BUTTON_RIGHT,
+            );
+            Some((nx, ny, l_down, r_down))
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn sample_platform_cursor() -> Option<(f32, f32, bool, bool)> {
+    #[cfg(target_os = "windows")]
+    {
+        win_pointer::sample_cursor_and_buttons()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        mac_pointer::sample_cursor_and_buttons()
+    }
+}
+
+/// 启动指定录制会话的指针与点击采集（支持 Windows Win32 与 macOS CoreGraphics）
 pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool> {
     stop_and_save(None);
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let events: Arc<Mutex<Vec<PointerEventRecord>>> =
@@ -152,7 +252,7 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
 
             while !flag_clone.load(Ordering::Relaxed) {
                 let elapsed_ms = start_time.elapsed().as_millis() as u64;
-                if let Some((nx, ny, l_down, r_down)) = win_pointer::sample_cursor_and_buttons() {
+                if let Some((nx, ny, l_down, r_down)) = sample_platform_cursor() {
                     if let Ok(mut list) = events_clone.lock() {
                         // 上升沿触发点击记录
                         if l_down && !prev_l {
@@ -218,7 +318,7 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
         Ok(true)
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let _ = (session_id, out_path);
         Ok(false)

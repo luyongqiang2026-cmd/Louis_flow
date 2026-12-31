@@ -159,16 +159,43 @@ export function TopToolbar({
   };
 
   const ffmpegReady = depsStatus?.ffmpegAvailable ?? false;
+  const isMac =
+    typeof navigator !== 'undefined' && /Mac|Darwin/i.test(navigator.platform || navigator.userAgent);
 
   return (
     <header
       onMouseDown={handleHeaderMouseDown}
       className={`h-11 shrink-0 bg-[#161618] border-b border-[#252529] pl-3 ${
-        inTauri ? 'pr-0' : 'pr-3'
+        inTauri && !isMac ? 'pr-0' : 'pr-3'
       } flex items-center justify-between gap-3`}
     >
-      {/* 左侧：梅花鹿应用标志 + 工程名 */}
+      {/* 左侧：macOS 交通灯窗口按钮（仅 macOS 桌面端）+ 梅花鹿应用标志 + 工程名 */}
       <div className="flex items-center gap-2.5 min-w-0">
+        {inTauri && isMac && (
+          <div className="flex items-center gap-1.5 mr-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => getCurrentWindow().close().catch(() => {})}
+              title={bi('关闭', 'Close')}
+              aria-label={bi('关闭', 'Close')}
+              className="w-3 h-3 rounded-full bg-[#ff5f57] hover:brightness-90 border border-black/15 transition"
+            />
+            <button
+              type="button"
+              onClick={() => getCurrentWindow().minimize().catch(() => {})}
+              title={bi('最小化', 'Minimize')}
+              aria-label={bi('最小化', 'Minimize')}
+              className="w-3 h-3 rounded-full bg-[#febc2e] hover:brightness-90 border border-black/15 transition"
+            />
+            <button
+              type="button"
+              onClick={() => getCurrentWindow().toggleMaximize().catch(() => {})}
+              title={isMaximized ? bi('还原窗口', 'Restore') : bi('缩放最大化', 'Zoom')}
+              aria-label={isMaximized ? bi('还原窗口', 'Restore') : bi('缩放最大化', 'Zoom')}
+              className="w-3 h-3 rounded-full bg-[#28c840] hover:brightness-90 border border-black/15 transition"
+            />
+          </div>
+        )}
         <div className="flex items-center gap-2 select-none">
           <img
             src="/logo.png"
@@ -419,8 +446,8 @@ export function TopToolbar({
           <span>{bi('导出', 'Export')}</span>
         </button>
 
-        {/* Tauri 桌面环境下显示自定义窗口控制按钮（最小化 / 最大化或还原 / 关闭） */}
-        {inTauri && (
+        {/* Windows / Linux 桌面环境下显示右侧窗口控制按钮（macOS 已在左上角显示交通灯按钮） */}
+        {inTauri && !isMac && (
           <>
             <div className="h-4 w-px bg-[#28282d] ml-1.5" />
             <div className="flex items-center h-full">

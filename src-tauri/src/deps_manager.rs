@@ -1,33 +1,36 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(target_os = "windows")]
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "windows")]
+use std::time::Instant;
 
 use futures_util::StreamExt;
+#[cfg(target_os = "windows")]
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
 use crate::error::{AppError, AppResult};
-use crate::models::{
-    CloudApiConfig, DepsConfig, DepsStatus, ProgressEvent, WhisperModelStatus,
-};
+use crate::models::{CloudApiConfig, DepsConfig, DepsStatus, ProgressEvent, WhisperModelStatus};
 
 /**
  * 外部依赖与模型管理器
- * 负责检测本机 FFmpeg / FFprobe / PowerPoint / whisper.cpp 运行时与模型状态，
- * 支持将用户自定义路径与可选云端 API 配置持久化，并提供一键下载便携版 FFmpeg、
- * whisper.cpp Windows 运行时及中英混合量化模型（small-q5_1 / large-v3-turbo-q5_0）。
+ * 负责检测本机 FFmpeg / FFprobe / PowerPoint / LibreOffice / whisper.cpp 运行时与模型状态，
+ * 支持将用户自定义路径与可选云端 API 配置持久化，并提供跨平台 FFmpeg / whisper.cpp 安装引导与模型下载。
  *
  * @author luyongqiang
  * @date 2026-12-19
  */
 
 /// 默认 Windows FFmpeg 便携包下载地址（gyan.dev release essentials）
+#[cfg(target_os = "windows")]
 const FFMPEG_DOWNLOAD_URL: &str =
     "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
 
 /// whisper.cpp 官方 GitHub Releases 最新版 API
+#[cfg(target_os = "windows")]
 const WHISPER_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest";
 
@@ -50,7 +53,8 @@ pub const WHISPER_MODEL_PRESETS: &[ModelPreset] = &[
         size_label: "~574 MB",
         description: "中英混说高精主力：专业术语/代码词汇准确率最佳，CPU 速度远快于完整 V3",
         recommended: true,
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        url:
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
     },
     ModelPreset {
         id: "small-q5_1",
@@ -168,6 +172,25 @@ fn resolve_binary(custom: &Option<String>, bin_name: &str) -> Option<PathBuf> {
                 if path.is_file() {
                     return Some(path);
                 }
+            }
+        }
+    }
+
+    // macOS GUI .app 与部分 Linux 桌面环境启动时 PATH 不含 Homebrew / 用户目录，补查常见标准路径
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut extra_dirs = vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+        ];
+        if let Some(home) = dirs::home_dir() {
+            extra_dirs.push(home.join(".local").join("bin"));
+        }
+        for dir in extra_dirs {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
@@ -327,7 +350,13 @@ fn detect_h264_encoders(ffmpeg_path: &Path) -> Vec<String> {
         return vec!["libx264".to_string()];
     };
     let text = String::from_utf8_lossy(&output.stdout);
-    for candidate in ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"] {
+    for candidate in [
+        "h264_videotoolbox",
+        "h264_nvenc",
+        "h264_qsv",
+        "h264_amf",
+        "libx264",
+    ] {
         if text.contains(candidate) {
             result.push(candidate.to_string());
         }
@@ -387,7 +416,13 @@ try {
 }
 "#;
     let output = hidden_command("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
         .output()
         .ok()?;
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -401,6 +436,35 @@ try {
 
 #[cfg(not(target_os = "windows"))]
 pub fn check_powerpoint_com() -> Option<String> {
+    let candidates = [
+        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+        "/opt/homebrew/bin/soffice",
+        "/usr/local/bin/soffice",
+        "/usr/bin/soffice",
+        "/usr/bin/libreoffice",
+    ];
+    for cand in candidates {
+        let p = PathBuf::from(cand);
+        if p.is_file() {
+            let ver = hidden_command(&p)
+                .arg("--version")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .next()
+                        .map(|l| l.trim().to_string())
+                })
+                .unwrap_or_else(|| "LibreOffice".to_string());
+            return Some(ver);
+        }
+    }
+    if resolve_binary(&None, "soffice").is_some() || resolve_binary(&None, "libreoffice").is_some()
+    {
+        return Some("LibreOffice".to_string());
+    }
     None
 }
 
@@ -468,7 +532,9 @@ pub fn set_custom_ffmpeg_path(ffmpeg_path: String) -> AppResult<DepsStatus> {
 
     let path = PathBuf::from(trimmed);
     if !path.is_file() {
-        return Err(AppError::InvalidInput(format!("指定的文件不存在：{trimmed}")));
+        return Err(AppError::InvalidInput(format!(
+            "指定的文件不存在：{trimmed}"
+        )));
     }
     if query_ffmpeg_version(&path).is_none() {
         return Err(AppError::InvalidInput(
@@ -502,7 +568,9 @@ pub fn set_custom_whisper_cli_path(path: String) -> AppResult<DepsStatus> {
     } else {
         let pb = PathBuf::from(trimmed);
         if !pb.is_file() {
-            return Err(AppError::InvalidInput(format!("指定的文件不存在：{trimmed}")));
+            return Err(AppError::InvalidInput(format!(
+                "指定的文件不存在：{trimmed}"
+            )));
         }
         cfg.whisper_cli_path = Some(pb.to_string_lossy().to_string());
     }
@@ -511,7 +579,10 @@ pub fn set_custom_whisper_cli_path(path: String) -> AppResult<DepsStatus> {
 }
 
 /// 设置当前激活的 Whisper 模型或自定义 `.bin` 模型路径
-pub fn set_active_whisper_model(model_id: String, custom_path: Option<String>) -> AppResult<DepsStatus> {
+pub fn set_active_whisper_model(
+    model_id: String,
+    custom_path: Option<String>,
+) -> AppResult<DepsStatus> {
     let mut cfg = load_deps_config();
     cfg.active_whisper_model = Some(model_id.trim().to_string());
     if let Some(cp) = custom_path {
@@ -549,7 +620,7 @@ async fn stream_download_to_file(
     span_pct: f32,
 ) -> AppResult<()> {
     let client = reqwest::Client::builder()
-        .user_agent("LouisFlow/0.3.0")
+        .user_agent("LouisFlow/0.4.0")
         // 大文件下载不能设总超时（会把慢速大模型下载掐断），
         // 改用连接超时 + 读取空闲超时：仅在网络真正卡死时失败
         .connect_timeout(Duration::from_secs(20))
@@ -583,7 +654,10 @@ async fn stream_download_to_file(
                     total_size as f64 / 1_048_576.0
                 )
             } else {
-                format!("正在下载 {label} ({:.1} MB)...", downloaded as f64 / 1_048_576.0)
+                format!(
+                    "正在下载 {label} ({:.1} MB)...",
+                    downloaded as f64 / 1_048_576.0
+                )
             };
             let _ = app.emit(
                 "deps-progress",
@@ -605,7 +679,7 @@ async fn stream_download_to_file(
     Ok(())
 }
 
-/// 一键下载便携版 FFmpeg 并解压到托管目录
+/// 一键下载便携版 FFmpeg 并解压到托管目录（Windows 自动下载便携 zip；macOS 自动复用 Homebrew 或下载静态包；Linux 自动探测系统包）
 pub async fn download_ffmpeg(app: AppHandle) -> AppResult<DepsStatus> {
     let emit = |percent: f32, message: &str, done: bool| {
         let _ = app.emit(
@@ -619,72 +693,185 @@ pub async fn download_ffmpeg(app: AppHandle) -> AppResult<DepsStatus> {
         );
     };
 
-    emit(2.0, "正在连接 FFmpeg 官方镜像源...", false);
-    let temp_zip = app_data_dir()?.join("ffmpeg-download-temp.zip");
-    stream_download_to_file(
-        &app,
-        "ffmpeg-download",
-        FFMPEG_DOWNLOAD_URL,
-        &temp_zip,
-        "FFmpeg",
-        5.0,
-        75.0,
-    )
-    .await?;
-
-    emit(82.0, "下载完成，正在解压 ffmpeg.exe 与 ffprobe.exe...", false);
-    let bin_dir = managed_bin_dir()?;
-    let temp_zip_clone = temp_zip.clone();
-    let bin_dir_clone = bin_dir.clone();
-
-    tokio::task::spawn_blocking(move || -> AppResult<()> {
-        let f = fs::File::open(&temp_zip_clone)?;
-        let mut archive = zip::ZipArchive::new(f).map_err(|e| AppError::Zip(e.to_string()))?;
-        let mut extracted_count = 0usize;
-
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| AppError::Zip(e.to_string()))?;
-            let name = entry.name().to_string();
-            let file_name = Path::new(&name)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
-
-            if file_name.eq_ignore_ascii_case("ffmpeg.exe")
-                || file_name.eq_ignore_ascii_case("ffprobe.exe")
-            {
-                let out_path = bin_dir_clone.join(file_name.to_ascii_lowercase());
-                let mut out_file = fs::File::create(&out_path)?;
-                std::io::copy(&mut entry, &mut out_file)?;
-                extracted_count += 1;
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(existing) = resolve_binary(&None, "ffmpeg") {
+            let mut cfg = load_deps_config();
+            cfg.ffmpeg_path = Some(existing.to_string_lossy().to_string());
+            if let Some(probe) = resolve_binary(&None, "ffprobe") {
+                cfg.ffprobe_path = Some(probe.to_string_lossy().to_string());
             }
+            save_deps_config(&cfg)?;
+            emit(100.0, "已检测到本机 FFmpeg 并自动启用。", true);
+            return check_deps_status();
         }
 
-        if extracted_count == 0 {
-            return Err(AppError::Zip(
-                "压缩包中未找到 ffmpeg.exe，请尝试手动下载并指定路径".to_string(),
+        emit(3.0, "正在下载 macOS 静态版 FFmpeg...", false);
+        let bin_dir = managed_bin_dir()?;
+        for (idx, (bin_name, url)) in [
+            ("ffmpeg", "https://evermeet.cx/ffmpeg/getrelease/zip"),
+            (
+                "ffprobe",
+                "https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip",
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let tmp = app_data_dir()?.join(format!("{bin_name}-macos-temp.zip"));
+            let start_p = if idx == 0 { 5.0 } else { 52.0 };
+            if let Err(err) =
+                stream_download_to_file(&app, "ffmpeg-download", url, &tmp, bin_name, start_p, 42.0)
+                    .await
+            {
+                if idx == 0 {
+                    return Err(AppError::Dependency(format!(
+                        "自动下载 macOS FFmpeg 失败（{err}）。推荐直接在终端执行 `brew install ffmpeg` 后点击重新检测。"
+                    )));
+                }
+                continue;
+            }
+            let tmp_c = tmp.clone();
+            let dir_c = bin_dir.clone();
+            let name_s = (*bin_name).to_string();
+            let _ = tokio::task::spawn_blocking(move || -> AppResult<()> {
+                use std::os::unix::fs::PermissionsExt;
+                let f = fs::File::open(&tmp_c)?;
+                let mut archive =
+                    zip::ZipArchive::new(f).map_err(|e| AppError::Zip(e.to_string()))?;
+                for i in 0..archive.len() {
+                    let mut entry = archive
+                        .by_index(i)
+                        .map_err(|e| AppError::Zip(e.to_string()))?;
+                    let ename = entry.name().to_string();
+                    let fname = Path::new(&ename)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("");
+                    if fname == name_s {
+                        let out_path = dir_c.join(&name_s);
+                        let mut out_file = fs::File::create(&out_path)?;
+                        std::io::copy(&mut entry, &mut out_file)?;
+                        let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755));
+                        break;
+                    }
+                }
+                Ok(())
+            })
+            .await;
+            let _ = fs::remove_file(&tmp);
+        }
+
+        let ff = bin_dir.join("ffmpeg");
+        if !ff.is_file() {
+            return Err(AppError::Dependency(
+                "解压 macOS FFmpeg 失败，请在终端运行 `brew install ffmpeg` 后重试。".to_string(),
             ));
         }
-        Ok(())
-    })
-    .await
-    .map_err(|e| AppError::Dependency(format!("解压任务异常中断：{e}")))??;
-
-    let _ = fs::remove_file(&temp_zip);
-
-    let mut cfg = load_deps_config();
-    cfg.ffmpeg_path = Some(bin_dir.join("ffmpeg.exe").to_string_lossy().to_string());
-    let probe = bin_dir.join("ffprobe.exe");
-    if probe.is_file() {
-        cfg.ffprobe_path = Some(probe.to_string_lossy().to_string());
+        let mut cfg = load_deps_config();
+        cfg.ffmpeg_path = Some(ff.to_string_lossy().to_string());
+        let fp = bin_dir.join("ffprobe");
+        if fp.is_file() {
+            cfg.ffprobe_path = Some(fp.to_string_lossy().to_string());
+        }
+        save_deps_config(&cfg)?;
+        emit(100.0, "macOS FFmpeg 安装完成，已自动启用。", true);
+        return check_deps_status();
     }
-    save_deps_config(&cfg)?;
 
-    emit(100.0, "FFmpeg 安装完成，已自动启用。", true);
-    check_deps_status()
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        if let Some(existing) = resolve_binary(&None, "ffmpeg") {
+            let mut cfg = load_deps_config();
+            cfg.ffmpeg_path = Some(existing.to_string_lossy().to_string());
+            if let Some(probe) = resolve_binary(&None, "ffprobe") {
+                cfg.ffprobe_path = Some(probe.to_string_lossy().to_string());
+            }
+            save_deps_config(&cfg)?;
+            emit(100.0, "已检测到系统 FFmpeg 并自动启用。", true);
+            return check_deps_status();
+        }
+        return Err(AppError::Dependency(
+            "Linux 端请先使用系统包管理器安装 FFmpeg（如 `sudo apt install ffmpeg` / `sudo dnf install ffmpeg` / `sudo pacman -S ffmpeg`），然后点击「重新检测」或手动浏览路径。"
+                .to_string(),
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        emit(2.0, "正在连接 FFmpeg 官方镜像源...", false);
+        let temp_zip = app_data_dir()?.join("ffmpeg-download-temp.zip");
+        stream_download_to_file(
+            &app,
+            "ffmpeg-download",
+            FFMPEG_DOWNLOAD_URL,
+            &temp_zip,
+            "FFmpeg",
+            5.0,
+            75.0,
+        )
+        .await?;
+
+        emit(
+            82.0,
+            "下载完成，正在解压 ffmpeg.exe 与 ffprobe.exe...",
+            false,
+        );
+        let bin_dir = managed_bin_dir()?;
+        let temp_zip_clone = temp_zip.clone();
+        let bin_dir_clone = bin_dir.clone();
+
+        tokio::task::spawn_blocking(move || -> AppResult<()> {
+            let f = fs::File::open(&temp_zip_clone)?;
+            let mut archive = zip::ZipArchive::new(f).map_err(|e| AppError::Zip(e.to_string()))?;
+            let mut extracted_count = 0usize;
+
+            for i in 0..archive.len() {
+                let mut entry = archive
+                    .by_index(i)
+                    .map_err(|e| AppError::Zip(e.to_string()))?;
+                let name = entry.name().to_string();
+                let file_name = Path::new(&name)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+
+                if file_name.eq_ignore_ascii_case("ffmpeg.exe")
+                    || file_name.eq_ignore_ascii_case("ffprobe.exe")
+                {
+                    let out_path = bin_dir_clone.join(file_name.to_ascii_lowercase());
+                    let mut out_file = fs::File::create(&out_path)?;
+                    std::io::copy(&mut entry, &mut out_file)?;
+                    extracted_count += 1;
+                }
+            }
+
+            if extracted_count == 0 {
+                return Err(AppError::Zip(
+                    "压缩包中未找到 ffmpeg.exe，请尝试手动下载并指定路径".to_string(),
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| AppError::Dependency(format!("解压任务异常中断：{e}")))??;
+
+        let _ = fs::remove_file(&temp_zip);
+
+        let mut cfg = load_deps_config();
+        cfg.ffmpeg_path = Some(bin_dir.join("ffmpeg.exe").to_string_lossy().to_string());
+        let probe = bin_dir.join("ffprobe.exe");
+        if probe.is_file() {
+            cfg.ffprobe_path = Some(probe.to_string_lossy().to_string());
+        }
+        save_deps_config(&cfg)?;
+
+        emit(100.0, "FFmpeg 安装完成，已自动启用。", true);
+        check_deps_status()
+    }
 }
 
-/// 一键下载 whisper.cpp Windows x64 运行时（动态查询官方 latest release）
+/// 一键下载 whisper.cpp 运行时（Windows 自动下载官方 x64 发布包；macOS / Linux 自动探测本机 whisper-cli）
 pub async fn download_whisper_cli(app: AppHandle) -> AppResult<DepsStatus> {
     let emit = |percent: f32, message: &str, done: bool| {
         let _ = app.emit(
@@ -698,101 +885,128 @@ pub async fn download_whisper_cli(app: AppHandle) -> AppResult<DepsStatus> {
         );
     };
 
-    emit(3.0, "正在查询 whisper.cpp 最新官方发布包...", false);
-    let client = reqwest::Client::builder()
-        .user_agent("LouisFlow/0.3.0")
-        .build()?;
-    let release_json: Value = client
-        .get(WHISPER_LATEST_RELEASE_API)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    let asset_url = release_json["assets"]
-        .as_array()
-        .and_then(|arr| {
-            arr.iter().find_map(|item| {
-                let name = item["name"].as_str()?;
-                if name.eq_ignore_ascii_case("whisper-bin-x64.zip") {
-                    item["browser_download_url"].as_str().map(str::to_string)
-                } else {
-                    None
-                }
-            })
-        })
-        .ok_or_else(|| {
-            AppError::Dependency(
-                "未能从 GitHub 最新版本中找到 whisper-bin-x64.zip，请手动下载后指定路径。".to_string(),
-            )
-        })?;
-
-    let temp_zip = app_data_dir()?.join("whisper-bin-temp.zip");
-    stream_download_to_file(
-        &app,
-        "whisper-cli-download",
-        &asset_url,
-        &temp_zip,
-        "whisper.cpp 引擎",
-        8.0,
-        74.0,
-    )
-    .await?;
-
-    emit(84.0, "正在解压 whisper-cli.exe 与动态库...", false);
-    let out_dir = managed_whisper_dir()?;
-    let zip_clone = temp_zip.clone();
-    let out_clone = out_dir.clone();
-
-    tokio::task::spawn_blocking(move || -> AppResult<()> {
-        let f = fs::File::open(&zip_clone)?;
-        let mut archive = zip::ZipArchive::new(f).map_err(|e| AppError::Zip(e.to_string()))?;
-        let mut found_cli = false;
-
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| AppError::Zip(e.to_string()))?;
-            if entry.is_dir() {
-                continue;
-            }
-            let entry_name = entry.name().to_string();
-            let file_name = Path::new(&entry_name)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
-            let lower = file_name.to_ascii_lowercase();
-            // 平铺提取所有 .exe 与 .dll 文件到托管 whisper 目录
-            if lower.ends_with(".exe") || lower.ends_with(".dll") {
-                if lower == "whisper-cli.exe" || lower == "main.exe" {
-                    found_cli = true;
-                }
-                let target = out_clone.join(file_name);
-                let mut out_file = fs::File::create(&target)?;
-                std::io::copy(&mut entry, &mut out_file)?;
-            }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(existing) = resolve_whisper_cli() {
+            let mut cfg = load_deps_config();
+            cfg.whisper_cli_path = Some(existing.to_string_lossy().to_string());
+            save_deps_config(&cfg)?;
+            emit(100.0, "已检测到本机 whisper-cli 并自动启用。", true);
+            return check_deps_status();
         }
-
-        if !found_cli {
-            return Err(AppError::Zip(
-                "解压后未发现 whisper-cli.exe，请尝试手动指定路径".to_string(),
+        if cfg!(target_os = "macos") {
+            return Err(AppError::Dependency(
+                "macOS 端请在终端运行 `brew install whisper-cpp` 安装离线语音引擎，完成后点击「重新检测」即可自动识别。"
+                    .to_string(),
             ));
         }
-        Ok(())
-    })
-    .await
-    .map_err(|e| AppError::Dependency(format!("解压 whisper.cpp 失败：{e}")))??;
-
-    let _ = fs::remove_file(&temp_zip);
-
-    let mut cfg = load_deps_config();
-    let cli_path = out_dir.join("whisper-cli.exe");
-    if cli_path.is_file() {
-        cfg.whisper_cli_path = Some(cli_path.to_string_lossy().to_string());
+        return Err(AppError::Dependency(
+            "Linux 端请安装 whisper.cpp 并将 `whisper-cli` 放入 PATH（或点击「浏览」手动指定路径）。"
+                .to_string(),
+        ));
     }
-    save_deps_config(&cfg)?;
 
-    emit(100.0, "whisper.cpp 引擎安装完成！", true);
-    check_deps_status()
+    #[cfg(target_os = "windows")]
+    {
+        emit(3.0, "正在查询 whisper.cpp 最新官方发布包...", false);
+        let client = reqwest::Client::builder()
+            .user_agent("LouisFlow/0.4.0")
+            .build()?;
+        let release_json: Value = client
+            .get(WHISPER_LATEST_RELEASE_API)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+
+        let asset_url = release_json["assets"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter().find_map(|item| {
+                    let name = item["name"].as_str()?;
+                    if name.eq_ignore_ascii_case("whisper-bin-x64.zip") {
+                        item["browser_download_url"].as_str().map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .ok_or_else(|| {
+                AppError::Dependency(
+                    "未能从 GitHub 最新版本中找到 whisper-bin-x64.zip，请手动下载后指定路径。"
+                        .to_string(),
+                )
+            })?;
+
+        let temp_zip = app_data_dir()?.join("whisper-bin-temp.zip");
+        stream_download_to_file(
+            &app,
+            "whisper-cli-download",
+            &asset_url,
+            &temp_zip,
+            "whisper.cpp 引擎",
+            8.0,
+            74.0,
+        )
+        .await?;
+
+        emit(84.0, "正在解压 whisper-cli.exe 与动态库...", false);
+        let out_dir = managed_whisper_dir()?;
+        let zip_clone = temp_zip.clone();
+        let out_clone = out_dir.clone();
+
+        tokio::task::spawn_blocking(move || -> AppResult<()> {
+            let f = fs::File::open(&zip_clone)?;
+            let mut archive = zip::ZipArchive::new(f).map_err(|e| AppError::Zip(e.to_string()))?;
+            let mut found_cli = false;
+
+            for i in 0..archive.len() {
+                let mut entry = archive
+                    .by_index(i)
+                    .map_err(|e| AppError::Zip(e.to_string()))?;
+                if entry.is_dir() {
+                    continue;
+                }
+                let entry_name = entry.name().to_string();
+                let file_name = Path::new(&entry_name)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                let lower = file_name.to_ascii_lowercase();
+                // 平铺提取所有 .exe 与 .dll 文件到托管 whisper 目录
+                if lower.ends_with(".exe") || lower.ends_with(".dll") {
+                    if lower == "whisper-cli.exe" || lower == "main.exe" {
+                        found_cli = true;
+                    }
+                    let target = out_clone.join(file_name);
+                    let mut out_file = fs::File::create(&target)?;
+                    std::io::copy(&mut entry, &mut out_file)?;
+                }
+            }
+
+            if !found_cli {
+                return Err(AppError::Zip(
+                    "解压后未发现 whisper-cli.exe，请尝试手动指定路径".to_string(),
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| AppError::Dependency(format!("解压 whisper.cpp 失败：{e}")))??;
+
+        let _ = fs::remove_file(&temp_zip);
+
+        let mut cfg = load_deps_config();
+        let cli_path = out_dir.join("whisper-cli.exe");
+        if cli_path.is_file() {
+            cfg.whisper_cli_path = Some(cli_path.to_string_lossy().to_string());
+        }
+        save_deps_config(&cfg)?;
+
+        emit(100.0, "whisper.cpp 引擎安装完成！", true);
+        check_deps_status()
+    }
 }
 
 /// 一键下载指定的内置 Whisper 模型（small-q5_1 / large-v3-turbo-q5_0）
@@ -885,7 +1099,11 @@ pub async fn download_whisper_model(
     cfg.active_whisper_model = Some(preset.id.to_string());
     save_deps_config(&cfg)?;
 
-    emit(100.0, &format!("{} 下载完成并已设为当前默认模型！", preset.name), true);
+    emit(
+        100.0,
+        &format!("{} 下载完成并已设为当前默认模型！", preset.name),
+        true,
+    );
     check_deps_status()
 }
 
@@ -896,7 +1114,11 @@ pub fn open_models_dir() -> AppResult<String> {
     {
         hidden_command("explorer").arg(&dir).spawn()?;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(&dir).spawn();
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let _ = Command::new("xdg-open").arg(&dir).spawn();
     }
@@ -917,17 +1139,39 @@ pub fn reveal_path(path: String) -> AppResult<String> {
             let dir = if target.is_dir() {
                 target.clone()
             } else {
-                target.parent().map(|p| p.to_path_buf()).unwrap_or(target.clone())
+                target
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or(target.clone())
             };
             hidden_command("explorer").arg(&dir).spawn()?;
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if target.is_file() {
+            let _ = Command::new("open").arg("-R").arg(&target).spawn();
+        } else {
+            let dir = if target.is_dir() {
+                target.clone()
+            } else {
+                target
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or(target.clone())
+            };
+            let _ = Command::new("open").arg(&dir).spawn();
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         let dir = if target.is_dir() {
             target.clone()
         } else {
-            target.parent().map(|p| p.to_path_buf()).unwrap_or(target.clone())
+            target
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or(target.clone())
         };
         let _ = Command::new("xdg-open").arg(&dir).spawn();
     }

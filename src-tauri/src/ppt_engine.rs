@@ -75,11 +75,7 @@ fn extract_xml_text_nodes(xml_bytes: &[u8]) -> String {
         buf.clear();
     }
 
-    texts
-        .join(" ")
-        .replace(" \n ", "\n")
-        .trim()
-        .to_string()
+    texts.join(" ").replace(" \n ", "\n").trim().to_string()
 }
 
 /// 从 Relationship XML（*.rels）中提取 Id -> Target 映射
@@ -286,9 +282,11 @@ fn create_slide_output_dir(source_path: &Path) -> AppResult<PathBuf> {
         })
         .take(32)
         .collect();
-    let dir = app_data_dir()?
-        .join("slides")
-        .join(format!("{}_{}", safe_stem, &Uuid::new_v4().to_string()[..8]));
+    let dir = app_data_dir()?.join("slides").join(format!(
+        "{}_{}",
+        safe_stem,
+        &Uuid::new_v4().to_string()[..8]
+    ));
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -419,7 +417,11 @@ try {
         for line in reader.lines().map_while(Result::ok) {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("TOTAL:") {
-                total = rest.split(',').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                total = rest
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
             } else if let Some(rest) = trimmed.strip_prefix("PROGRESS:") {
                 let i = rest.parse::<u32>().unwrap_or(0);
                 let pct = if total > 0 {
@@ -467,64 +469,231 @@ try {
     })
 }
 
-#[cfg(not(target_os = "windows"))]
-fn export_ppt_via_com(
-    _app: &AppHandle,
-    _ppt_path: &Path,
-    _out_dir: &Path,
-    _width: u32,
-    _height: u32,
-) -> AppResult<(u32, u32, u32)> {
-    Err(AppError::Ppt(
-        "当前操作系统不支持 PowerPoint COM，请先将 PPT 另存为 PDF 或 PNG 图片序列后导入。".to_string(),
-    ))
+/// 定位本机 LibreOffice（soffice）可执行文件（兼容 macOS .app、Homebrew、Linux 与 Windows）
+fn find_libreoffice_bin() -> Option<PathBuf> {
+    let candidates: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+            "/opt/homebrew/bin/soffice",
+            "/usr/local/bin/soffice",
+            "soffice",
+            "libreoffice",
+        ]
+    } else if cfg!(target_os = "windows") {
+        &[
+            r"C:\Program Files\LibreOffice\program\soffice.exe",
+            r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+            "soffice.exe",
+            "soffice",
+        ]
+    } else {
+        &[
+            "/usr/bin/soffice",
+            "/usr/bin/libreoffice",
+            "soffice",
+            "libreoffice",
+        ]
+    };
+
+    for cand in candidates {
+        let p = PathBuf::from(cand);
+        if p.is_file() {
+            return Some(p);
+        }
+        let which = if cfg!(target_os = "windows") {
+            "where"
+        } else {
+            "which"
+        };
+        if let Ok(out) = hidden_command(which).arg(cand).output() {
+            if out.status.success() {
+                if let Some(first) = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                {
+                    let resolved = PathBuf::from(first);
+                    if resolved.is_file() {
+                        return Some(resolved);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
-/// 尝试使用外部 PDF 工具（pdftoppm 或 mutool）将 PDF 转为高清 PNG
-fn export_pdf_to_pngs(pdf_path: &Path, out_dir: &Path) -> AppResult<Vec<PathBuf>> {
-    // 优先尝试 Poppler 的 pdftoppm
-    let prefix = out_dir.join("slide");
-    if let Ok(output) = hidden_command("pdftoppm")
+/// 跨平台无头 LibreOffice PPT/PPTX 导出（PPT -> PDF -> 高清 PNG 序列）
+fn export_ppt_via_libreoffice(
+    app: &AppHandle,
+    ppt_path: &Path,
+    out_dir: &Path,
+    width: u32,
+    height: u32,
+) -> AppResult<(u32, u32, u32)> {
+    let soffice = find_libreoffice_bin().ok_or_else(|| {
+        if cfg!(target_os = "macos") {
+            AppError::Ppt(
+                "未检测到 LibreOffice。请在终端运行 `brew install --cask libreoffice poppler` 后重试，或先将 PPT 导出为 PDF/PNG 图片序列导入。"
+                    .to_string(),
+            )
+        } else {
+            AppError::Ppt(
+                "未检测到 LibreOffice（soffice）。请安装 LibreOffice 与 poppler-utils 后重试，或先将 PPT 导出为 PDF/PNG 图片序列导入。"
+                    .to_string(),
+            )
+        }
+    })?;
+
+    let _ = app.emit(
+        "import-progress",
+        ProgressEvent {
+            task: "ppt-import".to_string(),
+            percent: 25.0,
+            message: "正在通过 LibreOffice 无头渲染 PPT 页面...".to_string(),
+            done: false,
+        },
+    );
+
+    let pdf_dir = out_dir.join("_lo_pdf");
+    fs::create_dir_all(&pdf_dir)?;
+
+    let out = hidden_command(&soffice)
         .args([
-            "-png",
-            "-r",
-            "150",
-            &pdf_path.to_string_lossy(),
-            &prefix.to_string_lossy(),
+            "--headless",
+            "--norestore",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            &pdf_dir.to_string_lossy(),
+            &ppt_path.to_string_lossy(),
         ])
         .output()
-    {
-        if output.status.success() {
-            let files = collect_sorted_pngs(out_dir)?;
-            if !files.is_empty() {
-                return Ok(files);
+        .map_err(|e| AppError::Ppt(format!("启动 LibreOffice 失败：{e}")))?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(AppError::Ppt(format!(
+            "LibreOffice 转换 PPT 失败：{}",
+            stderr.trim()
+        )));
+    }
+
+    let pdf_path = fs::read_dir(&pdf_dir)?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .find(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        })
+        .ok_or_else(|| AppError::Ppt("LibreOffice 未输出 PDF 文件".to_string()))?;
+
+    let _ = app.emit(
+        "import-progress",
+        ProgressEvent {
+            task: "ppt-import".to_string(),
+            percent: 60.0,
+            message: "正在将页面渲染为高清 PNG...".to_string(),
+            done: false,
+        },
+    );
+
+    let files = export_pdf_to_pngs(&pdf_path, out_dir)?;
+    let _ = fs::remove_dir_all(&pdf_dir);
+    Ok((files.len() as u32, width, height))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn export_ppt_via_com(
+    app: &AppHandle,
+    ppt_path: &Path,
+    out_dir: &Path,
+    width: u32,
+    height: u32,
+) -> AppResult<(u32, u32, u32)> {
+    export_ppt_via_libreoffice(app, ppt_path, out_dir, width, height)
+}
+
+/// 尝试使用外部 PDF 工具（pdftoppm / mutool / gs）将 PDF 转为高清 PNG
+fn export_pdf_to_pngs(pdf_path: &Path, out_dir: &Path) -> AppResult<Vec<PathBuf>> {
+    // 优先尝试 Poppler 的 pdftoppm（兼容 macOS Homebrew 路径）
+    let prefix = out_dir.join("slide");
+    for pdftoppm in [
+        "/opt/homebrew/bin/pdftoppm",
+        "/usr/local/bin/pdftoppm",
+        "pdftoppm",
+    ] {
+        if let Ok(output) = hidden_command(pdftoppm)
+            .args([
+                "-png",
+                "-r",
+                "150",
+                &pdf_path.to_string_lossy(),
+                &prefix.to_string_lossy(),
+            ])
+            .output()
+        {
+            if output.status.success() {
+                let files = collect_sorted_pngs(out_dir)?;
+                if !files.is_empty() {
+                    return Ok(files);
+                }
             }
         }
     }
 
     // 备选尝试 MuPDF 的 mutool
     let out_pattern = out_dir.join("slide_%04d.png");
-    if let Ok(output) = hidden_command("mutool")
-        .args([
-            "draw",
-            "-r",
-            "150",
-            "-o",
-            &out_pattern.to_string_lossy(),
-            &pdf_path.to_string_lossy(),
-        ])
-        .output()
-    {
-        if output.status.success() {
-            let files = collect_sorted_pngs(out_dir)?;
-            if !files.is_empty() {
-                return Ok(files);
+    for mutool in [
+        "/opt/homebrew/bin/mutool",
+        "/usr/local/bin/mutool",
+        "mutool",
+    ] {
+        if let Ok(output) = hidden_command(mutool)
+            .args([
+                "draw",
+                "-r",
+                "150",
+                "-o",
+                &out_pattern.to_string_lossy(),
+                &pdf_path.to_string_lossy(),
+            ])
+            .output()
+        {
+            if output.status.success() {
+                let files = collect_sorted_pngs(out_dir)?;
+                if !files.is_empty() {
+                    return Ok(files);
+                }
+            }
+        }
+    }
+
+    // 第三备选：Ghostscript (gs)
+    for gs in ["/opt/homebrew/bin/gs", "/usr/local/bin/gs", "gs"] {
+        if let Ok(output) = hidden_command(gs)
+            .args([
+                "-dSAFER",
+                "-dBATCH",
+                "-dNOPAUSE",
+                "-sDEVICE=png16m",
+                "-r150",
+                &format!("-sOutputFile={}", out_pattern.to_string_lossy()),
+                &pdf_path.to_string_lossy(),
+            ])
+            .output()
+        {
+            if output.status.success() {
+                let files = collect_sorted_pngs(out_dir)?;
+                if !files.is_empty() {
+                    return Ok(files);
+                }
             }
         }
     }
 
     Err(AppError::Ppt(
-        "PDF 自动转图需要本机安装 pdftoppm (Poppler) 或 mutool。您也可以直接选择多张导出的 PNG/JPG 图片导入。".to_string(),
+        "PDF 自动转图需要本机安装 pdftoppm (Poppler)、mutool 或 gs。macOS 可运行 `brew install poppler`，Linux 可安装 `poppler-utils`；您也可以直接导入 PNG/JPG 图片序列。".to_string(),
     ))
 }
 
@@ -555,9 +724,7 @@ pub async fn import_presentation(
 ) -> AppResult<PptImportResult> {
     let src = PathBuf::from(&source_path);
     if !src.is_file() {
-        return Err(AppError::InvalidInput(format!(
-            "文件不存在：{source_path}"
-        )));
+        return Err(AppError::InvalidInput(format!("文件不存在：{source_path}")));
     }
 
     let ext = src
@@ -598,16 +765,51 @@ pub async fn import_presentation(
                     } else {
                         HashMap::new()
                     };
-                    let (_count, w, h) = export_ppt_via_com(&app_for_com, &src, &out_dir, target_width, target_height)?;
+                    let ((_count, w, h), engine_label) = match export_ppt_via_com(
+                        &app_for_com,
+                        &src,
+                        &out_dir,
+                        target_width,
+                        target_height,
+                    ) {
+                        Ok(res) => (
+                            res,
+                            if cfg!(target_os = "windows") {
+                                "powerpoint-com".to_string()
+                            } else {
+                                "libreoffice-headless".to_string()
+                            },
+                        ),
+                        Err(com_err) => {
+                            if cfg!(target_os = "windows") && find_libreoffice_bin().is_some() {
+                                let res = export_ppt_via_libreoffice(
+                                    &app_for_com,
+                                    &src,
+                                    &out_dir,
+                                    target_width,
+                                    target_height,
+                                )?;
+                                (res, "libreoffice-headless".to_string())
+                            } else {
+                                return Err(com_err);
+                            }
+                        }
+                    };
                     let files = collect_sorted_pngs(&out_dir)?;
                     if files.is_empty() {
-                        return Err(AppError::Ppt("PowerPoint 未导出任何页面图片".to_string()));
+                        return Err(AppError::Ppt("未导出任何 PPT 页面图片".to_string()));
                     }
-                    Ok((files, w, h, texts, "powerpoint-com".to_string()))
+                    Ok((files, w, h, texts, engine_label))
                 }
                 "pdf" => {
                     let files = export_pdf_to_pngs(&src, &out_dir)?;
-                    Ok((files, target_width, target_height, HashMap::new(), "pdf-fallback".to_string()))
+                    Ok((
+                        files,
+                        target_width,
+                        target_height,
+                        HashMap::new(),
+                        "pdf-fallback".to_string(),
+                    ))
                 }
                 _ => Err(AppError::InvalidInput(format!(
                     "不支持的演示文稿格式：.{ext}，请选择 .pptx / .ppt / .pdf 文件"
@@ -617,7 +819,11 @@ pub async fn import_presentation(
         .await
         .map_err(|e| AppError::Ppt(format!("PPT 导入线程异常：{e}")))??;
 
-    emit(90.0, &format!("已导出 {} 页画面，正在生成素材索引...", png_files.len()), false);
+    emit(
+        90.0,
+        &format!("已导出 {} 页画面，正在生成素材索引...", png_files.len()),
+        false,
+    );
 
     let mut slide_assets = Vec::with_capacity(png_files.len());
     for (idx, png_path) in png_files.into_iter().enumerate() {
@@ -902,7 +1108,11 @@ try {
         for line in reader.lines().map_while(Result::ok) {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("TOTAL:") {
-                total = rest.split(',').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                total = rest
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
             } else if let Some(rest) = trimmed.strip_prefix("DONE:") {
                 let i = rest.parse::<u32>().unwrap_or(0);
                 let pct = if total > 0 {
@@ -942,12 +1152,12 @@ try {
         } else {
             stderr_text.trim()
         };
-        return Err(AppError::Ppt(format!("PowerPoint 原生动画导出失败：{detail}")));
+        return Err(AppError::Ppt(format!(
+            "PowerPoint 原生动画导出失败：{detail}"
+        )));
     }
 
-    result.ok_or_else(|| {
-        AppError::Ppt("未能解析动画导出结果（未收到 RESULT 行）".to_string())
-    })
+    result.ok_or_else(|| AppError::Ppt("未能解析动画导出结果（未收到 RESULT 行）".to_string()))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1168,47 +1378,42 @@ pub async fn import_animated_presentation(
 
     let app_for_post = app.clone();
     let app_for_com = app.clone();
-    let (mp4_files, width, height, texts) =
-        tokio::task::spawn_blocking(move || -> AppResult<_> {
-            let texts = if ext == "pptx" || ext == "ppsx" {
-                parse_pptx_texts(&src)
-            } else {
-                HashMap::new()
-            };
-            let (_cnt, w, h) =
-                export_animated_slides_via_com(&app_for_com, &src, &out_dir, vert, fps, shim_secs)?;
-            let files = collect_sorted_mp4s(&out_dir)?;
-            if files.is_empty() {
-                return Err(AppError::Ppt("未导出任何动画 MP4 片段".to_string()));
-            }
+    let (mp4_files, width, height, texts) = tokio::task::spawn_blocking(move || -> AppResult<_> {
+        let texts = if ext == "pptx" || ext == "ppsx" {
+            parse_pptx_texts(&src)
+        } else {
+            HashMap::new()
+        };
+        let (_cnt, w, h) =
+            export_animated_slides_via_com(&app_for_com, &src, &out_dir, vert, fps, shim_secs)?;
+        let files = collect_sorted_mp4s(&out_dir)?;
+        if files.is_empty() {
+            return Err(AppError::Ppt("未导出任何动画 MP4 片段".to_string()));
+        }
 
-            // 裁掉第 i>1 页的上一页垫片以及首尾纯黑编码帧，输出首帧为关键帧的无缝片段
-            if let Some(ffmpeg) = ffmpeg_opt {
-                let total = files.len().max(1);
-                for (idx, mp4_path) in files.iter().enumerate() {
-                    let pct = 72.0 + ((idx + 1) as f32 / total as f32) * 18.0;
-                    let _ = app_for_post.emit(
-                        "import-progress",
-                        ProgressEvent {
-                            task: "ppt-animated-import".to_string(),
-                            percent: pct,
-                            message: format!(
-                                "正在无缝裁剪第 {}/{} 页动画衔接帧...",
-                                idx + 1,
-                                total
-                            ),
-                            done: false,
-                        },
-                    );
-                    let lead = if idx > 0 { shim_secs } else { 0.0 };
-                    postprocess_animated_slide_video(&ffmpeg, mp4_path, lead, fps)?;
-                }
+        // 裁掉第 i>1 页的上一页垫片以及首尾纯黑编码帧，输出首帧为关键帧的无缝片段
+        if let Some(ffmpeg) = ffmpeg_opt {
+            let total = files.len().max(1);
+            for (idx, mp4_path) in files.iter().enumerate() {
+                let pct = 72.0 + ((idx + 1) as f32 / total as f32) * 18.0;
+                let _ = app_for_post.emit(
+                    "import-progress",
+                    ProgressEvent {
+                        task: "ppt-animated-import".to_string(),
+                        percent: pct,
+                        message: format!("正在无缝裁剪第 {}/{} 页动画衔接帧...", idx + 1, total),
+                        done: false,
+                    },
+                );
+                let lead = if idx > 0 { shim_secs } else { 0.0 };
+                postprocess_animated_slide_video(&ffmpeg, mp4_path, lead, fps)?;
             }
+        }
 
-            Ok((files, w, h, texts))
-        })
-        .await
-        .map_err(|e| AppError::Ppt(format!("动画 PPT 导出线程异常：{e}")))??;
+        Ok((files, w, h, texts))
+    })
+    .await
+    .map_err(|e| AppError::Ppt(format!("动画 PPT 导出线程异常：{e}")))??;
 
     emit(92.0, "正在探测每页动画视频时长并生成素材索引...", false);
 
@@ -1233,7 +1438,11 @@ pub async fn import_animated_presentation(
         });
     }
 
-    emit(100.0, &format!("已导出 {} 页原生动画视频片段！", slide_assets.len()), true);
+    emit(
+        100.0,
+        &format!("已导出 {} 页原生动画视频片段！", slide_assets.len()),
+        true,
+    );
 
     Ok(PptImportResult {
         deck_name,
