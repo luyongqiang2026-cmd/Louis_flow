@@ -184,7 +184,7 @@ export function SettingsModal({
       setCustomModelPath(status.customWhisperModelPath ?? '');
       setCloud(status.cloudApi);
     } catch (err) {
-      showToast('error', `检测依赖失败：${String(err)}`);
+      showToast('error', bi(`检测依赖失败：${String(err)}`, `Dependency check failed: ${String(err)}`));
     } finally {
       setChecking(false);
     }
@@ -192,14 +192,14 @@ export function SettingsModal({
 
   const handleDownloadFfmpeg = async () => {
     setBusyTask('ffmpeg');
-    setProgress({ task: 'ffmpeg-download', percent: 1, message: '准备下载 FFmpeg...', done: false });
+    setProgress({ task: 'ffmpeg-download', percent: 1, message: bi('准备下载 FFmpeg...', 'Preparing FFmpeg download...'), done: false });
     try {
       const status = await backend.downloadFfmpeg();
       setDepsStatus(status);
       setFfmpegPath(status.ffmpegPath ?? '');
-      showToast('success', 'FFmpeg 下载并配置成功！');
+      showToast('success', bi('FFmpeg 下载并配置成功！', 'FFmpeg downloaded and configured!'));
     } catch (err) {
-      showToast('error', `下载失败：${String(err)}`);
+      showToast('error', bi(`下载失败：${String(err)}`, `Download failed: ${String(err)}`));
     } finally {
       setBusyTask(null);
     }
@@ -207,14 +207,14 @@ export function SettingsModal({
 
   const handleDownloadWhisperCli = async () => {
     setBusyTask('whisper-cli');
-    setProgress({ task: 'whisper-cli-download', percent: 2, message: '正在获取 whisper.cpp...', done: false });
+    setProgress({ task: 'whisper-cli-download', percent: 2, message: bi('正在获取 whisper.cpp...', 'Fetching whisper.cpp...'), done: false });
     try {
       const status = await backend.downloadWhisperCli();
       setDepsStatus(status);
       setWhisperCliPath(status.whisperCliPath ?? '');
-      showToast('success', 'whisper.cpp 运行时安装成功！');
+      showToast('success', bi('whisper.cpp 运行时安装成功！', 'whisper.cpp runtime installed!'));
     } catch (err) {
-      showToast('error', `下载 whisper.cpp 失败：${String(err)}`);
+      showToast('error', bi(`下载 whisper.cpp 失败：${String(err)}`, `Failed to download whisper.cpp: ${String(err)}`));
     } finally {
       setBusyTask(null);
     }
@@ -222,13 +222,13 @@ export function SettingsModal({
 
   const handleDownloadModel = async (modelId: string) => {
     setBusyTask(`model-${modelId}`);
-    setProgress({ task: `whisper-model-${modelId}`, percent: 1, message: '准备连接下载源...', done: false });
+    setProgress({ task: `whisper-model-${modelId}`, percent: 1, message: bi('准备连接下载源...', 'Connecting to mirror...'), done: false });
     try {
       const status = await backend.downloadWhisperModel(modelId, modelMirror);
       setDepsStatus(status);
-      showToast('success', '语音模型下载完成并已设为默认！');
+      showToast('success', bi('语音模型下载完成并已设为默认！', 'Speech model downloaded and set as active!'));
     } catch (err) {
-      showToast('error', `下载模型失败：${String(err)}`);
+      showToast('error', bi(`下载模型失败：${String(err)}`, `Model download failed: ${String(err)}`));
     } finally {
       setBusyTask(null);
     }
@@ -238,9 +238,9 @@ export function SettingsModal({
     try {
       const status = await backend.setActiveWhisperModel(modelId, null);
       setDepsStatus(status);
-      showToast('success', '已切换默认 Whisper 模型');
+      showToast('success', bi('已切换默认 Whisper 模型', 'Default Whisper model switched'));
     } catch (err) {
-      showToast('error', `切换模型失败：${String(err)}`);
+      showToast('error', bi(`切换模型失败：${String(err)}`, `Failed to switch model: ${String(err)}`));
     }
   };
 
@@ -251,9 +251,9 @@ export function SettingsModal({
     try {
       const status = await backend.setActiveWhisperModel('custom', picked);
       setDepsStatus(status);
-      showToast('success', '已启用自定义本地模型');
+      showToast('success', bi('已启用自定义本地模型', 'Custom local model enabled'));
     } catch (err) {
-      showToast('error', `加载模型路径失败：${String(err)}`);
+      showToast('error', bi(`加载模型路径失败：${String(err)}`, `Failed to load model path: ${String(err)}`));
     }
   };
 
@@ -261,9 +261,9 @@ export function SettingsModal({
     try {
       const status = await backend.saveCloudApiConfig(cloud);
       setDepsStatus(status);
-      showToast('success', '云端 API 配置已保存');
+      showToast('success', bi('云端 API 配置已保存', 'Cloud API config saved'));
     } catch (err) {
-      showToast('error', `保存失败：${String(err)}`);
+      showToast('error', bi(`保存失败：${String(err)}`, `Save failed: ${String(err)}`));
     }
   };
 
@@ -334,10 +334,10 @@ export function SettingsModal({
                       ) : (
                         <XCircle className="w-4 h-4 text-amber-400" />
                       )}
-                      <span>FFmpeg 视频渲染与字幕烧录引擎</span>
+                      <span>{bi('FFmpeg 视频渲染与字幕烧录引擎', 'FFmpeg Video & Subtitle Engine')}</span>
                     </div>
                     <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
-                      {depsStatus?.ffmpegVersion ?? '尚未安装（导出 MP4 与离线识别预处理必需）'}
+                      {depsStatus?.ffmpegVersion ?? bi('尚未安装（导出 MP4 与离线识别预处理必需）', 'Not installed (required for MP4 export and ASR preprocessing)')}
                     </div>
                   </div>
                 </div>
@@ -353,8 +353,8 @@ export function SettingsModal({
                   </div>
                   <div className="text-[11px] text-zinc-400 mt-0.5">
                     {depsStatus?.powerpointAvailable
-                      ? `已就绪（版本 ${depsStatus.powerpointVersion}），支持直接导入 .pptx / .ppt`
-                      : '未检测到本机 PowerPoint，可改用 PDF / PNG 图片序列导入'}
+                      ? bi(`已就绪（版本 ${depsStatus.powerpointVersion}），支持直接导入 .pptx / .ppt`, `Ready (v${depsStatus.powerpointVersion}) — native .pptx/.ppt import supported`)
+                      : bi('未检测到本机 PowerPoint，可改用 PDF / PNG 图片序列导入', 'PowerPoint not detected — import PDF or PNG image sequences instead')}
                   </div>
                 </div>
               </div>
@@ -371,30 +371,30 @@ export function SettingsModal({
                 )}
                 <span>
                   {depsStatus?.ffmpegAvailable
-                    ? '重新下载 / 更新便携版 FFmpeg'
-                    : '一键自动下载安装 FFmpeg'}
+                    ? bi('重新下载 / 更新便携版 FFmpeg', 'Redownload / Update Portable FFmpeg')
+                    : bi('一键自动下载安装 FFmpeg', 'One-Click Download & Install FFmpeg')}
                 </span>
               </button>
 
               <div className="space-y-1.5 pt-2 border-t border-[#252529]">
                 <label className="text-[11px] text-zinc-400 block">
-                  手动指定本地 ffmpeg.exe 路径
+                  {bi('手动指定本地 ffmpeg.exe 路径', 'Specify local ffmpeg.exe path manually')}
                 </label>
                 <div className="flex gap-1.5">
                   <input
                     value={ffmpegPath}
                     onChange={(e) => setFfmpegPath(e.target.value)}
-                    placeholder="例如 C:\ffmpeg\bin\ffmpeg.exe"
+                    placeholder={bi('例如 C:\\ffmpeg\\bin\\ffmpeg.exe', 'e.g. C:\\ffmpeg\\bin\\ffmpeg.exe')}
                     className="flex-1 bg-[#111113] border border-[#2e2e34] focus:border-zinc-400 rounded-md px-2.5 py-1.5 outline-none"
                   />
                   <button
                     onClick={async () => {
-                      const picked = await pickExecutableFile('选择 ffmpeg.exe');
+                      const picked = await pickExecutableFile(bi('选择 ffmpeg.exe', 'Select ffmpeg.exe'));
                       if (!picked) return;
                       setFfmpegPath(picked);
                       try {
                         setDepsStatus(await backend.setFfmpegPath(picked));
-                        showToast('success', 'FFmpeg 路径已保存');
+                        showToast('success', bi('FFmpeg 路径已保存', 'FFmpeg path saved'));
                       } catch (err) {
                         showToast('error', String(err));
                       }
@@ -402,20 +402,20 @@ export function SettingsModal({
                     className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"
                   >
                     <FolderSearch className="w-3.5 h-3.5" />
-                    <span>浏览</span>
+                    <span>{bi('浏览', 'Browse')}</span>
                   </button>
                   <button
                     onClick={async () => {
                       try {
                         setDepsStatus(await backend.setFfmpegPath(ffmpegPath));
-                        showToast('success', '已更新 FFmpeg 路径');
+                        showToast('success', bi('已更新 FFmpeg 路径', 'FFmpeg path updated'));
                       } catch (err) {
                         showToast('error', String(err));
                       }
                     }}
                     className="px-3 rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-zinc-200"
                   >
-                    保存
+                    {bi('保存', 'Save')}
                   </button>
                 </div>
               </div>
@@ -515,10 +515,10 @@ export function SettingsModal({
                       ) : (
                         <XCircle className="w-4 h-4 text-amber-400" />
                       )}
-                      <span>whisper.cpp 离线识别运行时</span>
+                      <span>{bi('whisper.cpp 离线识别运行时', 'whisper.cpp Speech Runtime')}</span>
                     </div>
                     <div className="text-[11px] text-zinc-400 truncate mt-0.5">
-                      {depsStatus?.whisperCliPath ?? '未安装（首次点击右侧按钮自动从官方 Release 下载）'}
+                      {depsStatus?.whisperCliPath ?? bi('未安装（首次点击右侧按钮自动从官方 Release 下载）', 'Not installed (click button on the right to download from official Releases)')}
                     </div>
                   </div>
                   <button
@@ -531,7 +531,7 @@ export function SettingsModal({
                     ) : (
                       <Download className="w-3.5 h-3.5" />
                     )}
-                    <span>{depsStatus?.whisperCliAvailable ? '更新' : '一键下载'}</span>
+                    <span>{depsStatus?.whisperCliAvailable ? bi('更新', 'Update') : bi('一键下载', 'Install')}</span>
                   </button>
                 </div>
 
@@ -539,24 +539,24 @@ export function SettingsModal({
                   <input
                     value={whisperCliPath}
                     onChange={(e) => setWhisperCliPath(e.target.value)}
-                    placeholder="或手动指定 whisper-cli.exe 路径"
+                    placeholder={bi('或手动指定 whisper-cli.exe 路径', 'Or specify whisper-cli.exe path manually')}
                     className="flex-1 bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1 text-[11px] outline-none"
                   />
                   <button
                     onClick={async () => {
-                      const picked = await pickExecutableFile('选择 whisper-cli.exe');
+                      const picked = await pickExecutableFile(bi('选择 whisper-cli.exe', 'Select whisper-cli.exe'));
                       if (!picked) return;
                       setWhisperCliPath(picked);
                       try {
                         setDepsStatus(await backend.setWhisperCliPath(picked));
-                        showToast('success', '已保存 whisper-cli.exe 路径');
+                        showToast('success', bi('已保存 whisper-cli.exe 路径', 'whisper-cli.exe path saved'));
                       } catch (err) {
                         showToast('error', String(err));
                       }
                     }}
                     className="px-2 rounded bg-[#222226] hover:bg-[#2c2c32] text-zinc-300 text-[11px]"
                   >
-                    浏览
+                    {bi('浏览', 'Browse')}
                   </button>
                 </div>
               </div>
@@ -565,8 +565,7 @@ export function SettingsModal({
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-[11px] font-medium text-zinc-300">
-                    中英双语量化模型预设（32GB 内存流畅运行）
-                  </span>
+                    {bi('中英双语量化模型预设（32GB 内存流畅运行）', 'Bilingual quantized model presets (runs smoothly on 32GB RAM)')}\n                  </span>
                   <div className="flex items-center gap-1.5">
                     <select
                       value={modelMirror}
@@ -574,8 +573,8 @@ export function SettingsModal({
                       onChange={(e) => setModelMirror(e.target.value as 'auto' | 'hf-mirror' | 'huggingface')}
                       className="bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-[10px] text-zinc-200 outline-none"
                     >
-                      <option value="auto">自动（国内镜像优先+自动回退）</option>
-                      <option value="hf-mirror">hf-mirror.com 国内镜像</option>
+                      <option value="auto">{bi("自动（国内镜像优先+自动回退）", "Auto (CN mirrors first with fallback)")}</option>
+                      <option value="hf-mirror">{bi("hf-mirror.com 国内镜像", "hf-mirror.com (CN mirror)")}</option>
                       <option value="huggingface">HuggingFace 官方源</option>
                     </select>
                     <button
@@ -587,9 +586,9 @@ export function SettingsModal({
                         }
                       }}
                       className="px-2 py-1 rounded bg-[#222226] hover:bg-[#2c2c32] text-[10px] text-zinc-200"
-                      title="打开本地模型存放目录，可直接拖入手动下载的 .bin 模型"
+                      title={bi('打开本地模型存放目录，可直接拖入手动下载的 .bin 模型', 'Open local model folder to drop manually downloaded .bin files')}
                     >
-                      打开目录
+                      {bi('打开目录', 'Open Folder')}
                     </button>
                   </div>
                 </div>
@@ -612,12 +611,12 @@ export function SettingsModal({
                           </span>
                           {m.recommended && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-500/20 text-zinc-300">
-                              中英混说推荐
+                              {bi('中英混说推荐', 'Recommended for ZH/EN')}
                             </span>
                           )}
                           {m.downloaded && isActive && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-violet-500/25 text-zinc-200">
-                              当前默认
+                              {bi('当前默认', 'Default')}
                             </span>
                           )}
                         </div>
@@ -633,7 +632,7 @@ export function SettingsModal({
                             disabled={isActive}
                             className="px-2.5 py-1.5 rounded-md text-[11px] font-medium bg-[#232836] hover:bg-[#2c3345] disabled:bg-violet-500/30 disabled:text-zinc-200 text-zinc-100"
                           >
-                            {isActive ? '使用中' : '设为默认'}
+                            {isActive ? bi('使用中', 'Active') : bi('设为默认', 'Set Active')}
                           </button>
                         ) : (
                           <button
@@ -646,7 +645,7 @@ export function SettingsModal({
                             ) : (
                               <Download className="w-3.5 h-3.5" />
                             )}
-                            <span>下载</span>
+                            <span>{bi('下载', 'Download')}</span>
                           </button>
                         )}
                       </div>
@@ -658,13 +657,12 @@ export function SettingsModal({
               {/* 自定义本地模型路径 */}
               <div className="space-y-1.5 pt-2 border-t border-[#252529]">
                 <label className="text-[11px] text-zinc-400 block">
-                  或者指定你自己已下载的 GGML 模型文件（.bin）
-                </label>
+                  {bi('或者指定你自己已下载的 GGML 模型文件（.bin）', 'Or specify a locally downloaded GGML model file (.bin)')}\n                </label>
                 <div className="flex gap-1.5">
                   <input
                     value={customModelPath}
                     onChange={(e) => setCustomModelPath(e.target.value)}
-                    placeholder="例如 D:\models\ggml-large-v3-turbo-q5_0.bin"
+                    placeholder={bi('例如 D:\\models\\ggml-large-v3-turbo-q5_0.bin', 'e.g. D:\\models\\ggml-large-v3-turbo-q5_0.bin')}
                     className="flex-1 bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 text-[11px] outline-none"
                   />
                   <button
@@ -672,7 +670,7 @@ export function SettingsModal({
                     className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1 text-[11px]"
                   >
                     <FolderSearch className="w-3.5 h-3.5" />
-                    <span>浏览</span>
+                    <span>{bi('浏览', 'Browse')}</span>
                   </button>
                 </div>
               </div>
@@ -682,8 +680,7 @@ export function SettingsModal({
           {tab === 'cloud' && (
             <div className="space-y-3.5">
               <div className="p-3 rounded-lg bg-[#131315] border border-[#252529] text-[11px] text-zinc-400 leading-relaxed">
-                默认情况下 LouisFlow <span className="text-zinc-300">完全离线运行</span>（Whisper + 本地双语动态规划翻页对齐）。
-                如果你希望复杂讲稿的翻页对齐更精准，可以选填自己的云端 API Key；不填写不影响任何功能。
+                {bi('默认情况下 LouisFlow 完全离线运行（Whisper + 本地双语动态规划翻页对齐）。如果你希望复杂讲稿的翻页对齐更精准，可以选填自己的云端 API Key；不填写不影响任何功能。', 'LouisFlow runs fully offline by default (Whisper + local bilingual DP slide alignment). Optionally provide a cloud API key for more accurate alignment on complex scripts; leaving it blank disables nothing else.')}
               </div>
 
               <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
@@ -693,12 +690,12 @@ export function SettingsModal({
                   onChange={(e) => setCloud({ ...cloud, enabled: e.target.checked })}
                   className="rounded accent-zinc-200"
                 />
-                <span>启用可选云端语义对齐增强</span>
+                <span>{bi('启用可选云端语义对齐增强', 'Enable optional cloud semantic alignment')}</span>
               </label>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">接口协议</label>
+                  <label className="text-[11px] text-zinc-400">{bi('接口协议', 'API Protocol')}</label>
                   <select
                     value={cloud.provider}
                     onChange={(e) => {
@@ -715,11 +712,11 @@ export function SettingsModal({
                   >
                     <option value="google-cloud-vertex">Google Cloud Vertex AI (Agent Platform)</option>
                     <option value="gemini">Google AI Studio Gemini API</option>
-                    <option value="openai">OpenAI 兼容接口（含 DeepSeek 等）</option>
+                    <option value="openai">{bi("OpenAI 兼容接口（含 DeepSeek 等）", "OpenAI-compatible API (DeepSeek etc.)")}</option>
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">模型名称</label>
+                  <label className="text-[11px] text-zinc-400">{bi('模型名称', 'Model Name')}</label>
                   <input
                     value={cloud.model}
                     onChange={(e) => setCloud({ ...cloud, model: e.target.value })}
@@ -732,8 +729,7 @@ export function SettingsModal({
               {/* 鉴权方式切换（API Key / gcloud ADC / Service Account JSON / Bearer Token） */}
               <div className="space-y-1.5">
                 <label className="text-[11px] text-zinc-400 block">
-                  鉴权方式（Vertex AI / Agent Platform API 推荐使用 OAuth）
-                </label>
+                  {bi('鉴权方式（Vertex AI / Agent Platform API 推荐使用 OAuth）', 'Authentication (OAuth recommended for Vertex AI)')}\n                </label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {[
                     { key: 'gcloud-adc' as const, label: 'gcloud OAuth' },
@@ -763,21 +759,21 @@ export function SettingsModal({
                 <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-[#131315] border border-indigo-500/25">
                   <div className="space-y-1">
                     <label className="text-[11px] text-zinc-400">
-                      GCP Project ID{cloud.authMode === 'api-key' ? '（Express Key 可留空）' : '（OAuth 可自动读默认项目）'}
+                      GCP Project ID{cloud.authMode === 'api-key' ? bi('（Express Key 可留空）', ' (optional for Express Key)') : bi('（OAuth 可自动读默认项目）', ' (auto-read default project for OAuth)')}
                     </label>
                     <input
                       value={cloud.gcpProjectId}
                       onChange={(e) => setCloud({ ...cloud, gcpProjectId: e.target.value })}
-                      placeholder="例如 my-gcp-project"
+                      placeholder={bi('例如 my-gcp-project', 'e.g. my-gcp-project')}
                       className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-400">GCP 区域 (Location)</label>
+                    <label className="text-[11px] text-zinc-400">{bi('GCP 区域 (Location)', 'GCP Location')}</label>
                     <input
                       value={cloud.gcpLocation}
                       onChange={(e) => setCloud({ ...cloud, gcpLocation: e.target.value })}
-                      placeholder="global 或 us-central1"
+                      placeholder={bi('global 或 us-central1', 'e.g. global or us-central1')}
                       className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                     />
                   </div>
@@ -788,7 +784,7 @@ export function SettingsModal({
               {cloud.authMode === 'gcloud-adc' && (
                 <div className="p-3 rounded-lg bg-[#131315] border border-teal-500/25 space-y-2">
                   <div className="text-[11px] text-zinc-300 leading-relaxed">
-                    复用本机 <code className="px-1 py-0.5 rounded bg-black/40 text-zinc-300">gcloud auth application-default login</code> 登录凭证（与 Pi / Google SDK 一致，无需下载私钥文件）。
+                    {bi('复用本机 gcloud auth application-default login 登录凭证（与 Google SDK 一致，无需下载私钥文件）。', 'Reuses local gcloud auth application-default login credentials (same as Google SDK, no private key file needed).')}
                   </div>
                   <button
                     onClick={async () => {
@@ -813,7 +809,7 @@ export function SettingsModal({
                     className="px-3 py-1.5 rounded-md bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-zinc-300 text-[11px] flex items-center gap-1.5"
                   >
                     {checkingGcloud && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>检测本机 gcloud OAuth 状态</span>
+                    <span>{bi('检测本机 gcloud OAuth 状态', 'Check local gcloud OAuth status')}</span>
                   </button>
                   {gcloudStatus && (
                     <div
@@ -822,7 +818,7 @@ export function SettingsModal({
                       }`}
                     >
                       {gcloudStatus.message}
-                      {gcloudStatus.defaultProject ? `（默认项目：${gcloudStatus.defaultProject}）` : ''}
+                      {gcloudStatus.defaultProject ? bi(`（默认项目：${gcloudStatus.defaultProject}）`, ` (Default project: ${gcloudStatus.defaultProject})`) : ''}
                     </div>
                   )}
                 </div>
@@ -831,13 +827,12 @@ export function SettingsModal({
               {cloud.authMode === 'service-account' && (
                 <div className="space-y-1.5">
                   <label className="text-[11px] text-zinc-400 block">
-                    Service Account JSON 密钥文件路径（仅保存在本机，纯 Rust 本地 RS256 签名换取 Token）
-                  </label>
+                    {bi('Service Account JSON 密钥文件路径（仅保存在本机，纯 Rust 本地 RS256 签名换取 Token）', 'Service Account JSON key path (stored locally only; RS256 token signing in pure Rust)')}\n                  </label>
                   <div className="flex gap-1.5">
                     <input
                       value={cloud.serviceAccountPath}
                       onChange={(e) => setCloud({ ...cloud, serviceAccountPath: e.target.value })}
-                      placeholder="例如 C:\keys\vertex-sa.json"
+                      placeholder={bi('例如 C:\\keys\\vertex-sa.json', 'e.g. C:\\keys\\vertex-sa.json')}
                       className="flex-1 bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
                     />
                     <button
@@ -850,7 +845,7 @@ export function SettingsModal({
                       className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"
                     >
                       <FolderSearch className="w-3.5 h-3.5" />
-                      <span>浏览</span>
+                      <span>{bi('浏览', 'Browse')}</span>
                     </button>
                   </div>
                 </div>
@@ -859,8 +854,7 @@ export function SettingsModal({
               {cloud.authMode === 'bearer-token' && (
                 <div className="space-y-1">
                   <label className="text-[11px] text-zinc-400">
-                    临时 OAuth 2.0 Bearer Token（如 gcloud auth print-access-token 输出）
-                  </label>
+                    {bi('临时 OAuth 2.0 Bearer Token（如 gcloud auth print-access-token 输出）', 'Temporary OAuth 2.0 Bearer Token (from gcloud auth print-access-token)')}\n                  </label>
                   <input
                     type="password"
                     value={cloud.bearerToken}
@@ -873,7 +867,7 @@ export function SettingsModal({
 
               {cloud.authMode === 'api-key' && (
                 <div className="space-y-1">
-                  <label className="text-[11px] text-zinc-400">API Key（仅保存在本机配置目录）</label>
+                  <label className="text-[11px] text-zinc-400">{bi('API Key（仅保存在本机配置目录）', 'API Key (stored locally in config directory)')}</label>
                   <input
                     type="password"
                     value={cloud.apiKey}
@@ -886,16 +880,15 @@ export function SettingsModal({
 
               <div className="space-y-1">
                 <label className="text-[11px] text-zinc-400">
-                  自定义 Base URL（留空使用官方默认域名；不要粘贴完整 generateContent 路径）
-                </label>
+                  {bi('自定义 Base URL（留空使用官方默认域名；不要粘贴完整 generateContent 路径）', 'Custom Base URL (leave empty for official default; do not paste full generateContent path)')}\n                </label>
                 <input
                   value={cloud.baseUrl}
                   onChange={(e) => setCloud({ ...cloud, baseUrl: e.target.value })}
                   placeholder={
                     cloud.provider === 'google-cloud-vertex'
-                      ? '留空默认 https://aiplatform.googleapis.com'
+                      ? bi('留空默认 https://aiplatform.googleapis.com', 'Defaults to https://aiplatform.googleapis.com when empty')
                       : cloud.provider === 'gemini'
-                        ? '留空默认 https://generativelanguage.googleapis.com'
+                        ? bi('留空默认 https://generativelanguage.googleapis.com', 'Defaults to https://generativelanguage.googleapis.com when empty')
                         : 'https://api.openai.com/v1'
                   }
                   className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 outline-none"
@@ -937,14 +930,14 @@ export function SettingsModal({
                   className="py-2 rounded-lg bg-[#222226] hover:bg-[#2e2e34] disabled:opacity-50 text-zinc-100 font-medium flex items-center justify-center gap-1.5 transition"
                 >
                   {testingCloud && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>测试连通性</span>
+                  <span>{bi('测试连通性', 'Test Connection')}</span>
                 </button>
                 <button
                   onClick={handleSaveCloud}
                   className="py-2 rounded-lg bg-violet-500 hover:bg-violet-400 text-white font-medium flex items-center justify-center gap-1.5 transition"
                 >
                   <Save className="w-4 h-4" />
-                  <span>保存云端配置</span>
+                  <span>{bi('保存云端配置', 'Save Cloud Config')}</span>
                 </button>
               </div>
             </div>
@@ -1162,7 +1155,7 @@ export function SettingsModal({
                     />
                     <button
                       onClick={async () => {
-                        const p = await pickCustomFile('选择 inswapper_128.onnx 模型', 'ONNX 模型', ['onnx']);
+                        const p = await pickCustomFile(bi('选择 inswapper_128.onnx 模型', 'Select inswapper_128.onnx model'), bi('ONNX 模型', 'ONNX Model'), ['onnx']);
                         if (p) setFsConfig((prev) => ({ ...prev, modelPath: p }));
                       }}
                       className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"
@@ -1186,7 +1179,7 @@ export function SettingsModal({
                     />
                     <button
                       onClick={async () => {
-                        const p = await pickCustomFile('选择 FaceFusion 入口文件', 'FaceFusion', ['py', 'exe', 'bat']);
+                        const p = await pickCustomFile(bi('选择 FaceFusion 入口文件', 'Select FaceFusion entry script'), 'FaceFusion', ['py', 'exe', 'bat']);
                         if (p) setFsConfig((prev) => ({ ...prev, facefusionPath: p }));
                       }}
                       className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"
@@ -1210,7 +1203,7 @@ export function SettingsModal({
                     />
                     <button
                       onClick={async () => {
-                        const p = await pickExecutableFile('选择 python.exe');
+                        const p = await pickExecutableFile(bi('选择 python.exe', 'Select python.exe'));
                         if (p) setFsConfig((prev) => ({ ...prev, pythonPath: p }));
                       }}
                       className="px-2.5 rounded-md bg-[#222226] hover:bg-[#2c2c32] text-zinc-200 flex items-center gap-1"

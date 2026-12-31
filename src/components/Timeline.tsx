@@ -582,7 +582,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     if (!transPopover) return null;
     if (transPopover.kind === 'cover') {
       return {
-        label: '首页封面 → 正片',
+        label: bi('首页封面 → 正片', 'Cover → Main'),
         config: project.cover.transition,
         isCover: true,
       };
@@ -590,7 +590,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     const clip = project.timeline.mainTrack.find((c) => c.id === transPopover.clipId);
     if (!clip) return null;
     return {
-      label: `${clip.label} → 下一页`,
+      label: bi(`${clip.label} → 下一页`, `${clip.label} → Next`),
       config: clip.transitionOut,
       isCover: false,
     };
@@ -1187,7 +1187,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                   className="h-full px-3 text-[10px] text-zinc-500 hover:text-zinc-300 flex items-center gap-1 transition"
                 >
                   <Sparkles className="w-3 h-3" />
-                  <span>点击此处用 whisper.cpp 一键生成中英字幕与翻页点，或点上方「+ 加字幕」手动添加</span>
+                  <span>{bi('点击此处用 whisper.cpp 一键生成中英字幕与翻页点，或点上方「+ 加字幕」手动添加', 'Use whisper.cpp here for one-click bilingual subtitles & slide alignment, or click + above to add manually')}</span>
                 </button>
               ) : (
                 project.timeline.subtitleTrack.map((sub) => {
@@ -1219,7 +1219,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                         onPointerDown={(e) =>
                           startResizeSubtitleEdge(e, sub.id, 'left', sub.startMs, sub.endMs)
                         }
-                        title="拖动调整字幕开始时间"
+                        title={bi('拖动调整字幕开始时间', 'Drag to adjust subtitle start')}
                         className="absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-sky-300/80"
                       />
                       <span className="truncate">{sub.text}</span>
@@ -1227,7 +1227,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                         onPointerDown={(e) =>
                           startResizeSubtitleEdge(e, sub.id, 'right', sub.startMs, sub.endMs)
                         }
-                        title="拖动调整字幕结束时间"
+                        title={bi('拖动调整字幕结束时间', 'Drag to adjust subtitle end')}
                         className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-sky-300/80"
                       />
                     </div>
@@ -1243,7 +1243,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             >
               {project.timeline.overlayTrack.length === 0 ? (
                 <div className="h-full px-3 flex items-center text-[10px] text-zinc-600">
-                  在左侧素材卡片悬停点击画中画图标，可叠加 Logo 水印或外部视频
+                  {bi('在左侧素材卡片悬停点击画中画图标，可叠加 Logo 水印或外部视频', 'Hover a media card on the left and click the PiP icon to overlay a logo or external video')}
                 </div>
               ) : (
                 project.timeline.overlayTrack.map((oc) => {
@@ -1270,7 +1270,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                         onPointerDown={(e) =>
                           startResizeOverlayClip(e, oc.id, oc.durationMs)
                         }
-                        title="拖动调整水印/画中画持续时长"
+                        title={bi('拖动调整水印/画中画持续时长', 'Drag to adjust overlay duration')}
                         className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-fuchsia-300/70"
                       />
                     </div>
@@ -1437,7 +1437,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                         ))}
                       <div className="relative z-10 h-full px-1.5 py-1 flex flex-col justify-between bg-gradient-to-t from-black/75 via-black/20 to-black/45">
                         <span className="text-[10px] font-medium text-white truncate drop-shadow">
-                          {span.kind === 'cover' ? '首页封面' : span.label}
+                          {span.kind === 'cover' ? bi('首页封面', 'Cover') : span.label}
                         </span>
                         <span className="text-[9px] text-zinc-200/85 tabular-nums">
                           {(span.durationMs / 1000).toFixed(1)}s
@@ -1450,7 +1450,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                           onPointerDown={(e) =>
                             startResizeCover(e, project.cover.introDurationMs)
                           }
-                          title="拖动调整首页封面片头时长"
+                          title={bi('拖动调整首页封面片头时长', 'Drag to adjust cover intro duration')}
                           className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize bg-transparent hover:bg-amber-400/70 z-20"
                         />
                       ) : (
@@ -1459,7 +1459,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                             onPointerDown={(e) =>
                               startResizeMainClip(e, span.id, span.clip!.durationMs)
                             }
-                            title="拖动调整该页停留时长"
+                            title={bi('拖动调整该页停留时长', 'Drag to adjust slide duration')}
                             className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize bg-transparent hover:bg-violet-400/70 z-20"
                           />
                         )
@@ -1487,7 +1487,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                           });
                         }}
                         style={{ left: seamPx - 10 }}
-                        title={`页间动画：${TRANSITION_LABELS[transType]}（点击切换或批量应用）`}
+                        title={bi(`页间动画：${TRANSITION_LABELS[transType]}（点击切换或批量应用）`, `Transition: ${transType} (click to change or apply to all)`)}
                         className={`absolute top-1/2 -translate-y-1/2 z-25 w-5 h-5 rounded-full flex items-center justify-center border shadow-md transition hover:scale-110 ${
                           hasActiveTrans
                             ? 'bg-violet-600 border-violet-300 text-white'
@@ -1554,7 +1554,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                           clip.trimOutMs
                         )
                       }
-                      title="拖动裁剪配音开头"
+                      title={bi('拖动裁剪配音开头', 'Drag to trim voice start')}
                       className="absolute left-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-teal-300/75 z-20"
                     />
                     <div className="relative z-10 px-2 py-0.5 flex items-center justify-between text-[10px] text-teal-100 truncate pointer-events-none">
@@ -1571,7 +1571,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                           maxDur
                         )
                       }
-                      title="拖动裁剪配音结尾"
+                      title={bi('拖动裁剪配音结尾', 'Drag to trim voice end')}
                       className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-teal-300/75 z-20"
                     />
                   </div>
@@ -1631,7 +1631,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                           clip.trimOutMs
                         )
                       }
-                      title="拖动裁剪 BGM 开头"
+                      title={bi('拖动裁剪 BGM 开头', 'Drag to trim BGM start')}
                       className="absolute left-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-amber-300/75 z-20"
                     />
                     <div className="relative z-10 px-2 py-0.5 text-[10px] text-amber-100 truncate drop-shadow pointer-events-none">
@@ -1648,7 +1648,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                           maxDur
                         )
                       }
-                      title="拖动裁剪 BGM 结尾"
+                      title={bi('拖动裁剪 BGM 结尾', 'Drag to trim BGM end')}
                       className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-amber-300/75 z-20"
                     />
                   </div>
@@ -1728,7 +1728,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                         }}
                         onPointerDown={(e) => beginDrag(e, 'move', idx, kh.timeMs, durMs)}
                         title={bi(
-                          `${kh.label}（${(durMs / 1000).toFixed(1)}s）— 悬停试听，拖动移动，拉边缘裁剪`,
+                          bi(`${kh.label}（${(durMs / 1000).toFixed(1)}s）— 悬停试听，拖动移动，拉边缘裁剪`, `${kh.label} (${(durMs / 1000).toFixed(1)}s) — hover to preview, drag to move, pull edges to trim`),
                           `${kh.label} (${(durMs / 1000).toFixed(1)}s) — hover to audition, drag to move/trim`
                         )}
                         className="absolute top-0.5 h-5 flex items-center justify-between px-1.5 rounded bg-violet-500/25 border border-violet-400/50 text-[9px] text-violet-100 whitespace-nowrap overflow-hidden z-10 group cursor-grab active:cursor-grabbing select-none"

@@ -478,6 +478,8 @@ interface EditorState {
   historyFuture: Project[];
   /** 无历史记录的连续交互开始前的工程快照，在 pointerup/blur 时统一入栈 */
   pendingSnapshot: Project | null;
+  /** 批量操作（如一轮 AI 多步工具调用）合并为单条历史记录的起始快照 */
+  historyBatchSnapshot: Project | null;
 
   /** 当前时间轴指针位置（毫秒） */
   playheadMs: number;
@@ -518,6 +520,12 @@ interface EditorState {
   redo: () => void;
   /** 将一次连续交互（滑块拖拽 / 文本输入）合并为单条历史记录 */
   flushHistory: () => void;
+  /** 开始批量历史事务：事务内的所有修改合并为一条撤销记录 */
+  beginHistoryBatch: () => void;
+  /** 结束批量历史事务：仅当工程实际发生变化时才压入一条历史 */
+  endHistoryBatch: () => void;
+  /** 将工程恢复到指定历史快照（用于回退某一轮 AI 修改），可通过 Ctrl+Y 重做 */
+  restoreProjectSnapshot: (snapshot: Project) => void;
 
   // 播放与视图控制
   setPlayheadMs: (ms: number) => void;
@@ -674,7 +682,10 @@ function commitProject(
   updater: (prev: Project) => Project
 ): Partial<EditorState> {
   const next = updater(state.project);
-  const past = [...state.historyPast.slice(-(MAX_HISTORY - 1)), state.project];
+  // 批量事务期间不逐条写入历史栈，统一在 endHistoryBatch 压入一次
+  const past = state.historyBatchSnapshot
+    ? state.historyPast
+    : [...state.historyPast.slice(-(MAX_HISTORY - 1)), state.project];
   return {
     project: {
       ...next,
@@ -695,6 +706,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   historyPast: [],
   historyFuture: [],
   pendingSnapshot: null,
+  historyBatchSnapshot: null,
   playheadMs: 0,
   hoverPreviewMs: null,
   compareOriginal: false,
@@ -721,6 +733,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       historyPast: [],
       historyFuture: [],
       pendingSnapshot: null,
+      historyBatchSnapshot: null,
       playheadMs: 0,
       isPlaying: false,
       selection: { kind: 'none' },
@@ -734,6 +747,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       historyPast: [],
       historyFuture: [],
       pendingSnapshot: null,
+      historyBatchSnapshot: null,
       playheadMs: 0,
       isPlaying: false,
       selection: { kind: 'none' },
@@ -777,6 +791,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         return {
           project: s.pendingSnapshot,
           pendingSnapshot: null,
+          historyBatchSnapshot: null,
           historyFuture: [s.project, ...s.historyFuture.slice(0, MAX_HISTORY - 1)],
           dirty: true,
         };
@@ -788,6 +803,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         historyPast: s.historyPast.slice(0, -1),
         historyFuture: [s.project, ...s.historyFuture.slice(0, MAX_HISTORY - 1)],
         dirty: true,
+        historyBatchSnapshot: null,
       };
     }),
 
@@ -801,6 +817,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         historyFuture: s.historyFuture.slice(1),
         dirty: true,
         pendingSnapshot: null,
+        historyBatchSnapshot: null,
       };
     }),
 
@@ -811,6 +828,50 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         historyPast: [...s.historyPast.slice(-(MAX_HISTORY - 1)), s.pendingSnapshot],
         historyFuture: [],
         pendingSnapshot: null,
+      };
+    }),
+
+  beginHistoryBatch: () =>
+    set((s) => {
+      if (s.historyBatchSnapshot) return s;
+      const past = s.pendingSnapshot
+        ? [...s.historyPast.slice(-(MAX_HISTORY - 1)), s.pendingSnapshot]
+        : s.historyPast;
+      return {
+        historyPast: past,
+        pendingSnapshot: null,
+        historyBatchSnapshot: s.project,
+      };
+    }),
+
+  endHistoryBatch: () =>
+    set((s) => {
+      if (!s.historyBatchSnapshot) return s;
+      const startProject = s.historyBatchSnapshot;
+      if (s.project === startProject) {
+        return { historyBatchSnapshot: null };
+      }
+      return {
+        historyPast: [...s.historyPast.slice(-(MAX_HISTORY - 1)), startProject],
+        historyFuture: [],
+        dirty: true,
+        historyBatchSnapshot: null,
+      };
+    }),
+
+  restoreProjectSnapshot: (snapshot) =>
+    set((s) => {
+      if (s.project === snapshot) return s;
+      // 若快照仍位于历史栈内，截断其后记录以保持撤销栈一致性
+      const idx = s.historyPast.lastIndexOf(snapshot);
+      const nextPast = idx >= 0 ? s.historyPast.slice(0, idx) : s.historyPast;
+      return {
+        project: snapshot,
+        historyPast: nextPast,
+        historyFuture: [s.project, ...s.historyFuture.slice(0, MAX_HISTORY - 1)],
+        pendingSnapshot: null,
+        historyBatchSnapshot: null,
+        dirty: true,
       };
     }),
 

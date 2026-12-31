@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Bot,
   Check,
@@ -50,6 +51,7 @@ import type {
   AgentBridgeStatus,
   LlmChatResponse,
   LocalAgentInfo,
+  Project,
   ReviewFrame,
 } from '../types/project';
 
@@ -74,6 +76,12 @@ interface ChatMessage {
   content: string;
   reasoning?: string;
   actions?: ExecutedActionRecord[];
+  /** 本轮 AI 执行前后的工程引用：仅用于判断本轮是否真正改动了工程、以及准确撤销本轮修改 */
+  beforeProject?: Project;
+  afterProject?: Project;
+  /** AI 输出的动作块 JSON 解析失败警告与原始片段 */
+  actionWarnings?: string[];
+  failedBlocks?: string[];
   reviewFrames?: ReviewFrame[];
   activeTool?: string | null;
   error?: string | null;
@@ -277,6 +285,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
   const { locale, bi } = useI18n();
   const showToast = useProjectStore((s) => s.showToast);
   const undo = useProjectStore((s) => s.undo);
+  const restoreProjectSnapshot = useProjectStore((s) => s.restoreProjectSnapshot);
 
   const [mode, setMode] = useState<AiMode>(loadInitialMode);
   const [activeSkills, setActiveSkills] = useState<AiSkillId[]>(loadInitialSkills);
@@ -545,6 +554,9 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
 
     setBusy(true);
     activeRequestIdRef.current = reqId;
+    // 将本轮 AI 所有多步工具修改合并为一条历史记录，方便一次 Ctrl+Z 或消息按钮完整撤销
+    const turnBeforeProject = useProjectStore.getState().project;
+    useProjectStore.getState().beginHistoryBatch();
     try {
       let promptToSend = text;
 
@@ -620,7 +632,9 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
       // 本地智能体运行期间可能已自动开启 MCP 桥接，刷新底部状态
       backend.getAgentBridgeStatus().then(setBridge).catch(() => {});
 
-      const { cleanText, actions } = await extractAndRunActionBlocksAsync(res.reply || '');
+      const { cleanText, actions, warnings, failedBlocks } =
+        await extractAndRunActionBlocksAsync(res.reply || '');
+      const turnAfterProject = useProjectStore.getState().project;
       if (actions.length > 0) {
         const okCount = actions.filter((a) => a.ok).length;
         showToast(
@@ -628,6 +642,15 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
           bi(
             `AI 已执行 ${okCount}/${actions.length} 项时间轴操作`,
             `AI ran ${okCount}/${actions.length} timeline action(s)`
+          )
+        );
+      }
+      if (warnings.length > 0) {
+        showToast(
+          'error',
+          bi(
+            `有 ${warnings.length} 段指令因格式异常未执行，可点击下方「修复重试」`,
+            `${warnings.length} action block(s) had invalid format and were skipped. Use Retry below.`
           )
         );
       }
@@ -643,6 +666,10 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                     ? bi('已按指令完成时间轴修改。', 'Applied timeline edits.')
                     : m.content),
                 actions: actions.length > 0 ? actions : undefined,
+                beforeProject: turnBeforeProject,
+                afterProject: turnAfterProject,
+                actionWarnings: warnings.length > 0 ? warnings : undefined,
+                failedBlocks: failedBlocks.length > 0 ? failedBlocks : undefined,
                 activeTool: null,
                 streaming: false,
                 error: res.ok ? null : res.error || bi('调用失败', 'Execution failed'),
@@ -651,14 +678,23 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
         )
       );
     } catch (err) {
+      const partialAfter = useProjectStore.getState().project;
       setMessages((prev) =>
         prev.map((m) =>
           m.id === reqId
-            ? { ...m, streaming: false, activeTool: null, error: String(err) }
+            ? {
+                ...m,
+                beforeProject: turnBeforeProject,
+                afterProject: partialAfter,
+                streaming: false,
+                activeTool: null,
+                error: String(err),
+              }
             : m
         )
       );
     } finally {
+      useProjectStore.getState().endHistoryBatch();
       activeRequestIdRef.current = null;
       setBusy(false);
     }
@@ -772,6 +808,8 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
       };
     };
 
+    const turnBeforeProject = useProjectStore.getState().project;
+    useProjectStore.getState().beginHistoryBatch();
     try {
       for (let round = 0; round < 8; round++) {
         const res = await callOnce(historyPayload);
@@ -870,6 +908,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
         );
       }
 
+      const turnAfterProject = useProjectStore.getState().project;
       setMessages((prev) =>
         prev.map((m) =>
           m.id === reqId
@@ -878,6 +917,8 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                 content: finalReply || bi('已完成全部工具调用。', 'Completed all tool calls.'),
                 reasoning: finalReasoning,
                 actions: allExecuted.length > 0 ? allExecuted : undefined,
+                beforeProject: turnBeforeProject,
+                afterProject: turnAfterProject,
                 reviewFrames: collectedFrames.length > 0 ? collectedFrames : undefined,
                 activeTool: null,
                 streaming: false,
@@ -892,6 +933,8 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
             ? {
                 ...m,
                 actions: allExecuted.length > 0 ? allExecuted : undefined,
+                beforeProject: turnBeforeProject,
+                afterProject: useProjectStore.getState().project,
                 reviewFrames: collectedFrames.length > 0 ? collectedFrames : undefined,
                 activeTool: null,
                 streaming: false,
@@ -901,6 +944,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
         )
       );
     } finally {
+      useProjectStore.getState().endHistoryBatch();
       abortControllerRef.current = null;
       setBusy(false);
     }
@@ -976,7 +1020,9 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
       return;
     }
 
+    const beforeProject = useProjectStore.getState().project;
     const res = executeAgentCommand(parsed);
+    const afterProject = useProjectStore.getState().project;
     showToast(res.ok ? 'success' : 'info', res.message);
     setMessages((prev) => [
       ...prev,
@@ -987,6 +1033,8 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
         providerLabel: bi('离线规则', 'Offline'),
         content: res.message,
         actions: [{ tool: parsed.tool, ok: res.ok, message: res.message }],
+        beforeProject,
+        afterProject,
       },
     ]);
   };
@@ -1537,17 +1585,44 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                           <Wrench className="w-3 h-3" />
                           {bi('已执行时间轴操作', 'Timeline actions executed')}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            undo();
-                            showToast('info', bi('已撤销上一步操作', 'Undid last edit'));
-                          }}
-                          className="text-[10px] text-zinc-400 hover:text-zinc-100 flex items-center gap-0.5"
-                        >
-                          <Undo2 className="w-2.5 h-2.5" />
-                          {bi('撤销', 'Undo')}
-                        </button>
+                        {msg.beforeProject &&
+                          msg.afterProject &&
+                          msg.beforeProject !== msg.afterProject && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const snap = msg.beforeProject!;
+                                // 若 AI 修改后未再做过任何编辑：直接标准单步撤销（本轮已合并为一条历史，栈一致性最好）
+                                if (useProjectStore.getState().project === msg.afterProject) {
+                                  undo();
+                                  showToast(
+                                    'info',
+                                    bi('已撤销本轮 AI 修改（可 Ctrl+Y 重做）', 'Undid this AI turn (Ctrl+Y to redo)')
+                                  );
+                                  return;
+                                }
+                                // 若用户随后又手动改过工程：明确确认后再回退到本轮前快照
+                                if (
+                                  window.confirm(
+                                    bi(
+                                      '本次 AI 执行后你又做了其他修改，撤销本轮 AI 修改会一并回退后续修改（可按 Ctrl+Y 恢复），是否继续？',
+                                      'You made further edits after this AI turn. Undoing it will also revert those later edits (Ctrl+Y to redo). Continue?'
+                                    )
+                                  )
+                                ) {
+                                  restoreProjectSnapshot(snap);
+                                  showToast(
+                                    'info',
+                                    bi('已回退至本轮 AI 修改前的状态', 'Restored project to before this AI turn')
+                                  );
+                                }
+                              }}
+                              className="text-[10px] text-zinc-400 hover:text-zinc-100 flex items-center gap-0.5"
+                            >
+                              <Undo2 className="w-2.5 h-2.5" />
+                              {bi('撤销本轮', 'Undo turn')}
+                            </button>
+                          )}
                       </div>
                       <div className="flex flex-wrap gap-1">
                         {msg.actions.map((act, idx) => (
@@ -1564,6 +1639,40 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                           </span>
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {msg.actionWarnings && msg.actionWarnings.length > 0 && (
+                    <div className="p-2.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 space-y-1.5">
+                      <div className="flex items-center gap-1.5 font-medium">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {bi(
+                            `${msg.actionWarnings.length} 段指令格式异常未执行`,
+                            `${msg.actionWarnings.length} malformed action block(s) skipped`
+                          )}
+                        </span>
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5 text-[10px] text-amber-200/85 break-all">
+                        {msg.actionWarnings.slice(0, 3).map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          const blocks = msg.failedBlocks?.length ? msg.failedBlocks : msg.actionWarnings || [];
+                          const repairPrompt =
+                            '刚才你输出的以下 louisflow-actions 代码块因 JSON 格式错误或缺少合法 tool 字段未能执行：\n' +
+                            blocks.map((b, i) => `#${i + 1}:\n${b}`).join('\n\n') +
+                            '\n请修正为合法 JSON 数组（每个元素形如 {"tool":"工具名","args":{...}}），仅重新输出这些未执行动作的修正代码块，不要重复已成功执行的其他操作。';
+                          void handleSend(repairPrompt);
+                        }}
+                        className="mt-1 px-2 py-1 rounded bg-amber-400 text-[#09090b] text-[10px] font-semibold hover:bg-amber-300 disabled:opacity-50"
+                      >
+                        {bi('让 AI 修复重试', 'Ask AI to Fix & Retry')}
+                      </button>
                     </div>
                   )}
 

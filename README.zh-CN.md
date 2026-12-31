@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>v0.4.0</strong> · 基于 <strong>Tauri v2（Rust）+ React 19 + TypeScript + Tailwind CSS v4</strong> 构建的跨平台（<strong>Windows / macOS / Linux</strong>）本地离线桌面视频剪辑与多路录制工作室。
+  <strong>v0.5.5</strong> · 基于 <strong>Tauri v2（Rust）+ React 19 + TypeScript + Tailwind CSS v4</strong> 构建的跨平台（<strong>Windows / macOS / Linux</strong>）本地离线桌面视频剪辑与多路录制工作室。
 </p>
 
 <p align="center">
@@ -86,7 +86,7 @@
 
 | 组件 | 要求 / 当前版本 | 说明 |
 | :--- | :--- | :--- |
-| 操作系统 | Windows 10 / 11 (x64) | 需内置 Microsoft Edge WebView2 |
+| 操作系统 | Windows 10 / 11 (x64) · macOS · Linux | Windows 需内置 Edge WebView2；macOS 使用 WKWebView；Linux 使用 WebKitGTK |
 | Node.js / pnpm | Node.js `20+` / pnpm `9+` | 前端构建与 Tauri CLI 调度 |
 | Rust 工具链 | Rust stable（Edition `2021`） | 编译 Tauri v2 原生后端 |
 | **FFmpeg** | **FFmpeg 6.x / 7.x / 8.x / 9.1** | 已实测兼容 **`ffmpeg-9.1-essentials_build`**（已移除废弃的 `-vsync` 与 `-filter_complex_script`） |

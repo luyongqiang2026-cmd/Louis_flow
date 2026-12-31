@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>v0.4.0</strong> · A local, offline-first cross-platform (<strong>Windows / macOS / Linux</strong>) desktop video editor and multi-track recording studio built with <strong>Tauri v2 (Rust) + React 19 + TypeScript + Tailwind CSS v4</strong>.
+  <strong>v0.5.5</strong> · A local, offline-first cross-platform (<strong>Windows / macOS / Linux</strong>) desktop video editor and multi-track recording studio built with <strong>Tauri v2 (Rust) + React 19 + TypeScript + Tailwind CSS v4</strong>.
 </p>
 
 <p align="center">
@@ -85,7 +85,7 @@ Automatically probes GPU model, VRAM, NVIDIA CUDA support, local Python/FaceFusi
 
 | Component | Requirement / Verified Version | Notes |
 | :--- | :--- | :--- |
-| Operating System | Windows 10 / 11 (x64) | Requires Microsoft Edge WebView2 |
+| Operating System | Windows 10 / 11 (x64) · macOS · Linux | WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux |
 | Node.js / pnpm | Node.js `20+` / pnpm `9+` | Frontend build and Tauri CLI orchestration |
 | Rust Toolchain | Rust stable (Edition `2021`) | Compiles the Tauri v2 native backend |
 | **FFmpeg** | **FFmpeg 6.x / 7.x / 8.x / 9.1** | Verified with **`ffmpeg-9.1-essentials_build`** (deprecated `-vsync` & `-filter_complex_script` removed) |

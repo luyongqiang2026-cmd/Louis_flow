@@ -4,7 +4,10 @@ import { Keyboard, RotateCcw, X } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
 import {
   SHORTCUT_DEFS,
+  collectShortcutConflicts,
+  findShortcutConflict,
   formatKeyEventCombo,
+  formatShortcutLabel,
   loadCustomShortcuts,
   saveCustomShortcuts,
   type ShortcutActionId,
@@ -25,6 +28,8 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
   const { bi } = useI18n();
   const [overrides, setOverrides] = useState<ShortcutMap>(() => loadCustomShortcuts());
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
+  const [conflictError, setConflictError] = useState<string | null>(null);
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
 
   useEffect(() => {
     if (!open || !recordingId) return;
@@ -33,18 +38,37 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
       e.stopPropagation();
       if (e.key === 'Escape') {
         setRecordingId(null);
+        setConflictError(null);
         return;
       }
       const combo = formatKeyEventCombo(e);
       if (!combo) return;
+      // 改键前先做冲突与内置保留键检查，避免保存后按键被其他分支遮蔽导致静默失效
+      const conflict = findShortcutConflict(combo, recordingId, overrides);
+      if (conflict) {
+        const desc = bi(conflict.zh, conflict.en);
+        setConflictError(
+          conflict.kind === 'reserved'
+            ? bi(
+                `「${combo}」是内置快捷键（${desc}），不可绑定。请换一组键，或按 Esc 取消。`,
+                `"${combo}" is reserved for a built-in shortcut (${desc}). Choose another combo or press Esc.`
+              )
+            : bi(
+                `「${combo}」已被「${desc}」占用，请换一组键，或按 Esc 取消。`,
+                `"${combo}" is already assigned to "${desc}". Choose another combo or press Esc.`
+              )
+        );
+        return;
+      }
       const next: ShortcutMap = { ...overrides, [recordingId]: combo };
       setOverrides(next);
       saveCustomShortcuts(next);
       setRecordingId(null);
+      setConflictError(null);
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, recordingId, overrides]);
+  }, [open, recordingId, overrides, bi]);
 
   if (!open) return null;
 
@@ -55,11 +79,13 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
   ];
 
   const hasOverrides = Object.keys(overrides).length > 0;
+  const existingConflicts = collectShortcutConflicts(overrides);
 
   return (
     <div
       onClick={() => {
         setRecordingId(null);
+        setConflictError(null);
         onClose();
       }}
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-4"
@@ -82,6 +108,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                   setOverrides({});
                   saveCustomShortcuts({});
                   setRecordingId(null);
+                  setConflictError(null);
                 }}
                 className="px-2 py-1 rounded text-[10px] text-zinc-300 hover:text-white hover:bg-[#27272c] flex items-center gap-1"
                 title={bi('恢复全部默认快捷键', 'Reset all shortcuts to default')}
@@ -91,7 +118,11 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
               </button>
             )}
             <button
-              onClick={onClose}
+              onClick={() => {
+                setRecordingId(null);
+                setConflictError(null);
+                onClose();
+              }}
               className="p-1 rounded text-zinc-400 hover:text-white hover:bg-[#27272c]"
             >
               <X className="w-4 h-4" />
@@ -102,10 +133,25 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
         <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
           <p className="text-[11px] text-zinc-400">
             {bi(
-              '点击右侧键位并按下新组合键即可改键（Esc 取消录制）。',
-              'Click any key badge and press a new shortcut to remap (Esc cancels).'
+              '点击右侧键位并按下新组合键即可改键（Esc 取消录制）。J/K/L、Delete 等内置快捷键已保留不可占用。',
+              'Click a key badge to remap (Esc cancels). Built-in shortcuts like J/K/L and Delete are protected.'
             )}
           </p>
+
+          {conflictError && (
+            <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-200">
+              {conflictError}
+            </div>
+          )}
+
+          {existingConflicts.length > 0 && (
+            <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+              {bi(
+                '检测到现有快捷键存在冲突或占用了内置键位，点击右上角「恢复默认」可一键修复。',
+                'Existing shortcut overrides conflict with other actions or reserved keys. Use Reset above to fix.'
+              )}
+            </div>
+          )}
 
           {groups.map((g) => (
             <div key={g.id} className="space-y-1.5">
@@ -124,7 +170,10 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                     >
                       <span className="text-zinc-300">{bi(def.zh, def.en)}</span>
                       <button
-                        onClick={() => setRecordingId(isRec ? null : def.id)}
+                        onClick={() => {
+                          setRecordingId(isRec ? null : def.id);
+                          setConflictError(null);
+                        }}
                         className={`px-2 py-0.5 rounded border font-mono text-[11px] transition ${
                           isRec
                             ? 'bg-indigo-500/30 border-indigo-400 text-indigo-100 animate-pulse'
@@ -133,7 +182,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                               : 'bg-[#23232a] border-[#34343e] text-zinc-100 hover:border-indigo-400/60'
                         }`}
                       >
-                        {isRec ? bi('请按键…', 'Press key…') : val}
+                        {isRec ? bi('请按键…', 'Press key…') : formatShortcutLabel(val, isMac)}
                       </button>
                     </div>
                   );

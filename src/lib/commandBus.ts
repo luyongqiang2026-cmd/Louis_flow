@@ -1171,15 +1171,24 @@ export interface ExecutedActionRecord {
 export async function extractAndRunActionBlocksAsync(replyText: string): Promise<{
   cleanText: string;
   actions: ExecutedActionRecord[];
+  /** 解析失败的代码块警告信息（供界面显式提示，不再静默吞错） */
+  warnings: string[];
+  /** 解析失败的原始片段（截断后），供「让 AI 修复重试」直接引用 */
+  failedBlocks: string[];
 }> {
   const actions: ExecutedActionRecord[] = [];
+  const warnings: string[] = [];
+  const failedBlocks: string[] = [];
   const payloads: AgentCommandPayload[] = [];
+  let blockIdx = 0;
   const regex = /```louisflow-actions\s*([\s\S]*?)```/gi;
   const cleanText = replyText
     .replace(regex, (_match, rawJson: string) => {
+      blockIdx += 1;
       try {
         const parsed = JSON.parse(rawJson.trim());
         const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+        let validCount = 0;
         for (const item of items) {
           if (
             item &&
@@ -1188,10 +1197,20 @@ export async function extractAndRunActionBlocksAsync(replyText: string): Promise
             typeof (item as { tool: unknown }).tool === 'string'
           ) {
             payloads.push(item as AgentCommandPayload);
+            validCount += 1;
           }
         }
-      } catch {
-        // 忽略格式不完整的动作块
+        if (items.length > 0 && validCount === 0) {
+          const snippet = rawJson.trim().slice(0, 1200);
+          failedBlocks.push(snippet);
+          warnings.push(`动作块 #${blockIdx} 中没有包含合法 tool 字段的指令`);
+        }
+      } catch (err) {
+        const snippet = rawJson.trim().slice(0, 1200);
+        failedBlocks.push(snippet);
+        warnings.push(
+          `动作块 #${blockIdx} JSON 解析失败（${err instanceof Error ? err.message : String(err)}）：${snippet.slice(0, 120)}${snippet.length > 120 ? '…' : ''}`
+        );
       }
       return '';
     })
@@ -1202,18 +1221,24 @@ export async function extractAndRunActionBlocksAsync(replyText: string): Promise
     actions.push({ tool: payload.tool, ok: res.ok, message: res.message });
   }
 
-  return { cleanText, actions };
+  return { cleanText, actions, warnings, failedBlocks };
 }
 
 /** 兼容同步调用（仅执行同步命令） */
 export function extractAndRunActionBlocks(replyText: string): {
   cleanText: string;
   actions: ExecutedActionRecord[];
+  warnings: string[];
+  failedBlocks: string[];
 } {
   const actions: ExecutedActionRecord[] = [];
+  const warnings: string[] = [];
+  const failedBlocks: string[] = [];
+  let blockIdx = 0;
   const regex = /```louisflow-actions\s*([\s\S]*?)```/gi;
   const cleanText = replyText
     .replace(regex, (_match, rawJson: string) => {
+      blockIdx += 1;
       try {
         const parsed = JSON.parse(rawJson.trim());
         const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
@@ -1229,11 +1254,15 @@ export function extractAndRunActionBlocks(replyText: string): {
             actions.push({ tool: payload.tool, ok: res.ok, message: res.message });
           }
         }
-      } catch {
-        // 忽略格式不完整的动作块
+      } catch (err) {
+        const snippet = rawJson.trim().slice(0, 1200);
+        failedBlocks.push(snippet);
+        warnings.push(
+          `动作块 #${blockIdx} JSON 解析失败（${err instanceof Error ? err.message : String(err)}）`
+        );
       }
       return '';
     })
     .trim();
-  return { cleanText, actions };
+  return { cleanText, actions, warnings, failedBlocks };
 }
