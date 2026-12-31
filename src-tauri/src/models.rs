@@ -25,6 +25,116 @@ pub enum AspectRatio {
 }
 
 /// 工程元信息与输出画幅规格
+/// 画布包装与录屏演示外观配置（背景 / 留白 / 圆角 / 阴影 / 样机外框 / 光标与点击波纹）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasStyleConfig {
+    /// 背景类型："none" | "solid" | "gradient"
+    #[serde(default = "default_bg_type")]
+    pub background_type: String,
+    /// 主背景色（#RRGGBB）
+    #[serde(default = "default_bg_start")]
+    pub background_start: String,
+    /// 渐变副色（#RRGGBB，background_type == "gradient" 时生效）
+    #[serde(default = "default_bg_end")]
+    pub background_end: String,
+    /// 渐变角度（度，0..360）
+    #[serde(default = "default_bg_angle")]
+    pub background_angle: f32,
+    /// 四周留白比例（0.0 ~ 0.16）
+    #[serde(default)]
+    pub padding: f32,
+    /// 主画面圆角像素（0 ~ 48，基于 1920 宽按比例缩放）
+    #[serde(default)]
+    pub corner_radius: u32,
+    /// 是否绘制柔和外阴影
+    #[serde(default)]
+    pub shadow: bool,
+    /// 阴影强度（0.0 ~ 1.0）
+    #[serde(default = "default_shadow_opacity")]
+    pub shadow_opacity: f32,
+    /// 设备/窗口样机外框："none" | "macos" | "browser"
+    #[serde(default = "default_frame_style")]
+    pub frame_style: String,
+    /// 样机窗口标题（如 "LouisFlow Demo"）
+    #[serde(default)]
+    pub frame_title: Option<String>,
+    /// 光标显示模式："hidden" | "default" | "highlight"
+    #[serde(default = "default_cursor_style")]
+    pub cursor_style: String,
+    /// 是否绘制点击波纹扩散动画
+    #[serde(default)]
+    pub click_ripple: bool,
+    /// 暗角强度（0.0 ~ 1.0）
+    #[serde(default)]
+    pub vignette: f32,
+    /// 胶片质感颗粒强度（0.0 ~ 1.0）
+    #[serde(default)]
+    pub grain: f32,
+    /// 导出时按点击时刻合成清脆鼠标点击音效
+    #[serde(default)]
+    pub click_sfx: bool,
+    /// 导出时按按键提示时刻合成键盘敲击音效
+    #[serde(default)]
+    pub key_sfx: bool,
+}
+
+fn default_bg_type() -> String {
+    "none".to_string()
+}
+fn default_bg_start() -> String {
+    "#0f172a".to_string()
+}
+fn default_bg_end() -> String {
+    "#1e1b4b".to_string()
+}
+fn default_bg_angle() -> f32 {
+    135.0
+}
+fn default_shadow_opacity() -> f32 {
+    0.45
+}
+fn default_frame_style() -> String {
+    "none".to_string()
+}
+fn default_cursor_style() -> String {
+    "hidden".to_string()
+}
+
+impl Default for CanvasStyleConfig {
+    fn default() -> Self {
+        Self {
+            background_type: default_bg_type(),
+            background_start: default_bg_start(),
+            background_end: default_bg_end(),
+            background_angle: default_bg_angle(),
+            padding: 0.0,
+            corner_radius: 0,
+            shadow: false,
+            shadow_opacity: default_shadow_opacity(),
+            frame_style: default_frame_style(),
+            frame_title: None,
+            cursor_style: default_cursor_style(),
+            click_ripple: false,
+            vignette: 0.0,
+            grain: 0.0,
+            click_sfx: false,
+            key_sfx: false,
+        }
+    }
+}
+
+impl CanvasStyleConfig {
+    /// 是否启用了画布包装（留白 / 背景 / 圆角 / 阴影 / 样机框）；未启用时导出走零开销直通路径
+    pub fn has_framing(&self) -> bool {
+        self.background_type != "none"
+            || self.padding > 0.002
+            || self.corner_radius > 0
+            || self.shadow
+            || self.frame_style != "none"
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectMeta {
@@ -38,6 +148,9 @@ pub struct ProjectMeta {
     /// 是否在视频顶部渲染章节进度条
     #[serde(default)]
     pub show_chapter_bar: bool,
+    /// 可选画布包装与演示外观配置（缺省时不改变旧工程画面与导出）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_style: Option<CanvasStyleConfig>,
 }
 
 /// 页间转场效果类型

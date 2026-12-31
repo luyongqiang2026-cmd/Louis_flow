@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use std::time::Instant;
 
 use crate::error::AppResult;
@@ -61,6 +61,23 @@ mod win_pointer {
     pub const SM_CXSCREEN: i32 = 0;
     pub const SM_CYSCREEN: i32 = 1;
     pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    const WH_MOUSE_LL: i32 = 14;
+    const WM_LBUTTONDOWN: usize = 0x0201;
+    const WM_RBUTTONDOWN: usize = 0x0204;
+    const WM_QUIT: u32 = 0x0012;
+
+    static PENDING_LCLICK: AtomicBool = AtomicBool::new(false);
+    static PENDING_RCLICK: AtomicBool = AtomicBool::new(false);
+
+    #[repr(C)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: Point,
+    }
 
     #[link(name = "user32")]
     extern "system" {
@@ -69,6 +86,67 @@ mod win_pointer {
         pub fn GetSystemMetrics(n_index: i32) -> i32;
         pub fn MonitorFromPoint(pt: Point, dw_flags: u32) -> isize;
         pub fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MonitorInfo) -> i32;
+        fn SetWindowsHookExW(
+            id_hook: i32,
+            lpfn: extern "system" fn(i32, usize, isize) -> isize,
+            hmod: isize,
+            dw_thread_id: u32,
+        ) -> isize;
+        fn CallNextHookEx(hhk: isize, n_code: i32, w_param: usize, l_param: isize) -> isize;
+        fn UnhookWindowsHookEx(hhk: isize) -> i32;
+        fn GetMessageW(lp_msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
+        fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    extern "system" fn low_level_mouse_proc(n_code: i32, w_param: usize, l_param: isize) -> isize {
+        if n_code >= 0 {
+            if w_param == WM_LBUTTONDOWN {
+                PENDING_LCLICK.store(true, Ordering::Release);
+            } else if w_param == WM_RBUTTONDOWN {
+                PENDING_RCLICK.store(true, Ordering::Release);
+            }
+        }
+        unsafe { CallNextHookEx(0, n_code, w_param, l_param) }
+    }
+
+    /// 启动独立 WH_MOUSE_LL 消息泵线程，返回用于停止钩子的线程 ID
+    pub fn spawn_click_hook() -> Option<(u32, std::thread::JoinHandle<()>)> {
+        PENDING_LCLICK.store(false, Ordering::Release);
+        PENDING_RCLICK.store(false, Ordering::Release);
+        let (tx, rx) = std::sync::mpsc::channel::<Option<u32>>();
+        let handle = std::thread::spawn(move || unsafe {
+            let tid = GetCurrentThreadId();
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, low_level_mouse_proc, 0, 0);
+            if hook == 0 {
+                let _ = tx.send(None);
+                return;
+            }
+            let _ = tx.send(Some(tid));
+            let mut msg = std::mem::zeroed::<Msg>();
+            while GetMessageW(&mut msg, 0, 0, 0) > 0 {}
+            let _ = UnhookWindowsHookEx(hook);
+        });
+        match rx.recv() {
+            Ok(Some(tid)) => Some((tid, handle)),
+            _ => {
+                let _ = handle.join();
+                None
+            }
+        }
+    }
+
+    pub fn stop_click_hook(hook_handle: Option<(u32, std::thread::JoinHandle<()>)>) {
+        if let Some((tid, jh)) = hook_handle {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            }
+            let _ = jh.join();
+        }
     }
 
     pub fn sample_cursor_and_buttons() -> Option<(f32, f32, bool, bool)> {
@@ -124,9 +202,12 @@ mod win_pointer {
 
             let nx = ((pt.x as f32 - origin_x) / sw).clamp(0.0, 1.0);
             let ny = ((pt.y as f32 - origin_y) / sh).clamp(0.0, 1.0);
-            let l_down = (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000) != 0;
-            let r_down = (GetAsyncKeyState(VK_RBUTTON) as u16 & 0x8000) != 0;
-            Some((nx, ny, l_down, r_down))
+            let l_poll = (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000) != 0;
+            let r_poll = (GetAsyncKeyState(VK_RBUTTON) as u16 & 0x8000) != 0;
+            // 合并 WH_MOUSE_LL 边沿锁存，确保两帧之间完成的高速连击不丢失
+            let l_hook = PENDING_LCLICK.swap(false, Ordering::AcqRel);
+            let r_hook = PENDING_RCLICK.swap(false, Ordering::AcqRel);
+            Some((nx, ny, l_poll || l_hook, r_poll || r_hook))
         }
     }
 }
@@ -218,24 +299,164 @@ mod mac_pointer {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn sample_platform_cursor() -> Option<(f32, f32, bool, bool)> {
-    #[cfg(target_os = "windows")]
-    {
-        win_pointer::sample_cursor_and_buttons()
+#[cfg(target_os = "linux")]
+mod linux_pointer {
+    use std::ffi::{c_char, c_int, c_uint, c_void, CString};
+
+    const RTLD_LAZY: c_int = 1;
+    const BUTTON1_MASK: c_uint = 1 << 8;
+    const BUTTON3_MASK: c_uint = 1 << 10;
+
+    extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
     }
-    #[cfg(target_os = "macos")]
-    {
-        mac_pointer::sample_cursor_and_buttons()
+
+    type XOpenDisplayFn = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+    type XCloseDisplayFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type XDefaultScreenFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type XDefaultRootWindowFn = unsafe extern "C" fn(*mut c_void) -> usize;
+    type XDisplayWidthFn = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+    type XDisplayHeightFn = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+    type XQueryPointerFn = unsafe extern "C" fn(
+        *mut c_void,
+        usize,
+        *mut usize,
+        *mut usize,
+        *mut c_int,
+        *mut c_int,
+        *mut c_int,
+        *mut c_int,
+        *mut c_uint,
+    ) -> c_int;
+
+    /// 轻量级 X11 会话句柄（仅在录制期间打开一次连接，Wayland 或无 DISPLAY 时自动回退为 None）
+    pub struct X11Session {
+        lib: *mut c_void,
+        display: *mut c_void,
+        root: usize,
+        width: f32,
+        height: f32,
+        close_fn: XCloseDisplayFn,
+        query_fn: XQueryPointerFn,
+    }
+
+    unsafe impl Send for X11Session {}
+
+    impl X11Session {
+        pub fn open() -> Option<Self> {
+            // Wayland 下 XQueryPointer 仅对 XWayland 窗口有效且经常拿不到全局指针，若检测到纯 Wayland 仍允许尝试 XWayland
+            if std::env::var_os("DISPLAY").is_none() {
+                return None;
+            }
+            unsafe {
+                let lib_name = CString::new("libX11.so.6").ok()?;
+                let lib = dlopen(lib_name.as_ptr(), RTLD_LAZY);
+                if lib.is_null() {
+                    return None;
+                }
+                let sym = |name: &str| -> *mut c_void {
+                    CString::new(name)
+                        .ok()
+                        .map(|c| dlsym(lib, c.as_ptr()))
+                        .unwrap_or(std::ptr::null_mut())
+                };
+                let open_p = sym("XOpenDisplay");
+                let close_p = sym("XCloseDisplay");
+                let def_screen_p = sym("XDefaultScreen");
+                let root_p = sym("XDefaultRootWindow");
+                let w_p = sym("XDisplayWidth");
+                let h_p = sym("XDisplayHeight");
+                let q_p = sym("XQueryPointer");
+                if [open_p, close_p, def_screen_p, root_p, w_p, h_p, q_p]
+                    .iter()
+                    .any(|p| p.is_null())
+                {
+                    dlclose(lib);
+                    return None;
+                }
+                let open_fn: XOpenDisplayFn = std::mem::transmute(open_p);
+                let close_fn: XCloseDisplayFn = std::mem::transmute(close_p);
+                let def_screen_fn: XDefaultScreenFn = std::mem::transmute(def_screen_p);
+                let root_fn: XDefaultRootWindowFn = std::mem::transmute(root_p);
+                let w_fn: XDisplayWidthFn = std::mem::transmute(w_p);
+                let h_fn: XDisplayHeightFn = std::mem::transmute(h_p);
+                let query_fn: XQueryPointerFn = std::mem::transmute(q_p);
+
+                let display = open_fn(std::ptr::null());
+                if display.is_null() {
+                    dlclose(lib);
+                    return None;
+                }
+                let screen = def_screen_fn(display);
+                let root = root_fn(display);
+                let width = w_fn(display, screen).max(1) as f32;
+                let height = h_fn(display, screen).max(1) as f32;
+                Some(Self {
+                    lib,
+                    display,
+                    root,
+                    width,
+                    height,
+                    close_fn,
+                    query_fn,
+                })
+            }
+        }
+
+        pub fn sample(&self) -> Option<(f32, f32, bool, bool)> {
+            unsafe {
+                let mut root_ret = 0usize;
+                let mut child_ret = 0usize;
+                let mut rx = 0i32;
+                let mut ry = 0i32;
+                let mut wx = 0i32;
+                let mut wy = 0i32;
+                let mut mask = 0u32;
+                let ok = (self.query_fn)(
+                    self.display,
+                    self.root,
+                    &mut root_ret,
+                    &mut child_ret,
+                    &mut rx,
+                    &mut ry,
+                    &mut wx,
+                    &mut wy,
+                    &mut mask,
+                );
+                if ok == 0 {
+                    return None;
+                }
+                let nx = (rx as f32 / self.width).clamp(0.0, 1.0);
+                let ny = (ry as f32 / self.height).clamp(0.0, 1.0);
+                Some((nx, ny, (mask & BUTTON1_MASK) != 0, (mask & BUTTON3_MASK) != 0))
+            }
+        }
+    }
+
+    impl Drop for X11Session {
+        fn drop(&mut self) {
+            unsafe {
+                (self.close_fn)(self.display);
+                dlclose(self.lib);
+            }
+        }
     }
 }
 
-/// 启动指定录制会话的指针与点击采集（支持 Windows Win32 与 macOS CoreGraphics）
+/// 启动指定录制会话的指针与点击采集（支持 Windows Win32+WH_MOUSE_LL、macOS CoreGraphics 与 Linux X11）
 pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool> {
     stop_and_save(None);
 
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
+        #[cfg(target_os = "linux")]
+        let x11_session = match linux_pointer::X11Session::open() {
+            Some(s) => s,
+            None => return Ok(false),
+        };
+
         let stop_flag = Arc::new(AtomicBool::new(false));
         let events: Arc<Mutex<Vec<PointerEventRecord>>> =
             Arc::new(Mutex::new(Vec::with_capacity(512)));
@@ -244,6 +465,9 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
         let start_time = Instant::now();
 
         let join_handle = std::thread::spawn(move || {
+            #[cfg(target_os = "windows")]
+            let click_hook = win_pointer::spawn_click_hook();
+
             let mut prev_l = false;
             let mut prev_r = false;
             let mut last_move_ms: u64 = 0;
@@ -252,7 +476,21 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
 
             while !flag_clone.load(Ordering::Relaxed) {
                 let elapsed_ms = start_time.elapsed().as_millis() as u64;
-                if let Some((nx, ny, l_down, r_down)) = sample_platform_cursor() {
+                let sample = {
+                    #[cfg(target_os = "windows")]
+                    {
+                        win_pointer::sample_cursor_and_buttons()
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        mac_pointer::sample_cursor_and_buttons()
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        x11_session.sample()
+                    }
+                };
+                if let Some((nx, ny, l_down, r_down)) = sample {
                     if let Ok(mut list) = events_clone.lock() {
                         // 上升沿触发点击记录
                         if l_down && !prev_l {
@@ -300,6 +538,9 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
                 std::thread::sleep(std::time::Duration::from_millis(16));
             }
 
+            #[cfg(target_os = "windows")]
+            win_pointer::stop_click_hook(click_hook);
+
             if let Ok(list) = events_clone.lock() {
                 if let Ok(json) = serde_json::to_string(&*list) {
                     let _ = fs::write(&out_path, json);
@@ -318,7 +559,11 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
         Ok(true)
     }
 
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    #[cfg(all(
+        not(target_os = "windows"),
+        not(target_os = "macos"),
+        not(target_os = "linux")
+    ))]
     {
         let _ = (session_id, out_path);
         Ok(false)

@@ -62,6 +62,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const { bi, locale } = useI18n();
   const project = useProjectStore((s) => s.project);
   const playheadMs = useProjectStore((s) => s.playheadMs);
+  const hoverPreviewMs = useProjectStore((s) => s.hoverPreviewMs);
   const pxPerSecond = useProjectStore((s) => s.pxPerSecond);
   const selection = useProjectStore((s) => s.selection);
   const snapEnabled = useProjectStore((s) => s.snapEnabled);
@@ -70,6 +71,8 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const exportRangeOutMs = useProjectStore((s) => s.exportRangeOutMs);
 
   const setPlayheadMs = useProjectStore((s) => s.setPlayheadMs);
+  const setHoverPreviewMs = useProjectStore((s) => s.setHoverPreviewMs);
+  const deleteKeyHint = useProjectStore((s) => s.deleteKeyHint);
   const setPxPerSecond = useProjectStore((s) => s.setPxPerSecond);
   const setSelection = useProjectStore((s) => s.setSelection);
   const toggleSnap = useProjectStore((s) => s.toggleSnap);
@@ -254,14 +257,39 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     setPlayheadMs(Math.max(0, pxToMs(x)));
   };
 
+  const hoverRafRef = useRef<number | null>(null);
+
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    setHoverPreviewMs(null);
     seekFromClientX(e.clientX);
   };
 
   const handleRulerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.buttons !== 1) return;
-    seekFromClientX(e.clientX);
+    if (e.buttons === 1) {
+      setHoverPreviewMs(null);
+      seekFromClientX(e.clientX);
+      return;
+    }
+    const clientX = e.clientX;
+    if (hoverRafRef.current !== null) return;
+    hoverRafRef.current = window.requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      const rect = scroller.getBoundingClientRect();
+      const x = clientX - rect.left + scroller.scrollLeft;
+      const ms = Math.max(0, Math.min(contentDurationMs || 0, pxToMs(x)));
+      setHoverPreviewMs(contentDurationMs > 0 ? ms : null);
+    });
+  };
+
+  const handleRulerPointerLeave = () => {
+    if (hoverRafRef.current !== null) {
+      window.cancelAnimationFrame(hoverRafRef.current);
+      hoverRafRef.current = null;
+    }
+    setHoverPreviewMs(null);
   };
 
   // 封面片头右边缘拖拽调整时长
@@ -963,8 +991,19 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             <div
               onPointerDown={handleRulerPointerDown}
               onPointerMove={handleRulerPointerMove}
+              onPointerLeave={handleRulerPointerLeave}
               className="h-7 border-b border-[#252529] bg-[#161618] relative cursor-ew-resize"
             >
+              {hoverPreviewMs !== null && (
+                <div
+                  style={{ left: msToPx(hoverPreviewMs) }}
+                  className="absolute top-0 bottom-0 w-px bg-sky-400/80 pointer-events-none z-20"
+                >
+                  <span className="absolute -top-0.5 left-1 text-[8px] px-1 rounded bg-sky-500/90 text-white tabular-nums whitespace-nowrap">
+                    {formatRulerTick(hoverPreviewMs)}
+                  </span>
+                </div>
+              )}
               {ticks.map((ms) => (
                 <div
                   key={ms}
@@ -1614,6 +1653,47 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                 );
               })}
             </div>
+
+            {/* 可编辑按键提示轨（仅当片段记录了 keyHints 时显示） */}
+            {spans.some((sp) => sp.kind === 'main' && (sp.clip?.keyHints?.length ?? 0) > 0) && (
+              <div className="h-6 border-t border-[#252529] bg-[#131317] relative shrink-0">
+                {spans.flatMap((sp) => {
+                  if (sp.kind !== 'main' || !sp.clip?.keyHints?.length) return [];
+                  const speed = Math.max(0.25, Math.min(4, sp.clip.speed ?? 1));
+                  const trimIn = sp.clip.trimInMs ?? 0;
+                  return sp.clip.keyHints.map((kh, idx) => {
+                    const localMs = (kh.timeMs - trimIn) / speed;
+                    if (localMs < 0 || localMs > sp.durationMs) return null;
+                    const tMs = sp.startMs + localMs;
+                    return (
+                      <div
+                        key={`${sp.id}-kh-${idx}-${kh.timeMs}`}
+                        style={{ left: msToPx(tMs) }}
+                        className="absolute top-0.5 flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-500/25 border border-violet-400/50 text-[9px] text-violet-100 whitespace-nowrap z-10 group"
+                      >
+                        <button
+                          onClick={() => setPlayheadMs(tMs)}
+                          className="font-mono hover:text-white"
+                          title={bi('跳转到该按键提示', 'Jump to shortcut hint')}
+                        >
+                          {kh.label}
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteKeyHint(sp.id, idx);
+                          }}
+                          className="text-violet-300/70 hover:text-rose-300 ml-0.5"
+                          title={bi('删除此按键提示', 'Remove hint')}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  });
+                })}
+              </div>
+            )}
 
             {/* 磁吸对齐参考竖线 */}
             {snapGuideMs !== null && (

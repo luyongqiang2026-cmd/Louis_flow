@@ -310,6 +310,11 @@ export const backend = {
     invoke<ExportCacheStats>('cmd_get_export_cache_stats'),
   clearExportCache: () =>
     invoke<number>('cmd_clear_export_cache'),
+  prerenderHeavySegments: (project: Project) =>
+    invoke<{ totalHeavy: number; cacheHits: number; newlyRendered: number }>(
+      'cmd_prerender_heavy_segments',
+      { project }
+    ),
   getAgentBridgeStatus: () =>
     invoke<AgentBridgeStatus>('cmd_agent_bridge_status'),
   toggleAgentBridge: (enabled: boolean, port?: number) =>

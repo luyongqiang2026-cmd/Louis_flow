@@ -19,6 +19,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 
+import { CANVAS_SCENE_PRESETS, resolveCanvasStyle } from '../lib/canvasPresets';
 import { MOTION_LABELS_I18N, TRANSITION_LABELS_I18N, useI18n } from '../lib/i18n';
 import {
   backend,
@@ -2049,6 +2050,242 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   </Suspense>
                 )}
               </div>
+
+              <div className="h-px bg-[#252529] my-1" />
+
+              {/* 画布包装与录屏演示外观（背景 / 留白 / 圆角 / 阴影 / 样机框 / 平滑光标与点击波纹） */}
+              {(() => {
+                const cs = resolveCanvasStyle(project.meta.canvasStyle);
+                const patchStyle = (patch: Partial<typeof cs>) =>
+                  updateMeta({ canvasStyle: { ...cs, ...patch } });
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-zinc-200">
+                        {bi('画布包装与光标效果', 'Canvas Framing & Cursor')}
+                      </span>
+                      {(cs.backgroundType !== 'none' || cs.padding > 0 || cs.frameStyle !== 'none' || cs.clickRipple || cs.cursorStyle !== 'hidden') && (
+                        <button
+                          onClick={() => updateMeta({ canvasStyle: null })}
+                          className="text-[10px] text-zinc-500 hover:text-zinc-300"
+                        >
+                          {bi('重置', 'Reset')}
+                        </button>
+                      )}
+                    </div>
+
+                    {/* 一键场景预设 */}
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {CANVAS_SCENE_PRESETS.map((preset) => {
+                        const isActive =
+                          cs.backgroundType === preset.style.backgroundType &&
+                          cs.frameStyle === preset.style.frameStyle &&
+                          cs.backgroundStart === preset.style.backgroundStart &&
+                          Math.abs(cs.padding - preset.style.padding) < 0.005;
+                        return (
+                          <button
+                            key={preset.id}
+                            onClick={() => updateMeta({ canvasStyle: { ...preset.style } })}
+                            className={`rounded-md p-1 border text-left transition ${
+                              isActive
+                                ? 'border-indigo-400 bg-indigo-500/10'
+                                : 'border-[#2a2a31] bg-[#131316] hover:border-[#3c3c46]'
+                            }`}
+                          >
+                            <div
+                              className="h-5 w-full rounded-sm mb-1 border border-white/10"
+                              style={{ background: preset.swatch }}
+                            />
+                            <div className="text-[10px] text-zinc-200 truncate text-center">
+                              {bi(preset.zh, preset.en)}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="space-y-1">
+                        <span className="text-[10px] text-zinc-400">{bi('背景类型', 'Backdrop')}</span>
+                        <select
+                          value={cs.backgroundType}
+                          onChange={(e) =>
+                            patchStyle({ backgroundType: e.target.value as typeof cs.backgroundType })
+                          }
+                          className="w-full bg-[#111113] border border-[#2e2e34] rounded px-1.5 py-1 text-[11px] outline-none"
+                        >
+                          <option value="none">{bi('无（原画）', 'None')}</option>
+                          <option value="solid">{bi('纯色', 'Solid')}</option>
+                          <option value="gradient">{bi('渐变色', 'Gradient')}</option>
+                        </select>
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[10px] text-zinc-400">{bi('样机外框', 'Frame Chrome')}</span>
+                        <select
+                          value={cs.frameStyle}
+                          onChange={(e) =>
+                            patchStyle({ frameStyle: e.target.value as typeof cs.frameStyle })
+                          }
+                          className="w-full bg-[#111113] border border-[#2e2e34] rounded px-1.5 py-1 text-[11px] outline-none"
+                        >
+                          <option value="none">{bi('无外框', 'None')}</option>
+                          <option value="macos">{bi('macOS 窗口', 'macOS Window')}</option>
+                          <option value="browser">{bi('浏览器样机', 'Browser')}</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    {cs.backgroundType !== 'none' && (
+                      <div className="flex items-center gap-2">
+                        <label className="flex items-center gap-1.5 flex-1 text-[10px] text-zinc-400">
+                          <input
+                            type="color"
+                            value={cs.backgroundStart}
+                            onChange={(e) => patchStyle({ backgroundStart: e.target.value })}
+                            className="w-6 h-5 rounded border border-[#2e2e34] bg-transparent cursor-pointer"
+                          />
+                          <span>{bi('主色', 'Start')}</span>
+                        </label>
+                        {cs.backgroundType === 'gradient' && (
+                          <label className="flex items-center gap-1.5 flex-1 text-[10px] text-zinc-400">
+                            <input
+                              type="color"
+                              value={cs.backgroundEnd}
+                              onChange={(e) => patchStyle({ backgroundEnd: e.target.value })}
+                              className="w-6 h-5 rounded border border-[#2e2e34] bg-transparent cursor-pointer"
+                            />
+                            <span>{bi('副色', 'End')}</span>
+                          </label>
+                        )}
+                      </div>
+                    )}
+
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>{bi('画面留白', 'Padding')}</span>
+                        <span className="tabular-nums">{Math.round(cs.padding * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={16}
+                        step={0.5}
+                        value={cs.padding * 100}
+                        onChange={(e) => patchStyle({ padding: Number(e.target.value) / 100 })}
+                        className="w-full accent-indigo-400"
+                      />
+                    </label>
+
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>{bi('圆角大小', 'Corner Radius')}</span>
+                        <span className="tabular-nums">{cs.cornerRadius}px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={48}
+                        step={2}
+                        value={cs.cornerRadius}
+                        onChange={(e) => patchStyle({ cornerRadius: Number(e.target.value) })}
+                        className="w-full accent-indigo-400"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer select-none">
+                      <span>{bi('柔和外阴影', 'Drop Shadow')}</span>
+                      <input
+                        type="checkbox"
+                        checked={cs.shadow}
+                        onChange={(e) => patchStyle({ shadow: e.target.checked })}
+                        className="accent-indigo-400 w-3.5 h-3.5"
+                      />
+                    </label>
+
+                    <div className="h-px bg-[#252529]" />
+
+                    <label className="space-y-1 block">
+                      <span className="text-[10px] text-zinc-400">{bi('平滑光标重绘（需录屏轨迹）', 'Smoothed Cursor Overlay')}</span>
+                      <select
+                        value={cs.cursorStyle}
+                        onChange={(e) =>
+                          patchStyle({ cursorStyle: e.target.value as typeof cs.cursorStyle })
+                        }
+                        className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-[11px] outline-none"
+                      >
+                        <option value="hidden">{bi('隐藏（保留原录屏光标）', 'Off (keep raw cursor)')}</option>
+                        <option value="default">{bi('矢量平滑光标', 'Smooth Vector Cursor')}</option>
+                        <option value="highlight">{bi('高亮光圈光标', 'Spotlight Halo Cursor')}</option>
+                      </select>
+                    </label>
+
+                    <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer select-none">
+                      <span>{bi('点击波纹扩散动画', 'Click Ripple Feedback')}</span>
+                      <input
+                        type="checkbox"
+                        checked={cs.clickRipple}
+                        onChange={(e) => patchStyle({ clickRipple: e.target.checked })}
+                        className="accent-indigo-400 w-3.5 h-3.5"
+                      />
+                    </label>
+
+                    <div className="h-px bg-[#252529]" />
+
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>{bi('镜头暗角', 'Vignette')}</span>
+                        <span className="tabular-nums">{Math.round((cs.vignette ?? 0) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={Math.round((cs.vignette ?? 0) * 100)}
+                        onChange={(e) => patchStyle({ vignette: Number(e.target.value) / 100 })}
+                        className="w-full accent-indigo-400"
+                      />
+                    </label>
+
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>{bi('胶片颗粒质感', 'Film Grain')}</span>
+                        <span className="tabular-nums">{Math.round((cs.grain ?? 0) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={Math.round((cs.grain ?? 0) * 100)}
+                        onChange={(e) => patchStyle({ grain: Number(e.target.value) / 100 })}
+                        className="w-full accent-indigo-400"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                      <label className="flex items-center justify-between gap-1 text-[10px] text-zinc-300 cursor-pointer select-none">
+                        <span>{bi('点击音效', 'Click SFX')}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(cs.clickSfx)}
+                          onChange={(e) => patchStyle({ clickSfx: e.target.checked })}
+                          className="accent-indigo-400 w-3.5 h-3.5"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-1 text-[10px] text-zinc-300 cursor-pointer select-none">
+                        <span>{bi('敲击音效', 'Key SFX')}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(cs.keySfx)}
+                          onChange={(e) => patchStyle({ keySfx: e.target.checked })}
+                          className="accent-indigo-400 w-3.5 h-3.5"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </>
         )}

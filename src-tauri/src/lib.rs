@@ -871,6 +871,14 @@ async fn cmd_export_video(app: AppHandle, request: ExportRequest) -> AppResult<S
     render_engine::export_project_video(app, request).await
 }
 
+/// 编辑间隙后台低优先级预渲染耗时片段（复用 export_cache）
+#[tauri::command]
+async fn cmd_prerender_heavy_segments(
+    project: Project,
+) -> AppResult<render_engine::PrerenderStatus> {
+    render_engine::prerender_heavy_segments(project).await
+}
+
 /// 取消一个进行中的后台长任务（视频导出 / 离线语音识别 / TTS 合成 / 离线换脸）
 #[tauri::command]
 async fn cmd_cancel_job(job_id: String) -> AppResult<bool> {
@@ -968,6 +976,7 @@ pub fn run() {
             cmd_delete_project_template,
             cmd_check_app_update,
             cmd_export_video,
+            cmd_prerender_heavy_segments,
             cmd_cancel_job,
         ])
         .run(tauri::generate_context!())

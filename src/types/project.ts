@@ -8,6 +8,31 @@
 
 export type AspectRatio = '16:9' | '4:3' | '3:4' | '9:16' | 'custom';
 
+export interface CanvasStyleConfig {
+  backgroundType: 'none' | 'solid' | 'gradient';
+  backgroundStart: string;
+  backgroundEnd: string;
+  backgroundAngle: number;
+  /** 四周留白比例（0 ~ 0.16） */
+  padding: number;
+  /** 主画面圆角像素（基于 1920 宽按比例缩放） */
+  cornerRadius: number;
+  shadow: boolean;
+  shadowOpacity: number;
+  frameStyle: 'none' | 'macos' | 'browser';
+  frameTitle?: string | null;
+  cursorStyle: 'hidden' | 'default' | 'highlight';
+  clickRipple: boolean;
+  /** 暗角强度（0 ~ 1） */
+  vignette?: number;
+  /** 胶片颗粒强度（0 ~ 1） */
+  grain?: number;
+  /** 导出时按点击时刻合成鼠标点击音效 */
+  clickSfx?: boolean;
+  /** 导出时按按键提示时刻合成键盘敲击音效 */
+  keySfx?: boolean;
+}
+
 export interface ProjectMeta {
   name: string;
   aspectRatio: AspectRatio;
@@ -18,6 +43,8 @@ export interface ProjectMeta {
   updatedAt: string;
   /** 是否在顶部渲染章节进度条 */
   showChapterBar?: boolean;
+  /** 可选画布包装与演示外观配置（缺省时不改变旧工程画面与导出） */
+  canvasStyle?: CanvasStyleConfig | null;
 }
 
 export type TransitionType =

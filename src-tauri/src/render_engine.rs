@@ -11,8 +11,9 @@ use crate::deps_manager::{hidden_command, resolve_ffmpeg, resolve_ffprobe};
 use crate::error::{AppError, AppResult};
 use crate::job_manager;
 use crate::models::{
-    AnnotationClip, AnnotationKind, Asset, AssetKind, AudioClip, ExportRequest, FocusZoomKeyframe,
-    MotionPreset, OverlayClip, OverlayShape, ProgressEvent, Project, SubtitleItem, TransitionType,
+    AnnotationClip, AnnotationKind, Asset, AssetKind, AudioClip, CanvasStyleConfig, ExportRequest,
+    FocusZoomKeyframe, MotionPreset, OverlayClip, OverlayShape, ProgressEvent, Project,
+    SubtitleItem, TransitionType,
 };
 
 /**
@@ -463,6 +464,120 @@ fn encoder_quality_args(encoder: &str, quality: u32) -> Vec<String> {
         ],
         _ => vec!["-preset".into(), "medium".into(), "-crf".into(), q],
     }
+}
+
+/// 后台空闲预渲染状态摘要
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrerenderStatus {
+    pub total_heavy: usize,
+    pub cache_hits: usize,
+    pub newly_rendered: usize,
+}
+
+/// 编辑间隙低优先级后台预渲染耗时片段（单线程、复用 export_cache，与导出管线完全共享指纹）
+pub async fn prerender_heavy_segments(project: Project) -> AppResult<PrerenderStatus> {
+    let ffmpeg_path = resolve_ffmpeg()?;
+    tokio::task::spawn_blocking(move || -> AppResult<PrerenderStatus> {
+        let width = project.meta.width.max(320) & !1;
+        let height = project.meta.height.max(240) & !1;
+        let fps = project.meta.fps.clamp(15, 60);
+        let asset_map: HashMap<&str, &Asset> =
+            project.assets.iter().map(|a| (a.id.as_str(), a)).collect();
+        let Ok(video_segs) = build_video_segments(&project, &asset_map) else {
+            return Ok(PrerenderStatus {
+                total_heavy: 0,
+                cache_hits: 0,
+                newly_rendered: 0,
+            });
+        };
+
+        const PRERENDER_ENCODER_KEY: &str = "prerender-x264-crf18";
+        let mut heavy: Vec<(String, RenderVideoSegment)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for seg in video_segs {
+            let is_heavy = seg.motion == MotionPreset::None
+                && (!seg.zoom_keyframes.is_empty()
+                    || (seg.is_video && (seg.speed - 1.0).abs() >= 0.01));
+            if !is_heavy {
+                continue;
+            }
+            let zoom_json = serde_json::to_string(&seg.zoom_keyframes).unwrap_or_default();
+            let motion_key = format!("{:?}", seg.motion);
+            let fp = crate::export_cache::compute_segment_fingerprint(
+                &seg.path,
+                seg.is_video,
+                seg.trim_in_ms,
+                seg.duration_ms + seg.transition_ms,
+                seg.speed,
+                &motion_key,
+                &zoom_json,
+                width,
+                height,
+                fps,
+                PRERENDER_ENCODER_KEY,
+            );
+            if seen.insert(fp.clone()) {
+                heavy.push((fp, seg));
+            }
+        }
+        let total_heavy = heavy.len();
+        if total_heavy == 0 {
+            return Ok(PrerenderStatus {
+                total_heavy: 0,
+                cache_hits: 0,
+                newly_rendered: 0,
+            });
+        }
+
+        let fps_list: Vec<String> = heavy.iter().map(|(fp, _)| fp.clone()).collect();
+        let cached = crate::export_cache::lookup_cached_segments(&fps_list);
+        let cache_hits = fps_list.iter().filter(|fp| cached.contains_key(*fp)).count();
+
+        let pending: Vec<(String, RenderVideoSegment)> = heavy
+            .into_iter()
+            .filter(|(fp, _)| !cached.contains_key(fp))
+            .collect();
+        if pending.is_empty() {
+            return Ok(PrerenderStatus {
+                total_heavy,
+                cache_hits,
+                newly_rendered: 0,
+            });
+        }
+
+        let tmp_dir = tempfile::tempdir()?;
+        let mut rendered: Vec<(String, PathBuf)> = Vec::new();
+        // 空闲预渲染最多使用 1 核半并发，避免影响预览播放流畅度
+        let bg_threads = std::thread::available_parallelism()
+            .map(|n| (n.get() / 4).max(1))
+            .unwrap_or(1);
+        for (idx, (fp, seg)) in pending.into_iter().enumerate() {
+            let tmp_out = tmp_dir.path().join(format!("bg_{idx}.mp4"));
+            let args = build_prerender_args(&seg, width, height, fps, bg_threads, &tmp_out);
+            if let Ok(out) = hidden_command(&ffmpeg_path).args(&args).output() {
+                if out.status.success() && tmp_out.is_file() {
+                    rendered.push((fp, tmp_out));
+                }
+            }
+        }
+
+        let newly_rendered = if !rendered.is_empty() {
+            crate::export_cache::store_cached_segments(&rendered)
+                .map(|m| m.len())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+
+        Ok(PrerenderStatus {
+            total_heavy,
+            cache_hits,
+            newly_rendered,
+        })
+    })
+    .await
+    .map_err(|e| AppError::Render(format!("后台预渲染线程异常：{e}")))?
 }
 
 /// 异步执行视频导出，支持自动降级到 libx264、任务取消并实时推送进度事件
@@ -1198,6 +1313,122 @@ fn run_ffmpeg_export(
         });
     }
 
+    // 1d. 若启用了画布包装、点击波纹、平滑光标、暗角或颗粒，注册静态辅助流
+    let canvas_style_opt = project.meta.canvas_style.as_ref().filter(|cs| {
+        cs.has_framing()
+            || cs.click_ripple
+            || cs.cursor_style != "hidden"
+            || cs.vignette > 0.01
+            || cs.grain > 0.01
+    });
+    let mut canvas_backdrop_idx: Option<usize> = None;
+    let mut canvas_mask_idx: Option<usize> = None;
+    let mut canvas_frame_rect: Option<CanvasFrameRect> = None;
+    let mut click_ripples: Vec<(u64, f32, f32, bool)> = Vec::new();
+    let mut ripple_left_idx: Option<usize> = None;
+    let mut ripple_right_idx: Option<usize> = None;
+    let ripple_size: u32 = ((width as f32 * 0.055).round() as u32).clamp(48, 128) & !1;
+    let mut cursor_keyframes: Vec<(f64, f64, f64)> = Vec::new();
+    let mut cursor_sprite_idx: Option<usize> = None;
+    let cursor_sprite_size: u32 = ((width as f32 * 0.032).round() as u32).clamp(32, 68) & !1;
+
+    if let Some(cs) = canvas_style_opt {
+        if cs.has_framing() {
+            let rect = compute_canvas_frame_rect(width, height, cs);
+            let bg_path = write_canvas_backdrop_ppm(width, height, &rect, cs)?;
+            args.push("-loop".into());
+            args.push("1".into());
+            args.push("-framerate".into());
+            args.push(fps.to_string());
+            args.push("-t".into());
+            args.push(format!("{total_secs:.3}"));
+            args.push("-i".into());
+            args.push(bg_path.to_string_lossy().to_string());
+            _overlay_temp_paths.push(bg_path);
+            canvas_backdrop_idx = Some(next_input_idx);
+            next_input_idx += 1;
+
+            if rect.radius > 0 {
+                let mask_path = write_main_frame_mask_pgm(
+                    rect.inner_w,
+                    rect.inner_h,
+                    rect.radius as f32,
+                    rect.chrome_h == 0,
+                )?;
+                args.push("-loop".into());
+                args.push("1".into());
+                args.push("-framerate".into());
+                args.push(fps.to_string());
+                args.push("-t".into());
+                args.push(format!("{total_secs:.3}"));
+                args.push("-i".into());
+                args.push(mask_path.to_string_lossy().to_string());
+                _overlay_temp_paths.push(mask_path);
+                canvas_mask_idx = Some(next_input_idx);
+                next_input_idx += 1;
+            }
+            canvas_frame_rect = Some(rect);
+        }
+
+        if cs.click_ripple {
+            click_ripples =
+                collect_click_ripples(project, req.range_start_ms, req.range_end_ms, 40);
+            let has_left = click_ripples.iter().any(|c| !c.3);
+            let has_right = click_ripples.iter().any(|c| c.3);
+            if has_left {
+                let rp = write_click_ripple_pam(ripple_size, "#38bdf8")?;
+                args.push("-loop".into());
+                args.push("1".into());
+                args.push("-framerate".into());
+                args.push(fps.to_string());
+                args.push("-t".into());
+                args.push(format!("{total_secs:.3}"));
+                args.push("-i".into());
+                args.push(rp.to_string_lossy().to_string());
+                _overlay_temp_paths.push(rp);
+                ripple_left_idx = Some(next_input_idx);
+                next_input_idx += 1;
+            }
+            if has_right {
+                let rp = write_click_ripple_pam(ripple_size, "#f59e0b")?;
+                args.push("-loop".into());
+                args.push("1".into());
+                args.push("-framerate".into());
+                args.push(fps.to_string());
+                args.push("-t".into());
+                args.push(format!("{total_secs:.3}"));
+                args.push("-i".into());
+                args.push(rp.to_string_lossy().to_string());
+                _overlay_temp_paths.push(rp);
+                ripple_right_idx = Some(next_input_idx);
+                next_input_idx += 1;
+            }
+        }
+
+        if cs.cursor_style != "hidden" {
+            cursor_keyframes = collect_smoothed_pointer_xy(
+                project,
+                req.range_start_ms,
+                req.range_end_ms,
+                24,
+            );
+            if !cursor_keyframes.is_empty() {
+                let cp = write_cursor_pam(cursor_sprite_size, cs.cursor_style == "highlight")?;
+                args.push("-loop".into());
+                args.push("1".into());
+                args.push("-framerate".into());
+                args.push(fps.to_string());
+                args.push("-t".into());
+                args.push(format!("{total_secs:.3}"));
+                args.push("-i".into());
+                args.push(cp.to_string_lossy().to_string());
+                _overlay_temp_paths.push(cp);
+                cursor_sprite_idx = Some(next_input_idx);
+                next_input_idx += 1;
+            }
+        }
+    }
+
     // 2. 注册音频输入源
     let audio_input_start_idx = next_input_idx;
     for (_clip, asset, _is_bgm) in &audio_clips {
@@ -1219,6 +1450,34 @@ fn run_ffmpeg_export(
                         args.push("-i".into());
                         args.push(wav_path.to_string_lossy().to_string());
                         sfx_events.push((sfx_next_idx, elapsed_ms));
+                        sfx_next_idx += 1;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(cs) = project.meta.canvas_style.as_ref() {
+        if cs.click_sfx {
+            let clicks = collect_click_ripples(project, req.range_start_ms, req.range_end_ms, 25);
+            if !clicks.is_empty() {
+                if let Ok(wav_path) = crate::audio_engine::generate_sfx_wav_file("click") {
+                    for (t_ms, _, _, _) in clicks {
+                        args.push("-i".into());
+                        args.push(wav_path.to_string_lossy().to_string());
+                        sfx_events.push((sfx_next_idx, t_ms));
+                        sfx_next_idx += 1;
+                    }
+                }
+            }
+        }
+        if cs.key_sfx {
+            let keys = collect_key_hint_times(project, req.range_start_ms, req.range_end_ms, 25);
+            if !keys.is_empty() {
+                if let Ok(wav_path) = crate::audio_engine::generate_sfx_wav_file("type") {
+                    for t_ms in keys {
+                        args.push("-i".into());
+                        args.push(wav_path.to_string_lossy().to_string());
+                        sfx_events.push((sfx_next_idx, t_ms));
                         sfx_next_idx += 1;
                     }
                 }
@@ -1361,8 +1620,122 @@ fn run_ffmpeg_export(
         format!("[{current_label}]")
     };
 
+    // 5b-0. 在主画面坐标系内叠加点击波纹（若有）并统一包裹进画布背景/圆角/阴影/样机框
+    let mut main_stage_label = stitched_v_label;
+    if !click_ripples.is_empty() && (ripple_left_idx.is_some() || ripple_right_idx.is_some()) {
+        let left_count = click_ripples.iter().filter(|c| !c.3).count();
+        let right_count = click_ripples.iter().filter(|c| c.3).count();
+        let mut left_labels: Vec<String> = Vec::with_capacity(left_count);
+        let mut right_labels: Vec<String> = Vec::with_capacity(right_count);
+
+        if let Some(li) = ripple_left_idx {
+            if left_count == 1 {
+                filters.push(format!("[{li}:v]format=rgba[rpl0]"));
+                left_labels.push("[rpl0]".to_string());
+            } else if left_count > 1 {
+                let outs: Vec<String> = (0..left_count).map(|i| format!("[rpl{i}]")).collect();
+                filters.push(format!(
+                    "[{li}:v]format=rgba,split={left_count}{}",
+                    outs.join("")
+                ));
+                left_labels = outs;
+            }
+        }
+        if let Some(ri) = ripple_right_idx {
+            if right_count == 1 {
+                filters.push(format!("[{ri}:v]format=rgba[rpr0]"));
+                right_labels.push("[rpr0]".to_string());
+            } else if right_count > 1 {
+                let outs: Vec<String> = (0..right_count).map(|i| format!("[rpr{i}]")).collect();
+                filters.push(format!(
+                    "[{ri}:v]format=rgba,split={right_count}{}",
+                    outs.join("")
+                ));
+                right_labels = outs;
+            }
+        }
+
+        let mut li_cursor = 0usize;
+        let mut ri_cursor = 0usize;
+        let half_r = (ripple_size / 2) as i32;
+        for (idx, (t_ms, nx, ny, is_right)) in click_ripples.iter().enumerate() {
+            let sprite_lbl = if *is_right {
+                let l = right_labels[ri_cursor].clone();
+                ri_cursor += 1;
+                l
+            } else {
+                let l = left_labels[li_cursor].clone();
+                li_cursor += 1;
+                l
+            };
+            let px = (nx.clamp(0.0, 1.0) * width as f32).round() as i32 - half_r;
+            let py = (ny.clamp(0.0, 1.0) * height as f32).round() as i32 - half_r;
+            let s = *t_ms as f64 / 1000.0;
+            let e = s + 0.42;
+            let out_lbl = format!("[vrip{idx}]");
+            filters.push(format!(
+                "{main_stage_label}{sprite_lbl}overlay=x={px}:y={py}:eof_action=pass:enable='between(t,{s:.3},{e:.3})'{out_lbl}"
+            ));
+            main_stage_label = out_lbl;
+        }
+    }
+
+    if let Some(c_idx) = cursor_sprite_idx {
+        if !cursor_keyframes.is_empty() {
+            let x_expr = build_piecewise_axis_expr(&cursor_keyframes, false, width as f64, cursor_sprite_size as f64 * 0.25);
+            let y_expr = build_piecewise_axis_expr(&cursor_keyframes, true, height as f64, cursor_sprite_size as f64 * 0.22);
+            filters.push(format!(
+                "[{c_idx}:v]format=rgba[vc_cur];{main_stage_label}[vc_cur]overlay=x='{x_expr}':y='{y_expr}':shortest=1[vcur_out]"
+            ));
+            main_stage_label = "[vcur_out]".to_string();
+        }
+    }
+
+    if let Some(cs) = canvas_style_opt {
+        let mut fx_parts: Vec<String> = Vec::new();
+        if cs.vignette > 0.01 {
+            // 映射 0..1 到 FFmpeg vignette 角度 PI/7..PI/3
+            let angle = 0.45 + cs.vignette.clamp(0.0, 1.0) * 0.55;
+            fx_parts.push(format!("vignette=angle={angle:.3}"));
+        }
+        if cs.grain > 0.01 {
+            let strength = (cs.grain.clamp(0.0, 1.0) * 18.0).round().max(1.0) as u32;
+            fx_parts.push(format!("noise=alls={strength}:allf=t"));
+        }
+        if !fx_parts.is_empty() {
+            filters.push(format!(
+                "{main_stage_label}{}[vfx_grade]",
+                fx_parts.join(",")
+            ));
+            main_stage_label = "[vfx_grade]".to_string();
+        }
+    }
+
+    if let (Some(bg_idx), Some(rect)) = (canvas_backdrop_idx, canvas_frame_rect) {
+        let scaled_lbl = "[vc_scaled]".to_string();
+        filters.push(format!(
+            "{main_stage_label}scale={}:{}:flags=lanczos,setsar=1,format=rgba{scaled_lbl}",
+            rect.inner_w, rect.inner_h
+        ));
+        let fg_lbl = if let Some(m_idx) = canvas_mask_idx {
+            let masked_lbl = "[vc_masked]".to_string();
+            filters.push(format!(
+                "[{m_idx}:v]format=gray[vc_mgray];{scaled_lbl}[vc_mgray]alphamerge{masked_lbl}"
+            ));
+            masked_lbl
+        } else {
+            scaled_lbl
+        };
+        let framed_lbl = "[vc_framed]".to_string();
+        filters.push(format!(
+            "[{bg_idx}:v]format=rgba[vc_bg];[vc_bg]{fg_lbl}overlay=x={}:y={}:shortest=1,format=yuv420p,settb=AVTB{framed_lbl}",
+            rect.inner_x, rect.inner_y
+        ));
+        main_stage_label = framed_lbl;
+    }
+
     // 5b-1. 叠加覆盖轨（Logo 水印 / 图片叠加 / 圆形与圆角人像画中画），位于主画面之上、字幕之下
-    let mut composed_v_label = stitched_v_label;
+    let mut composed_v_label = main_stage_label;
     for (k, (oc, asset)) in overlay_clips.iter().enumerate() {
         let in_idx = overlay_input_start_idx + k;
         let extra = &overlay_extras[k];
@@ -2025,6 +2398,569 @@ fn write_overlay_border_pam(
     Ok(path)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CanvasFrameRect {
+    outer_x: u32,
+    outer_y: u32,
+    outer_w: u32,
+    outer_h: u32,
+    inner_x: u32,
+    inner_y: u32,
+    inner_w: u32,
+    inner_h: u32,
+    chrome_h: u32,
+    radius: u32,
+}
+
+/// 与前端 `src/lib/canvasPresets.ts::computeCanvasFrameRect` 保持严格一致的偶数对齐矩形计算
+fn compute_canvas_frame_rect(cw: u32, ch: u32, style: &CanvasStyleConfig) -> CanvasFrameRect {
+    let pad = style.padding.clamp(0.0, 0.16);
+    let pad_x = (cw as f32 * pad).round() as u32;
+    let pad_y = (ch as f32 * pad).round() as u32;
+    let chrome_h = match style.frame_style.as_str() {
+        "macos" => ((44.0 * ch as f32 / 1080.0).round() as u32).max(24) & !1,
+        "browser" => ((56.0 * ch as f32 / 1080.0).round() as u32).max(28) & !1,
+        _ => 0,
+    };
+
+    let avail_w = cw.saturating_sub(pad_x * 2).max(64) & !1;
+    let avail_h = ch.saturating_sub(pad_y * 2 + chrome_h).max(64) & !1;
+    let src_ratio = cw as f64 / ch.max(1) as f64;
+
+    let mut inner_w = avail_w;
+    let mut inner_h = (avail_w as f64 / src_ratio).round() as u32 & !1;
+    if inner_h > avail_h {
+        inner_h = avail_h;
+        inner_w = (avail_h as f64 * src_ratio).round() as u32 & !1;
+    }
+    inner_w = inner_w.max(64) & !1;
+    inner_h = inner_h.max(64) & !1;
+
+    let outer_w = inner_w;
+    let outer_h = inner_h + chrome_h;
+    let outer_x = (cw.saturating_sub(outer_w)) / 2;
+    let outer_y = (ch.saturating_sub(outer_h)) / 2;
+    let radius = ((style.corner_radius.min(48) as f32) * (cw as f32 / 1920.0)).round() as u32;
+
+    CanvasFrameRect {
+        outer_x,
+        outer_y,
+        outer_w,
+        outer_h,
+        inner_x: outer_x,
+        inner_y: outer_y + chrome_h,
+        inner_w,
+        inner_h,
+        chrome_h,
+        radius,
+    }
+}
+
+/// 生成主画面内容区抗锯齿圆角 Alpha 蒙版（P5 PGM）；带样机顶栏时仅对底边两角倒圆
+fn write_main_frame_mask_pgm(
+    w: u32,
+    h: u32,
+    radius: f32,
+    round_top: bool,
+) -> AppResult<tempfile::TempPath> {
+    let file = tempfile::Builder::new()
+        .suffix(".pgm")
+        .tempfile()
+        .map_err(|e| AppError::Render(format!("创建画布圆角蒙版失败：{e}")))?;
+    let header = format!("P5\n{w} {h}\n255\n");
+    let mut buf = Vec::with_capacity(header.len() + (w * h) as usize);
+    buf.extend_from_slice(header.as_bytes());
+    let wf = w as f32;
+    let hf = h as f32;
+    let r = radius.clamp(0.0, wf.min(hf) / 2.0);
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let eff_r = if round_top || py > hf * 0.5 { r } else { 0.0 };
+            let qx = (px - wf * 0.5).abs() - (wf * 0.5 - eff_r);
+            let qy = (py - hf * 0.5).abs() - (hf * 0.5 - eff_r);
+            let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - eff_r;
+            let cov = (0.5 - d / 1.5).clamp(0.0, 1.0);
+            buf.push((cov * 255.0).round() as u8);
+        }
+    }
+    let path = file.into_temp_path();
+    std::fs::write(&path, buf)?;
+    Ok(path)
+}
+
+/// 生成单帧画布包装底图（P6 PPM RGB）：渐变/纯色背景 + 柔和外阴影 + macOS/浏览器样机顶栏 + 微弱高光边
+fn write_canvas_backdrop_ppm(
+    w: u32,
+    h: u32,
+    rect: &CanvasFrameRect,
+    style: &CanvasStyleConfig,
+) -> AppResult<tempfile::TempPath> {
+    let file = tempfile::Builder::new()
+        .suffix(".ppm")
+        .tempfile()
+        .map_err(|e| AppError::Render(format!("创建画布背景图失败：{e}")))?;
+    let header = format!("P6\n{w} {h}\n255\n");
+    let mut buf = Vec::with_capacity(header.len() + (w * h * 3) as usize);
+    buf.extend_from_slice(header.as_bytes());
+
+    let (r0, g0, b0) = match style.background_type.as_str() {
+        "solid" | "gradient" => parse_hex_rgb(&style.background_start),
+        _ => (11, 13, 17),
+    };
+    let (r1, g1, b1) = if style.background_type == "gradient" {
+        parse_hex_rgb(&style.background_end)
+    } else {
+        (r0, g0, b0)
+    };
+    let rad = style.background_angle.to_radians();
+    let dx = rad.cos();
+    let dy = rad.sin();
+
+    let wf = w as f32;
+    let hf = h as f32;
+    let cx = wf * 0.5;
+    let cy = hf * 0.5;
+    let proj_max = (cx * dx.abs() + cy * dy.abs()).max(1.0);
+
+    let ox = rect.outer_x as f32;
+    let oy = rect.outer_y as f32;
+    let ow = rect.outer_w as f32;
+    let oh = rect.outer_h as f32;
+    let ocx = ox + ow * 0.5;
+    let ocy = oy + oh * 0.5;
+    let rad_px = (rect.radius as f32).clamp(0.0, ow.min(oh) * 0.5);
+    let shadow_on = style.shadow && (style.padding > 0.002 || style.frame_style != "none");
+    let shadow_alpha = style.shadow_opacity.clamp(0.0, 1.0);
+    let shadow_blur = (42.0 * (wf / 1920.0)).max(12.0);
+    let shadow_oy = (16.0 * (hf / 1080.0)).max(4.0);
+
+    let chrome_rgb = if style.frame_style == "browser" {
+        (31.0f32, 33.0f32, 40.0f32)
+    } else {
+        (27.0f32, 29.0f32, 36.0f32)
+    };
+    let dot_y = oy + rect.chrome_h as f32 * 0.5;
+    let dot_r = (rect.chrome_h as f32 * 0.145).max(4.0);
+    let dot_gap = dot_r * 3.1;
+    let dot_x0 = ox + dot_r * 2.8;
+    let dots = [
+        (dot_x0, (255.0f32, 95.0f32, 87.0f32)),
+        (dot_x0 + dot_gap, (254.0f32, 188.0f32, 46.0f32)),
+        (dot_x0 + dot_gap * 2.0, (40.0f32, 200.0f32, 64.0f32)),
+    ];
+    let bar_max = (ow * 0.5).max(16.0);
+    let bar_w = (ow * 0.42).clamp(16.0, bar_max);
+    let bar_h = rect.chrome_h as f32 * 0.54;
+    let bar_x0 = ocx - bar_w * 0.5;
+    let bar_y0 = dot_y - bar_h * 0.5;
+
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        let ry_off = (py - cy) * dy;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let t = (((px - cx) * dx + ry_off) / (proj_max * 2.0) + 0.5).clamp(0.0, 1.0);
+            let mut rf = r0 as f32 + (r1 as f32 - r0 as f32) * t;
+            let mut gf = g0 as f32 + (g1 as f32 - g0 as f32) * t;
+            let mut bf = b0 as f32 + (b1 as f32 - b0 as f32) * t;
+
+            // 外阴影
+            if shadow_on {
+                let sqx = (px - ocx).abs() - (ow * 0.5 - rad_px);
+                let sqy = (py - (ocy + shadow_oy)).abs() - (oh * 0.5 - rad_px);
+                let sd =
+                    (sqx.max(0.0).powi(2) + sqy.max(0.0).powi(2)).sqrt() + sqx.max(sqy).min(0.0)
+                        - rad_px;
+                if sd > -2.0 && sd < shadow_blur * 1.8 {
+                    let norm = (sd.max(0.0) / shadow_blur).clamp(0.0, 1.8);
+                    let falloff = (-norm * norm * 2.2).exp();
+                    let sa = shadow_alpha * falloff;
+                    rf *= 1.0 - sa;
+                    gf *= 1.0 - sa;
+                    bf *= 1.0 - sa;
+                }
+            }
+
+            // 外框与样机顶栏
+            let qx = (px - ocx).abs() - (ow * 0.5 - rad_px);
+            let qy = (py - ocy).abs() - (oh * 0.5 - rad_px);
+            let d =
+                (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - rad_px;
+            let inside = (0.5 - d / 1.5).clamp(0.0, 1.0);
+
+            if inside > 0.0 && rect.chrome_h > 0 && py <= oy + rect.chrome_h as f32 {
+                let mut cr = chrome_rgb.0;
+                let mut cg = chrome_rgb.1;
+                let mut cb = chrome_rgb.2;
+                // 顶栏底部分割线
+                if py >= oy + rect.chrome_h as f32 - 1.5 {
+                    cr = cr + (255.0 - cr) * 0.08;
+                    cg = cg + (255.0 - cg) * 0.08;
+                    cb = cb + (255.0 - cb) * 0.08;
+                }
+                // 浏览器胶囊地址栏
+                if style.frame_style == "browser"
+                    && px >= bar_x0
+                    && px <= bar_x0 + bar_w
+                    && py >= bar_y0
+                    && py <= bar_y0 + bar_h
+                {
+                    let br = bar_h * 0.5;
+                    let bqx = (px - ocx).abs() - (bar_w * 0.5 - br);
+                    let bqy = (py - dot_y).abs() - (bar_h * 0.5 - br);
+                    let bd = (bqx.max(0.0).powi(2) + bqy.max(0.0).powi(2)).sqrt()
+                        + bqx.max(bqy).min(0.0)
+                        - br;
+                    let ba = (0.5 - bd / 1.2).clamp(0.0, 1.0) * 0.09;
+                    cr += (255.0 - cr) * ba;
+                    cg += (255.0 - cg) * ba;
+                    cb += (255.0 - cb) * ba;
+                }
+                // 红黄绿窗口圆点
+                for (dx_pos, (dr, dg, db)) in dots {
+                    let dd = ((px - dx_pos).powi(2) + (py - dot_y).powi(2)).sqrt() - dot_r;
+                    let da = (0.5 - dd / 1.2).clamp(0.0, 1.0);
+                    if da > 0.0 {
+                        cr = cr * (1.0 - da) + dr * da;
+                        cg = cg * (1.0 - da) + dg * da;
+                        cb = cb * (1.0 - da) + db * da;
+                    }
+                }
+                rf = rf * (1.0 - inside) + cr * inside;
+                gf = gf * (1.0 - inside) + cg * inside;
+                bf = bf * (1.0 - inside) + cb * inside;
+            }
+
+            // 1px 极细高光外边框
+            if d > -1.2 && d < 1.2 {
+                let edge_a = (1.0 - d.abs() / 1.2) * 0.14;
+                rf += (255.0 - rf) * edge_a;
+                gf += (255.0 - gf) * edge_a;
+                bf += (255.0 - bf) * edge_a;
+            }
+
+            buf.push(rf.round().clamp(0.0, 255.0) as u8);
+            buf.push(gf.round().clamp(0.0, 255.0) as u8);
+            buf.push(bf.round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    let path = file.into_temp_path();
+    std::fs::write(&path, buf)?;
+    Ok(path)
+}
+
+/// 生成抗锯齿点击波纹圆环 RGBA 精灵图（P7 PAM 格式）
+fn write_click_ripple_pam(size: u32, hex_color: &str) -> AppResult<tempfile::TempPath> {
+    let file = tempfile::Builder::new()
+        .suffix(".pam")
+        .tempfile()
+        .map_err(|e| AppError::Render(format!("创建点击波纹精灵图失败：{e}")))?;
+    let (r, g, b) = parse_hex_rgb(hex_color);
+    let header =
+        format!("P7\nWIDTH {size}\nHEIGHT {size}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n");
+    let mut buf = Vec::with_capacity(header.len() + (size * size * 4) as usize);
+    buf.extend_from_slice(header.as_bytes());
+    let c = size as f32 * 0.5;
+    let ring_r = c * 0.72;
+    let ring_w = (size as f32 * 0.055).max(2.5);
+    let inner_r = c * 0.28;
+    for y in 0..size {
+        let py = y as f32 + 0.5;
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let dist = ((px - c).powi(2) + (py - c).powi(2)).sqrt();
+            let ring_cov = (1.0 - ((dist - ring_r).abs() / ring_w)).clamp(0.0, 1.0);
+            let core_cov = (0.5 - (dist - inner_r) / 1.8).clamp(0.0, 1.0) * 0.28;
+            let a = (ring_cov.max(core_cov) * 235.0).round().clamp(0.0, 255.0) as u8;
+            buf.push(r);
+            buf.push(g);
+            buf.push(b);
+            buf.push(a);
+        }
+    }
+    let path = file.into_temp_path();
+    std::fs::write(&path, buf)?;
+    Ok(path)
+}
+
+/// 收集映射到成片时间轴上的点击波纹事件（timeline_ms, x, y, is_right），上限 max_clicks
+fn collect_click_ripples(
+    project: &Project,
+    range_start_ms: Option<u64>,
+    range_end_ms: Option<u64>,
+    max_clicks: usize,
+) -> Vec<(u64, f32, f32, bool)> {
+    let mut out = Vec::new();
+    let mut cursor = if project.cover.asset_id.is_some() {
+        project.cover.intro_duration_ms
+    } else {
+        0
+    };
+    let r_start = range_start_ms.unwrap_or(0);
+    let r_end = range_end_ms.unwrap_or(u64::MAX);
+
+    for clip in &project.timeline.main_track {
+        let speed = clip.speed.clamp(0.25, 4.0) as f64;
+        let clip_end = cursor.saturating_add(clip.duration_ms);
+        if clip_end > r_start && cursor < r_end && !clip.pointer_events.is_empty() {
+            for ev in &clip.pointer_events {
+                if ev.kind != "leftClick" && ev.kind != "rightClick" {
+                    continue;
+                }
+                if ev.time_ms < clip.trim_in_ms {
+                    continue;
+                }
+                let local_ms = ((ev.time_ms - clip.trim_in_ms) as f64 / speed).round() as u64;
+                if local_ms > clip.duration_ms {
+                    continue;
+                }
+                let t_ms = cursor.saturating_add(local_ms);
+                if t_ms >= r_start && t_ms <= r_end {
+                    out.push((t_ms - r_start, ev.x, ev.y, ev.kind == "rightClick"));
+                    if out.len() >= max_clicks {
+                        return out;
+                    }
+                }
+            }
+        }
+        cursor = clip_end;
+    }
+    out
+}
+
+/// 收集映射到成片时间轴上的按键提示时刻（毫秒），用于合成打字音效
+fn collect_key_hint_times(
+    project: &Project,
+    range_start_ms: Option<u64>,
+    range_end_ms: Option<u64>,
+    max_hints: usize,
+) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut cursor = if project.cover.asset_id.is_some() {
+        project.cover.intro_duration_ms
+    } else {
+        0
+    };
+    let r_start = range_start_ms.unwrap_or(0);
+    let r_end = range_end_ms.unwrap_or(u64::MAX);
+
+    for clip in &project.timeline.main_track {
+        let speed = clip.speed.clamp(0.25, 4.0) as f64;
+        let clip_end = cursor.saturating_add(clip.duration_ms);
+        if clip_end > r_start && cursor < r_end && !clip.key_hints.is_empty() {
+            for kh in &clip.key_hints {
+                if kh.time_ms < clip.trim_in_ms {
+                    continue;
+                }
+                let local_ms = ((kh.time_ms - clip.trim_in_ms) as f64 / speed).round() as u64;
+                if local_ms > clip.duration_ms {
+                    continue;
+                }
+                let t_ms = cursor.saturating_add(local_ms);
+                if t_ms >= r_start && t_ms <= r_end {
+                    out.push(t_ms - r_start);
+                    if out.len() >= max_hints {
+                        return out;
+                    }
+                }
+            }
+        }
+        cursor = clip_end;
+    }
+    out
+}
+
+/// 采集平滑下采样的 (t_sec, norm_x, norm_y) 指针关键帧（点击位置锚定，避免拖尾）
+fn collect_smoothed_pointer_xy(
+    project: &Project,
+    range_start_ms: Option<u64>,
+    range_end_ms: Option<u64>,
+    max_points: usize,
+) -> Vec<(f64, f64, f64)> {
+    let mut raw: Vec<(u64, f64, f64, bool)> = Vec::new();
+    let mut cursor = if project.cover.asset_id.is_some() {
+        project.cover.intro_duration_ms
+    } else {
+        0
+    };
+    let r_start = range_start_ms.unwrap_or(0);
+    let r_end = range_end_ms.unwrap_or(u64::MAX);
+
+    for clip in &project.timeline.main_track {
+        let speed = clip.speed.clamp(0.25, 4.0) as f64;
+        let clip_end = cursor.saturating_add(clip.duration_ms);
+        if clip_end > r_start && cursor < r_end && !clip.pointer_events.is_empty() {
+            for ev in &clip.pointer_events {
+                if ev.time_ms < clip.trim_in_ms {
+                    continue;
+                }
+                let local_ms = ((ev.time_ms - clip.trim_in_ms) as f64 / speed).round() as u64;
+                if local_ms > clip.duration_ms {
+                    continue;
+                }
+                let t_ms = cursor.saturating_add(local_ms);
+                if t_ms >= r_start && t_ms <= r_end {
+                    let is_click = ev.kind == "leftClick" || ev.kind == "rightClick";
+                    raw.push((
+                        t_ms - r_start,
+                        (ev.x as f64).clamp(0.0, 1.0),
+                        (ev.y as f64).clamp(0.0, 1.0),
+                        is_click,
+                    ));
+                }
+            }
+        }
+        cursor = clip_end;
+    }
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    raw.sort_by_key(|p| p.0);
+
+    let total_ms = raw.last().map(|p| p.0).unwrap_or(0);
+    let bucket_ms = if max_points > 1 && total_ms / 400 >= max_points as u64 {
+        (total_ms / (max_points as u64 - 1)).max(400)
+    } else {
+        400
+    };
+    let mut out = Vec::new();
+    let mut ex = raw[0].1;
+    let mut ey = raw[0].2;
+    let mut last_t = raw[0].0;
+    out.push((last_t as f64 / 1000.0, ex, ey));
+
+    for (t_ms, x, y, is_click) in raw.into_iter().skip(1) {
+        if is_click {
+            ex = x;
+            ey = y;
+        } else {
+            ex = ex * 0.45 + x * 0.55;
+            ey = ey * 0.45 + y * 0.55;
+        }
+        if (is_click || t_ms.saturating_sub(last_t) >= bucket_ms) && out.len() < max_points {
+            out.push((t_ms as f64 / 1000.0, ex, ey));
+            last_t = t_ms;
+        }
+    }
+    out
+}
+
+/// 将平滑 (t, x, y) 关键帧编译为 FFmpeg `overlay` 滤镜的分段线性 `x` / `y` 表达式
+fn build_piecewise_axis_expr(
+    kfs: &[(f64, f64, f64)],
+    use_y: bool,
+    span_px: f64,
+    hotspot_offset: f64,
+) -> String {
+    let pick = |k: &(f64, f64, f64)| -> f64 {
+        let v = if use_y { k.2 } else { k.1 };
+        (v.clamp(0.0, 1.0) * span_px - hotspot_offset).round()
+    };
+    if kfs.len() == 1 {
+        return format!("{:.1}", pick(&kfs[0]));
+    }
+    let mut expr = format!("{:.1}", pick(kfs.last().unwrap()));
+    for w in kfs.windows(2).rev() {
+        let (t0, v0) = (w[0].0, pick(&w[0]));
+        let (t1, v1) = (w[1].0, pick(&w[1]));
+        let dt = (t1 - t0).max(0.05);
+        let dv = v1 - v0;
+        let seg = format!("{v0:.1}+({dv:.1})*(t-{t0:.2})/{dt:.2}");
+        expr = format!("if(lt(t\\,{t1:.2})\\,{seg}\\,{expr})");
+    }
+    expr
+}
+
+/// 生成高对比度抗锯齿矢量箭头光标 RGBA 精灵图（P7 PAM 格式，可选高亮黄色光圈）
+fn write_cursor_pam(size: u32, with_halo: bool) -> AppResult<tempfile::TempPath> {
+    let file = tempfile::Builder::new()
+        .suffix(".pam")
+        .tempfile()
+        .map_err(|e| AppError::Render(format!("创建光标精灵图失败：{e}")))?;
+    let header =
+        format!("P7\nWIDTH {size}\nHEIGHT {size}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n");
+    let mut buf = Vec::with_capacity(header.len() + (size * size * 4) as usize);
+    buf.extend_from_slice(header.as_bytes());
+    let s = size as f32;
+    let hx = s * 0.25;
+    let hy = s * 0.22;
+    let halo_r = s * 0.23;
+
+    // 简化箭头三角形（原点位于 hx, hy）
+    let arrow_pts = [(0.0f32, 0.0f32), (0.0, s * 0.56), (s * 0.36, s * 0.38)];
+    let edge = |ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32| {
+        (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+    };
+    let pt_seg_dist = |ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32| {
+        let vx = bx - ax;
+        let vy = by - ay;
+        let l2 = (vx * vx + vy * vy).max(1e-4);
+        let t = (((px - ax) * vx + (py - ay) * vy) / l2).clamp(0.0, 1.0);
+        let cx = ax + t * vx;
+        let cy = ay + t * vy;
+        ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+    };
+
+    for y in 0..size {
+        let py = y as f32 + 0.5;
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut a = 0.0f32;
+
+            if with_halo {
+                let d_h = ((px - hx).powi(2) + (py - hy).powi(2)).sqrt() - halo_r;
+                if d_h < 1.2 {
+                    let cov = (0.5 - d_h / 1.5).clamp(0.0, 1.0);
+                    let ring = if d_h > -2.5 { 0.7 } else { 0.28 };
+                    r = 250.0;
+                    g = 204.0;
+                    b = 21.0;
+                    a = cov * ring;
+                }
+            }
+
+            let lx = px - hx;
+            let ly = py - hy;
+            let e0 = edge(arrow_pts[0].0, arrow_pts[0].1, arrow_pts[1].0, arrow_pts[1].1, lx, ly);
+            let e1 = edge(arrow_pts[1].0, arrow_pts[1].1, arrow_pts[2].0, arrow_pts[2].1, lx, ly);
+            let e2 = edge(arrow_pts[2].0, arrow_pts[2].1, arrow_pts[0].0, arrow_pts[0].1, lx, ly);
+            let inside = (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0);
+            let d0 = pt_seg_dist(arrow_pts[0].0, arrow_pts[0].1, arrow_pts[1].0, arrow_pts[1].1, lx, ly);
+            let d1 = pt_seg_dist(arrow_pts[1].0, arrow_pts[1].1, arrow_pts[2].0, arrow_pts[2].1, lx, ly);
+            let d2 = pt_seg_dist(arrow_pts[2].0, arrow_pts[2].1, arrow_pts[0].0, arrow_pts[0].1, lx, ly);
+            let edge_d = d0.min(d1).min(d2);
+
+            if inside {
+                let is_border = edge_d < 2.2;
+                let (cr, cg, cb) = if is_border { (15.0, 15.0, 20.0) } else { (255.0, 255.0, 255.0) };
+                r = cr;
+                g = cg;
+                b = cb;
+                a = 1.0;
+            } else if edge_d < 1.8 {
+                let cov = (1.0 - edge_d / 1.8).clamp(0.0, 1.0);
+                r = r * (1.0 - cov) + 15.0 * cov;
+                g = g * (1.0 - cov) + 15.0 * cov;
+                b = b * (1.0 - cov) + 20.0 * cov;
+                a = a.max(cov);
+            }
+
+            buf.push(r.round().clamp(0.0, 255.0) as u8);
+            buf.push(g.round().clamp(0.0, 255.0) as u8);
+            buf.push(b.round().clamp(0.0, 255.0) as u8);
+            buf.push((a * 255.0).round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    let path = file.into_temp_path();
+    std::fs::write(&path, buf)?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2102,5 +3038,53 @@ mod tests {
         let (ctr, ctr_eff) = build_companion_filter(1920, 1080, 1080, 1080, "center", &[]);
         assert_eq!(ctr_eff, "center");
         assert!(ctr.contains("crop=1080:1080:(iw-ow)/2:(ih-oh)/2"));
+    }
+
+    #[test]
+    fn test_canvas_framing_rect_and_rasterizers() {
+        let def = CanvasStyleConfig::default();
+        assert!(!def.has_framing());
+
+        let style = CanvasStyleConfig {
+            background_type: "gradient".into(),
+            background_start: "#0f172a".into(),
+            background_end: "#312e81".into(),
+            padding: 0.06,
+            corner_radius: 20,
+            shadow: true,
+            frame_style: "browser".into(),
+            ..CanvasStyleConfig::default()
+        };
+        assert!(style.has_framing());
+        let rect = compute_canvas_frame_rect(1920, 1080, &style);
+        assert_eq!(rect.inner_w % 2, 0);
+        assert_eq!(rect.inner_h % 2, 0);
+        assert!(rect.chrome_h > 0);
+        assert!(rect.inner_x > 0 && rect.inner_y > rect.chrome_h);
+        assert!(rect.outer_w <= 1920 && rect.outer_h <= 1080);
+
+        // 小尺寸下也不能发生 clamp panic，且生成的 PPM/PGM/PAM 字节长度准确
+        let small = compute_canvas_frame_rect(200, 120, &style);
+        let bg = write_canvas_backdrop_ppm(200, 120, &small, &style).unwrap();
+        let bg_bytes = std::fs::read(&bg).unwrap();
+        let bg_hdr = b"P6\n200 120\n255\n";
+        assert!(bg_bytes.starts_with(bg_hdr));
+        assert_eq!(bg_bytes.len(), bg_hdr.len() + 200 * 120 * 3);
+
+        let mask = write_main_frame_mask_pgm(small.inner_w, small.inner_h, small.radius as f32, false)
+            .unwrap();
+        let mask_bytes = std::fs::read(&mask).unwrap();
+        assert!(mask_bytes.starts_with(b"P5\n"));
+
+        let rip = write_click_ripple_pam(64, "#38bdf8").unwrap();
+        let rip_bytes = std::fs::read(&rip).unwrap();
+        assert!(rip_bytes.starts_with(b"P7\n"));
+
+        let cur = write_cursor_pam(48, true).unwrap();
+        let cur_bytes = std::fs::read(&cur).unwrap();
+        assert!(cur_bytes.starts_with(b"P7\nWIDTH 48\nHEIGHT 48\n"));
+
+        let expr = build_piecewise_axis_expr(&[(0.0, 0.2, 0.3), (2.0, 0.8, 0.7)], false, 1920.0, 12.0);
+        assert!(expr.contains("if(lt(t\\,2.00)"));
     }
 }

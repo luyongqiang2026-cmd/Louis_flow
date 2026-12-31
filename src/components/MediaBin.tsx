@@ -12,6 +12,7 @@ import {
   Presentation,
   Radio,
   RefreshCw,
+  Scissors,
   Search,
   Sparkles,
   Trash2,
@@ -62,6 +63,11 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
   const [searchQuery, setSearchQuery] = useState('');
   const [unusedOnly, setUnusedOnly] = useState(false);
   const [builtinVideos, setBuiltinVideos] = useState<Asset[]>([]);
+  const [trimTarget, setTrimTarget] = useState<{
+    asset: Asset;
+    inMs: number;
+    outMs: number;
+  } | null>(null);
 
   const project = useProjectStore((s) => s.project);
   const addAssetsAndSlides = useProjectStore((s) => s.addAssetsAndSlides);
@@ -71,6 +77,7 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
   const removeAsset = useProjectStore((s) => s.removeAsset);
   const replaceAssetInProject = useProjectStore((s) => s.replaceAssetInProject);
   const appendAssetToMainTrack = useProjectStore((s) => s.appendAssetToMainTrack);
+  const appendTrimmedAsset = useProjectStore((s) => s.appendTrimmedAsset);
   const addOverlayClip = useProjectStore((s) => s.addOverlayClip);
   const addOverlayAssetWithOptions = useProjectStore((s) => s.addOverlayAssetWithOptions);
   const insertMainAssetAt = useProjectStore((s) => s.insertMainAssetAt);
@@ -989,6 +996,16 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                       {bi('+ BGM 轨', '+ BGM')}
                     </button>
                     <button
+                      onClick={() => {
+                        const dur = Math.max(500, asset.durationMs ?? 5000);
+                        setTrimTarget({ asset, inMs: 0, outMs: dur });
+                      }}
+                      className="p-1 rounded text-zinc-400 hover:text-indigo-300 hover:bg-indigo-500/15 transition"
+                      title={bi('先选段再插入时间轴', 'Trim range before inserting')}
+                    >
+                      <Scissors className="w-3 h-3" />
+                    </button>
+                    <button
                       onClick={() => removeAsset(asset.id)}
                       className="p-1 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
                       title={bi('删除素材', 'Remove asset')}
@@ -1054,6 +1071,121 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
             </div>
           ))}
       </div>
+
+      {trimTarget && (() => {
+        const total = Math.max(500, trimTarget.asset.durationMs ?? 5000);
+        const selDur = Math.max(200, trimTarget.outMs - trimTarget.inMs);
+        const isVideo = trimTarget.asset.kind === 'video';
+        return (
+          <div
+            onClick={() => setTrimTarget(null)}
+            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm bg-[#18181b] border border-[#2e2e34] rounded-xl shadow-2xl p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Scissors className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                  <span className="text-xs font-semibold text-zinc-100 truncate">
+                    {trimTarget.asset.name}
+                  </span>
+                </div>
+                <span className="text-[10px] text-zinc-400 tabular-nums shrink-0">
+                  {formatTimecode(selDur)}
+                </span>
+              </div>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-zinc-400">
+                  <span>{bi('入点 (In)', 'Trim In')}</span>
+                  <span className="tabular-nums">{formatTimecode(trimTarget.inMs)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0, total - 200)}
+                  step={100}
+                  value={trimTarget.inMs}
+                  onChange={(e) => {
+                    const nextIn = Number(e.target.value);
+                    setTrimTarget((prev) =>
+                      prev ? { ...prev, inMs: nextIn, outMs: Math.max(nextIn + 200, prev.outMs) } : null
+                    );
+                  }}
+                  className="w-full accent-indigo-400"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[10px] text-zinc-400">
+                  <span>{bi('出点 (Out)', 'Trim Out')}</span>
+                  <span className="tabular-nums">{formatTimecode(trimTarget.outMs)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={200}
+                  max={total}
+                  step={100}
+                  value={trimTarget.outMs}
+                  onChange={(e) => {
+                    const nextOut = Number(e.target.value);
+                    setTrimTarget((prev) =>
+                      prev ? { ...prev, outMs: nextOut, inMs: Math.min(prev.inMs, nextOut - 200) } : null
+                    );
+                  }}
+                  className="w-full accent-indigo-400"
+                />
+              </label>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  onClick={() => setTrimTarget(null)}
+                  className="px-3 py-1.5 rounded-md bg-[#232329] hover:bg-[#2d2d35] text-[11px] text-zinc-300"
+                >
+                  {bi('取消', 'Cancel')}
+                </button>
+                {isVideo ? (
+                  <button
+                    onClick={() => {
+                      appendTrimmedAsset(trimTarget.asset.id, trimTarget.inMs, trimTarget.outMs, 'main');
+                      showToast('success', bi('已插入选中视频片段', 'Inserted trimmed video clip'));
+                      setTrimTarget(null);
+                    }}
+                    className="flex-1 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-[11px] font-medium text-white"
+                  >
+                    {bi('插入主轨道', 'Insert to Main')}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => {
+                        appendTrimmedAsset(trimTarget.asset.id, trimTarget.inMs, trimTarget.outMs, 'voice');
+                        showToast('success', bi('已插入选中配音片段', 'Inserted trimmed voice clip'));
+                        setTrimTarget(null);
+                      }}
+                      className="flex-1 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-[11px] font-medium text-white"
+                    >
+                      {bi('+ 配音轨', '+ Voice')}
+                    </button>
+                    <button
+                      onClick={() => {
+                        appendTrimmedAsset(trimTarget.asset.id, trimTarget.inMs, trimTarget.outMs, 'bgm');
+                        showToast('success', bi('已插入选中 BGM 片段', 'Inserted trimmed BGM clip'));
+                        setTrimTarget(null);
+                      }}
+                      className="flex-1 py-1.5 rounded-md bg-[#2a2a33] hover:bg-[#353540] text-[11px] text-zinc-100"
+                    >
+                      {bi('+ BGM', '+ BGM')}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </aside>
   );
 }

@@ -1,12 +1,19 @@
-import { Keyboard, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Keyboard, RotateCcw, X } from 'lucide-react';
 
 import { useI18n } from '../lib/i18n';
+import {
+  SHORTCUT_DEFS,
+  formatKeyEventCombo,
+  loadCustomShortcuts,
+  saveCustomShortcuts,
+  type ShortcutActionId,
+  type ShortcutMap,
+} from '../lib/shortcuts';
 
 /**
- * 剪辑快捷键速查弹窗（按 ? 键快速呼出）
- *
- * @author luyongqiang
- * @date 2026-12-27
+ * 剪辑快捷键速查与自定义改键弹窗（按 ? 键快速呼出）
+ * 点击任意快捷键键位即可重新录制并持久化至 localStorage。
  */
 
 interface ShortcutsModalProps {
@@ -16,47 +23,45 @@ interface ShortcutsModalProps {
 
 export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
   const { bi } = useI18n();
+  const [overrides, setOverrides] = useState<ShortcutMap>(() => loadCustomShortcuts());
+  const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
+
+  useEffect(() => {
+    if (!open || !recordingId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecordingId(null);
+        return;
+      }
+      const combo = formatKeyEventCombo(e);
+      if (!combo) return;
+      const next: ShortcutMap = { ...overrides, [recordingId]: combo };
+      setOverrides(next);
+      saveCustomShortcuts(next);
+      setRecordingId(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, recordingId, overrides]);
+
   if (!open) return null;
 
-  const groups = [
-    {
-      title: bi('播放与时间轴导航', 'Playback & Navigation'),
-      items: [
-        { keys: 'Space / K', desc: bi('播放 / 暂停', 'Play / Pause') },
-        { keys: 'J / L', desc: bi('快退 3 秒 / 快进 3 秒', 'Jump Back / Forward 3s') },
-        { keys: '← / →', desc: bi('逐帧微调（±1 帧）', 'Step ±1 Frame') },
-        { keys: 'Shift + ← / →', desc: bi('微调 ±1 秒', 'Jump ±1 Second') },
-        { keys: 'Ctrl + 滚轮', desc: bi('以光标为中心缩放时间轴', 'Zoom Timeline at Cursor') },
-      ],
-    },
-    {
-      title: bi('高效剪辑、标记与区间试导出', 'Editing, Markers & Range Export'),
-      items: [
-        { keys: 'S / Ctrl + B', desc: bi('在指针处分割选中片段', 'Split Selected Clip at Playhead') },
-        { keys: 'Q / W', desc: bi('修剪选中片段开头 / 结尾至播放头', 'Trim Clip Start / End to Playhead') },
-        { keys: 'M / Shift + M', desc: bi('添加点标记 / 添加范围标记（可拖拽边缘、双击改名）', 'Add Point / Range Marker (drag edges, double-click rename)') },
-        { keys: 'I / O', desc: bi('标记区间试导出入点 / 出点', 'Set Export Range In / Out') },
-        { keys: 'Ctrl + Shift + C / V', desc: bi('复制片段属性 / 打开选择性粘贴属性弹窗', 'Copy / Paste Clip Attributes') },
-        { keys: 'Alt + 拖拽', desc: bi('临时关闭时间轴磁吸对齐', 'Temporarily Bypass Snapping') },
-        { keys: 'Delete', desc: bi('删除当前选中片段/标注/字幕', 'Delete Selected Item') },
-      ],
-    },
-    {
-      title: bi('AI 助手、素材与工程历史', 'AI Assistant, Media & History'),
-      items: [
-        { keys: 'Ctrl + K', desc: bi('呼出内置 AI 快捷指令面板与本地 MCP 桥接', 'Open AI Command Palette & MCP Bridge') },
-        { keys: 'Ctrl + D', desc: bi('复制选中的主轨道片段', 'Duplicate Selected Main Clip') },
-        { keys: 'Ctrl + V', desc: bi('粘贴剪贴板截图并直接插入主轨道', 'Paste Clipboard Screenshot to Main Track') },
-        { keys: 'Ctrl + S', desc: bi('保存当前工程', 'Save Project') },
-        { keys: 'Ctrl + Z / Y', desc: bi('撤销 / 重做', 'Undo / Redo') },
-        { keys: '?', desc: bi('打开 / 关闭快捷键速查表', 'Toggle Shortcuts Cheat Sheet') },
-      ],
-    },
+  const groups: Array<{ id: 'playback' | 'edit' | 'project'; title: string }> = [
+    { id: 'playback', title: bi('播放与导航', 'Playback & Navigation') },
+    { id: 'edit', title: bi('高效剪辑与标记', 'Editing & Markers') },
+    { id: 'project', title: bi('AI 助手与工程', 'AI & Project') },
   ];
+
+  const hasOverrides = Object.keys(overrides).length > 0;
 
   return (
     <div
-      onClick={onClose}
+      onClick={() => {
+        setRecordingId(null);
+        onClose();
+      }}
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-center justify-center p-4"
     >
       <div
@@ -67,38 +72,82 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           <div className="flex items-center gap-2">
             <Keyboard className="w-4 h-4 text-zinc-200" />
             <h2 className="text-sm font-semibold text-zinc-100">
-              {bi('剪辑快捷键速查表', 'Keyboard Shortcuts')}
+              {bi('快捷键速查与自定义改键', 'Keyboard Shortcuts')}
             </h2>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1 rounded text-zinc-400 hover:text-white hover:bg-[#27272c]"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {hasOverrides && (
+              <button
+                onClick={() => {
+                  setOverrides({});
+                  saveCustomShortcuts({});
+                  setRecordingId(null);
+                }}
+                className="px-2 py-1 rounded text-[10px] text-zinc-300 hover:text-white hover:bg-[#27272c] flex items-center gap-1"
+                title={bi('恢复全部默认快捷键', 'Reset all shortcuts to default')}
+              >
+                <RotateCcw className="w-3 h-3" />
+                {bi('恢复默认', 'Reset')}
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="p-1 rounded text-zinc-400 hover:text-white hover:bg-[#27272c]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+          <p className="text-[11px] text-zinc-400">
+            {bi(
+              '点击右侧键位并按下新组合键即可改键（Esc 取消录制）。',
+              'Click any key badge and press a new shortcut to remap (Esc cancels).'
+            )}
+          </p>
+
           {groups.map((g) => (
-            <div key={g.title} className="space-y-1.5">
+            <div key={g.id} className="space-y-1.5">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
                 {g.title}
               </div>
               <div className="bg-[#121215] border border-[#25252b] rounded-lg divide-y divide-[#202026]">
-                {g.items.map((it) => (
-                  <div
-                    key={it.keys}
-                    className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <span className="text-zinc-300">{it.desc}</span>
-                    <kbd className="px-2 py-0.5 rounded bg-[#23232a] border border-[#34343e] font-mono text-[11px] text-zinc-100">
-                      {it.keys}
-                    </kbd>
-                  </div>
-                ))}
+                {SHORTCUT_DEFS.filter((d) => d.group === g.id).map((def) => {
+                  const isRec = recordingId === def.id;
+                  const val = overrides[def.id] ?? def.defaultKey;
+                  const isCustom = Boolean(overrides[def.id]);
+                  return (
+                    <div
+                      key={def.id}
+                      className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <span className="text-zinc-300">{bi(def.zh, def.en)}</span>
+                      <button
+                        onClick={() => setRecordingId(isRec ? null : def.id)}
+                        className={`px-2 py-0.5 rounded border font-mono text-[11px] transition ${
+                          isRec
+                            ? 'bg-indigo-500/30 border-indigo-400 text-indigo-100 animate-pulse'
+                            : isCustom
+                              ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/25'
+                              : 'bg-[#23232a] border-[#34343e] text-zinc-100 hover:border-indigo-400/60'
+                        }`}
+                      >
+                        {isRec ? bi('请按键…', 'Press key…') : val}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ))}
+
+          <div className="text-[10px] text-zinc-500 pt-1">
+            {bi(
+              '注：Ctrl+滚轮缩放、Alt+拖拽关闭磁吸、Delete 删除与 ? 唤起本窗口为系统保留快捷键。',
+              'Note: Ctrl+Wheel zoom, Alt+Drag bypass snap, Delete, and ? remain system defaults.'
+            )}
+          </div>
         </div>
       </div>
     </div>

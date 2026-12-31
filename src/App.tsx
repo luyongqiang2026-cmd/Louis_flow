@@ -48,6 +48,7 @@ const TtsStudioModal = lazy(() =>
   import('./components/TtsStudioModal').then((m) => ({ default: m.TtsStudioModal }))
 );
 import { useI18n } from './lib/i18n';
+import { loadCustomShortcuts, matchesShortcut } from './lib/shortcuts';
 import {
   backend,
   isTauriRuntime,
@@ -119,6 +120,8 @@ export default function App() {
         : 'LouisFlow — PPT & Voice Video Studio';
   }, [locale]);
 
+  const project = useProjectStore((s) => s.project);
+  const isPlaying = useProjectStore((s) => s.isPlaying);
   const toast = useProjectStore((s) => s.toast);
   const clearToast = useProjectStore((s) => s.clearToast);
   const showToast = useProjectStore((s) => s.showToast);
@@ -351,7 +354,8 @@ export default function App() {
       if (isFormField && !allowInField) return;
 
       const s = useProjectStore.getState();
-      if (e.code === 'Space') {
+      const customKeys = loadCustomShortcuts();
+      if (matchesShortcut(e, 'playPause', customKeys) || (!customKeys.playPause && e.code === 'Space')) {
         e.preventDefault();
         if (s.getTotalDurationMs() > 0) {
           if (!s.isPlaying && s.playheadMs >= s.getTotalDurationMs() - 50) {
@@ -359,10 +363,10 @@ export default function App() {
           }
           s.setIsPlaying(!s.isPlaying);
         }
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      } else if (matchesShortcut(e, 'save', customKeys)) {
         e.preventDefault();
         handleSaveProject();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      } else if (matchesShortcut(e, 'undo', customKeys)) {
         e.preventDefault();
         s.undo();
       } else if (
@@ -372,12 +376,12 @@ export default function App() {
         e.preventDefault();
         s.redo();
       } else if (
-        (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) ||
-        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b')
+        matchesShortcut(e, 'split', customKeys) ||
+        (!customKeys.split && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b')
       ) {
         e.preventDefault();
         s.splitSelectedAtPlayhead();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+      } else if (matchesShortcut(e, 'duplicate', customKeys)) {
         if (s.selection.kind === 'main') {
           e.preventDefault();
           s.duplicateMainClip(s.selection.id);
@@ -425,15 +429,15 @@ export default function App() {
         const step = e.shiftKey ? 1000 : Math.round(1000 / Math.max(1, s.project.meta.fps));
         s.setIsPlaying(false);
         s.setPlayheadMs(Math.min(s.getTotalDurationMs(), s.playheadMs + step));
-      } else if (!mod && key === 'i') {
+      } else if (matchesShortcut(e, 'rangeIn', customKeys)) {
         e.preventDefault();
         s.setExportRangeIn(s.playheadMs);
         s.showToast('info', bi('已标记试导出入点 (In)', 'Export In point set'));
-      } else if (!mod && key === 'o') {
+      } else if (matchesShortcut(e, 'rangeOut', customKeys)) {
         e.preventDefault();
         s.setExportRangeOut(s.playheadMs);
         s.showToast('info', bi('已标记试导出出点 (Out)', 'Export Out point set'));
-      } else if (mod && !e.shiftKey && key === 'k') {
+      } else if (matchesShortcut(e, 'aiPalette', customKeys)) {
         e.preventDefault();
         setAiCommandOpen((prev) => !prev);
       } else if (mod && e.shiftKey && key === 'c') {
@@ -449,24 +453,24 @@ export default function App() {
           e.preventDefault();
           setPasteAttributesOpen(true);
         }
-      } else if (!mod && key === 'q') {
+      } else if (matchesShortcut(e, 'trimStart', customKeys)) {
         e.preventDefault();
         if (s.trimSelectedStartToPlayhead()) {
-          s.showToast('info', bi('已修剪片段开头至播放头 (Q)', 'Trimmed clip start to playhead (Q)'));
+          s.showToast('info', bi('已修剪片段开头至播放头', 'Trimmed clip start to playhead'));
         }
-      } else if (!mod && key === 'w') {
+      } else if (matchesShortcut(e, 'trimEnd', customKeys)) {
         e.preventDefault();
         if (s.trimSelectedEndToPlayhead()) {
-          s.showToast('info', bi('已修剪片段结尾至播放头 (W)', 'Trimmed clip end to playhead (W)'));
+          s.showToast('info', bi('已修剪片段结尾至播放头', 'Trimmed clip end to playhead'));
         }
       } else if (!mod && key === 'm' && e.shiftKey) {
         e.preventDefault();
         s.addRangeMarker();
         s.showToast('info', bi('已添加范围标记 (Shift+M)', 'Range marker added (Shift+M)'));
-      } else if (!mod && key === 'm') {
+      } else if (matchesShortcut(e, 'marker', customKeys)) {
         e.preventDefault();
         s.addMarkerAtPlayhead();
-        s.showToast('info', bi('已在当前指针处添加标记点 (M)', 'Timeline marker added (M)'));
+        s.showToast('info', bi('已在当前指针处添加标记点', 'Timeline marker added'));
       } else if (!mod && (e.key === '?' || (e.shiftKey && e.key === '/'))) {
         e.preventDefault();
         setShortcutsOpen((prev) => !prev);
@@ -512,6 +516,28 @@ export default function App() {
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
   }, []);
+
+  // 编辑间隙（停顿 >= 3s 且未在播放/导出）低优先级后台预渲染耗时片段
+  useEffect(() => {
+    if (!isTauriRuntime() || isPlaying || exportOpen) return;
+    const hasHeavy = project.timeline.mainTrack.some(
+      (c) =>
+        (c.motion === 'none' || !c.motion) &&
+        ((c.zoomKeyframes?.length ?? 0) > 0 ||
+          ((c.clipType === 'video' || c.clipType === 'animatedSlide') &&
+            Math.abs((c.speed ?? 1) - 1) >= 0.01))
+    );
+    if (!hasHeavy) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || useProjectStore.getState().isPlaying) return;
+      backend.prerenderHeavySegments(useProjectStore.getState().project).catch(() => {});
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [project.timeline.mainTrack, project.meta.width, project.meta.height, project.meta.fps, isPlaying, exportOpen]);
 
   // 桌面原生文件拖放导入（支持直接拖入 PPT/PDF、图片、视频、音频）
   useEffect(() => {

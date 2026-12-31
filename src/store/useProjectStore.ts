@@ -481,6 +481,8 @@ interface EditorState {
 
   /** 当前时间轴指针位置（毫秒） */
   playheadMs: number;
+  hoverPreviewMs: number | null;
+  setHoverPreviewMs: (ms: number | null) => void;
   isPlaying: boolean;
   mutePreviewAudio: boolean;
   /** 时间轴缩放（每秒像素数） */
@@ -645,6 +647,13 @@ interface EditorState {
   pasteAttributesToClips: (keys: string[], applyToAllOnTrack: boolean) => number;
   addVoiceoverClipAt: (asset: Asset, startMs: number) => void;
   applyAutoZoomToMainClip: (clipId: string, zoom?: number) => number;
+  appendTrimmedAsset: (
+    assetId: string,
+    trimInMs: number,
+    trimOutMs: number,
+    target: 'main' | 'voice' | 'bgm'
+  ) => void;
+  deleteKeyHint: (clipId: string, hintIndex: number) => void;
 
   // 便捷计算
   getTotalDurationMs: () => number;
@@ -678,6 +687,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   historyFuture: [],
   pendingSnapshot: null,
   playheadMs: 0,
+  hoverPreviewMs: null,
   isPlaying: false,
   mutePreviewAudio: false,
   pxPerSecond: 48,
@@ -795,6 +805,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
     }),
 
   setPlayheadMs: (ms) => set({ playheadMs: Math.max(0, ms) }),
+  setHoverPreviewMs: (ms) => set({ hoverPreviewMs: ms === null ? null : Math.max(0, ms) }),
   setIsPlaying: (playing) => set({ isPlaying: playing }),
   setMutePreviewAudio: (muted) => set({ mutePreviewAudio: muted }),
   setPxPerSecond: (px) => set({ pxPerSecond: Math.max(8, Math.min(240, Math.round(px))) }),
@@ -1066,6 +1077,83 @@ export const useProjectStore = create<EditorState>((set, get) => ({
           timeline: { ...p.timeline, mainTrack: [...p.timeline.mainTrack, clip] },
         };
       })
+    ),
+
+  appendTrimmedAsset: (assetId, trimInMs, trimOutMs, target) =>
+    set((s) =>
+      commitProject(s, (p) => {
+        const asset = p.assets.find((a) => a.id === assetId);
+        if (!asset) return p;
+        const total = Math.max(500, asset.durationMs ?? 5000);
+        const safeIn = Math.max(0, Math.min(total - 200, Math.round(trimInMs)));
+        const safeOut = Math.max(safeIn + 200, Math.min(total, Math.round(trimOutMs)));
+        const dur = safeOut - safeIn;
+
+        if (target === 'main' && (asset.kind === 'video' || asset.kind === 'image')) {
+          const clip: MainClip = {
+            id: uid('clip'),
+            assetId: asset.id,
+            label: asset.name,
+            clipType: asset.kind === 'video' ? 'video' : 'slide',
+            durationMs: dur,
+            trimInMs: safeIn,
+            trimOutMs: safeOut,
+            transitionOut: { type: 'none', durationMs: 0 },
+            motion: 'none',
+            linkedAudioClipId: null,
+            notes: asset.slideNotes ?? asset.slideText ?? null,
+          };
+          return {
+            ...p,
+            timeline: { ...p.timeline, mainTrack: [...p.timeline.mainTrack, clip] },
+          };
+        }
+
+        if ((target === 'voice' || target === 'bgm') && asset.kind === 'audio') {
+          const list = target === 'voice' ? p.timeline.voiceTrack : p.timeline.bgmTrack;
+          const end = list.reduce((mx, c) => Math.max(mx, c.startMs + audioClipDuration(c)), 0);
+          const audioClip: AudioClip = {
+            id: uid(target),
+            assetId: asset.id,
+            label: asset.name,
+            startMs: target === 'bgm' ? end : Math.max(end, s.playheadMs),
+            trimInMs: safeIn,
+            trimOutMs: safeOut,
+            volume: target === 'bgm' ? 0.22 : 1.0,
+            muted: false,
+            fadeInMs: target === 'bgm' ? 600 : 80,
+            fadeOutMs: target === 'bgm' ? 800 : 80,
+            loopEnabled: false,
+            duckingEnabled: target === 'bgm',
+            speed: 1.0,
+            denoiseEnabled: false,
+            normalizeLufs: null,
+          };
+          return {
+            ...p,
+            timeline:
+              target === 'voice'
+                ? { ...p.timeline, voiceTrack: [...p.timeline.voiceTrack, audioClip] }
+                : { ...p.timeline, bgmTrack: [...p.timeline.bgmTrack, audioClip] },
+          };
+        }
+        return p;
+      })
+    ),
+
+  deleteKeyHint: (clipId, hintIndex) =>
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          mainTrack: p.timeline.mainTrack.map((c) => {
+            if (c.id !== clipId || !c.keyHints?.length) return c;
+            const next = c.keyHints.filter((_, idx) => idx !== hintIndex);
+            return { ...c, keyHints: next };
+          }),
+        },
+      }))
     ),
 
   updateMainClip: (id, patch, recordHistory = true) =>

@@ -17,7 +17,13 @@ import {
   Type,
 } from 'lucide-react';
 
+import {
+  computeCanvasFrameRect,
+  hasCanvasFraming,
+  resolveCanvasStyle,
+} from '../lib/canvasPresets';
 import { useI18n } from '../lib/i18n';
+import { sampleActiveClickRipples, sampleSmoothedPointer } from '../lib/pointerSmooth';
 import { backend, pickImageFiles, toMediaUrl } from '../lib/tauri';
 import { buildMainSpans, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
@@ -44,8 +50,11 @@ import { KeyHintHud } from './KeyHintHud';
 export function PreviewCanvas() {
   const { bi } = useI18n();
   const project = useProjectStore((s) => s.project);
-  const playheadMs = useProjectStore((s) => s.playheadMs);
+  const actualPlayheadMs = useProjectStore((s) => s.playheadMs);
+  const hoverPreviewMs = useProjectStore((s) => s.hoverPreviewMs);
   const isPlaying = useProjectStore((s) => s.isPlaying);
+  const isHoverScrubbing = !isPlaying && hoverPreviewMs !== null;
+  const playheadMs = isHoverScrubbing ? hoverPreviewMs : actualPlayheadMs;
   const setPlayheadMs = useProjectStore((s) => s.setPlayheadMs);
   const setIsPlaying = useProjectStore((s) => s.setIsPlaying);
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
@@ -57,6 +66,7 @@ export function PreviewCanvas() {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const framedStageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const videoCacheRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   /** 记录上一帧激活的主轨道片段 ID，用于精准识别“刚切页”时机 */
@@ -545,6 +555,221 @@ export function PreviewCanvas() {
         }
       }
 
+      // 在主画面坐标系内绘制平滑光标与点击波纹（与局部放大 focusZoom 对齐，然后再统一包进圆角样机框）
+      const canvasStyle = resolveCanvasStyle(project.meta.canvasStyle);
+      const pointerEvents = current.kind === 'main' ? (current.clip?.pointerEvents ?? []) : [];
+      if (
+        pointerEvents.length > 0 &&
+        (canvasStyle.clickRipple || canvasStyle.cursorStyle !== 'hidden')
+      ) {
+        const clipSpeed = current.kind === 'main' ? Math.max(0.25, Math.min(4, current.clip?.speed ?? 1)) : 1;
+        const clipTrimIn = current.kind === 'main' ? (current.clip?.trimInMs ?? 0) : 0;
+        const rawTimeMs = clipTrimIn + Math.max(0, playheadMs - current.startMs) * clipSpeed;
+        const mapPoint = (nx: number, ny: number): [number, number] => {
+          const sx = nx * cw;
+          const sy = ny * ch;
+          if (focusScale > 1.001) {
+            const tx = Math.max(cw - cw * focusScale, Math.min(0, cw / 2 - focusX * cw * focusScale));
+            const ty = Math.max(ch - ch * focusScale, Math.min(0, ch / 2 - focusY * ch * focusScale));
+            return [tx + sx * focusScale, ty + sy * focusScale];
+          }
+          return [sx, sy];
+        };
+
+        if (canvasStyle.clickRipple) {
+          const ripples = sampleActiveClickRipples(pointerEvents, rawTimeMs);
+          for (const rp of ripples) {
+            const [rx, ry] = mapPoint(rp.x, rp.y);
+            const ease = 1 - Math.pow(1 - rp.progress, 3);
+            const radius = (10 + 46 * ease) * (cw / 1920);
+            const alpha = Math.max(0, 1 - rp.progress);
+            const rgb = rp.kind === 'rightClick' ? '245, 158, 11' : '56, 189, 248';
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(rx, ry, radius, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(${rgb}, ${alpha * 0.9})`;
+            ctx.lineWidth = Math.max(2, 4 * (cw / 1920));
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(rx, ry, radius * 0.45, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(${rgb}, ${alpha * 0.22})`;
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+
+        if (canvasStyle.cursorStyle !== 'hidden') {
+          const ptr = sampleSmoothedPointer(pointerEvents, rawTimeMs);
+          if (ptr) {
+            const [px, py] = mapPoint(ptr.x, ptr.y);
+            const s = (cw / 1920) * (ptr.pressed ? 0.88 : 1);
+            ctx.save();
+            if (canvasStyle.cursorStyle === 'highlight') {
+              ctx.beginPath();
+              ctx.arc(px, py, 22 * (cw / 1920), 0, Math.PI * 2);
+              ctx.fillStyle = ptr.pressed
+                ? 'rgba(56, 189, 248, 0.34)'
+                : 'rgba(250, 204, 21, 0.28)';
+              ctx.fill();
+              ctx.strokeStyle = ptr.pressed
+                ? 'rgba(56, 189, 248, 0.7)'
+                : 'rgba(250, 204, 21, 0.65)';
+              ctx.lineWidth = Math.max(1.5, 2 * (cw / 1920));
+              ctx.stroke();
+            }
+            // 清晰矢量指针图标（黑边白芯，任何底色均高对比度可见）
+            ctx.translate(px, py);
+            ctx.scale(s, s);
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(0, 30);
+            ctx.lineTo(8, 23);
+            ctx.lineTo(14, 34);
+            ctx.lineTo(19, 31);
+            ctx.lineTo(13, 20);
+            ctx.lineTo(23, 20);
+            ctx.closePath();
+            ctx.shadowColor = 'rgba(0,0,0,0.45)';
+            ctx.shadowBlur = 6;
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+            ctx.lineWidth = 2.2;
+            ctx.strokeStyle = '#09090b';
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      // 镜头暗角实时预览（与 FFmpeg vignette 对齐）
+      if ((canvasStyle.vignette ?? 0) > 0.01) {
+        const vig = Math.max(0, Math.min(1, canvasStyle.vignette ?? 0));
+        ctx.save();
+        const grad = ctx.createRadialGradient(
+          cw / 2,
+          ch / 2,
+          Math.min(cw, ch) * 0.25,
+          cw / 2,
+          ch / 2,
+          Math.hypot(cw, ch) * 0.56
+        );
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, `rgba(0,0,0,${(vig * 0.72).toFixed(3)})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, cw, ch);
+        ctx.restore();
+      }
+
+      // 应用画布包装（渐变/纯色背景 + 柔和阴影 + 可选 macOS / 浏览器样机外框 + 圆角裁剪）
+      if (hasCanvasFraming(canvasStyle)) {
+        let stage = framedStageCanvasRef.current;
+        if (!stage || stage.width !== cw || stage.height !== ch) {
+          stage = document.createElement('canvas');
+          stage.width = cw;
+          stage.height = ch;
+          framedStageCanvasRef.current = stage;
+        }
+        const sctx = stage.getContext('2d');
+        if (sctx) {
+          sctx.clearRect(0, 0, cw, ch);
+          sctx.drawImage(canvas, 0, 0);
+
+          // 1. 背景层
+          if (canvasStyle.backgroundType === 'solid') {
+            ctx.fillStyle = canvasStyle.backgroundStart || '#0f172a';
+          } else if (canvasStyle.backgroundType === 'gradient') {
+            const rad = ((canvasStyle.backgroundAngle ?? 135) * Math.PI) / 180;
+            const dx = Math.cos(rad) * (cw / 2);
+            const dy = Math.sin(rad) * (ch / 2);
+            const grad = ctx.createLinearGradient(cw / 2 - dx, ch / 2 - dy, cw / 2 + dx, ch / 2 + dy);
+            grad.addColorStop(0, canvasStyle.backgroundStart || '#0f172a');
+            grad.addColorStop(1, canvasStyle.backgroundEnd || '#1e1b4b');
+            ctx.fillStyle = grad;
+          } else {
+            ctx.fillStyle = '#0b0d11';
+          }
+          ctx.fillRect(0, 0, cw, ch);
+
+          const rect = computeCanvasFrameRect(cw, ch, canvasStyle);
+
+          // 2. 柔和外阴影
+          if (canvasStyle.shadow && (canvasStyle.padding > 0.002 || canvasStyle.frameStyle !== 'none')) {
+            ctx.save();
+            ctx.shadowColor = `rgba(0, 0, 0, ${canvasStyle.shadowOpacity})`;
+            ctx.shadowBlur = Math.max(12, Math.round(48 * (cw / 1920)));
+            ctx.shadowOffsetY = Math.max(6, Math.round(18 * (ch / 1080)));
+            ctx.fillStyle = '#111318';
+            ctx.beginPath();
+            ctx.roundRect(rect.outerX, rect.outerY, rect.outerW, rect.outerH, rect.radius);
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // 3. 整体圆角容器裁剪
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(rect.outerX, rect.outerY, rect.outerW, rect.outerH, rect.radius);
+          ctx.clip();
+
+          // 4. 样机顶部窗口栏（macOS / 浏览器）
+          if (rect.chromeH > 0) {
+            ctx.fillStyle = canvasStyle.frameStyle === 'browser' ? '#1f2128' : '#1b1d24';
+            ctx.fillRect(rect.outerX, rect.outerY, rect.outerW, rect.chromeH);
+            ctx.fillStyle = 'rgba(255,255,255,0.08)';
+            ctx.fillRect(rect.outerX, rect.outerY + rect.chromeH - 1, rect.outerW, 1);
+
+            const dotY = rect.outerY + rect.chromeH / 2;
+            const dotR = Math.max(4, Math.round(rect.chromeH * 0.145));
+            const dotGap = dotR * 3.1;
+            const startX = rect.outerX + dotR * 2.8;
+            ['#ff5f57', '#febc2e', '#28c840'].forEach((col, i) => {
+              ctx.beginPath();
+              ctx.arc(startX + i * dotGap, dotY, dotR, 0, Math.PI * 2);
+              ctx.fillStyle = col;
+              ctx.fill();
+            });
+
+            const titleText = (canvasStyle.frameTitle || project.meta.name || '').trim();
+            if (canvasStyle.frameStyle === 'browser') {
+              const barW = Math.min(rect.outerW * 0.48, Math.max(160, rect.outerW * 0.4));
+              const barH = Math.round(rect.chromeH * 0.54);
+              const barX = rect.outerX + (rect.outerW - barW) / 2;
+              const barY = rect.outerY + (rect.chromeH - barH) / 2;
+              ctx.fillStyle = 'rgba(255,255,255,0.08)';
+              ctx.beginPath();
+              ctx.roundRect(barX, barY, barW, barH, barH / 2);
+              ctx.fill();
+              if (titleText) {
+                ctx.fillStyle = 'rgba(228,228,231,0.72)';
+                ctx.font = `500 ${Math.max(10, Math.round(barH * 0.46))}px sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(titleText, rect.outerX + rect.outerW / 2, dotY, barW - 24);
+              }
+            } else if (titleText) {
+              ctx.fillStyle = 'rgba(228,228,231,0.72)';
+              ctx.font = `500 ${Math.max(10, Math.round(rect.chromeH * 0.32))}px sans-serif`;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(titleText, rect.outerX + rect.outerW / 2, dotY, rect.outerW * 0.5);
+            }
+          }
+
+          // 5. 绘制主画面内容区
+          ctx.drawImage(stage, rect.innerX, rect.innerY, rect.innerW, rect.innerH);
+          ctx.restore();
+
+          // 6. 极细内高光描边，提升暗底层次感
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(rect.outerX, rect.outerY, rect.outerW, rect.outerH, rect.radius);
+          ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+          ctx.lineWidth = Math.max(1, cw / 1280);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
       // 实时叠加覆盖轨（Logo 水印 / 图片叠加 / 外部视频画中画 / 圆形讲师头像）
       for (const oc of project.timeline.overlayTrack) {
         if (playheadMs < oc.startMs || playheadMs > oc.startMs + oc.durationMs) continue;
@@ -925,7 +1150,9 @@ export function PreviewCanvas() {
     project.cover.transition,
     project.meta.width,
     project.meta.height,
+    project.meta.name,
     project.meta.showChapterBar,
+    project.meta.canvasStyle,
     project.timeline.overlayTrack,
     project.timeline.annotationTrack,
     project.timeline.subtitleTrack,
