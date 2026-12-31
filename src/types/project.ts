@@ -9,10 +9,12 @@
 export type AspectRatio = '16:9' | '4:3' | '3:4' | '9:16' | 'custom';
 
 export interface CanvasStyleConfig {
-  backgroundType: 'none' | 'solid' | 'gradient';
+  backgroundType: 'none' | 'solid' | 'gradient' | 'wallpaper';
   backgroundStart: string;
   backgroundEnd: string;
   backgroundAngle: number;
+  /** 可选自定义壁纸图片路径（backgroundType === 'wallpaper' 时生效，空值使用内置模糊极光壁纸） */
+  wallpaperPath?: string | null;
   /** 四周留白比例（0 ~ 0.16） */
   padding: number;
   /** 主画面圆角像素（基于 1920 宽按比例缩放） */
@@ -31,6 +33,12 @@ export interface CanvasStyleConfig {
   clickSfx?: boolean;
   /** 导出时按按键提示时刻合成键盘敲击音效 */
   keySfx?: boolean;
+  /** 镜头缩放与过渡轻量运动模糊 */
+  motionBlur?: boolean;
+  /** 2.5D 水平透视倾斜角度（-12 ~ 12 度） */
+  tiltX?: number;
+  /** 2.5D 垂直透视倾斜角度（-12 ~ 12 度） */
+  tiltY?: number;
 }
 
 export interface ProjectMeta {
@@ -123,6 +131,7 @@ export interface PointerEventRecord {
 export interface KeyHintRecord {
   timeMs: number;
   label: string;
+  durationMs?: number;
 }
 
 export interface ExportCacheStats {

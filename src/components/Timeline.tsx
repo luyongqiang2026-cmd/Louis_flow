@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 
 import { TRANSITION_LABELS_I18N, useI18n } from '../lib/i18n';
+import { playSfxPreview } from '../lib/sfxPreview';
 import { toMediaUrl } from '../lib/tauri';
 import {
   audioClipDuration,
@@ -73,6 +74,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const setPlayheadMs = useProjectStore((s) => s.setPlayheadMs);
   const setHoverPreviewMs = useProjectStore((s) => s.setHoverPreviewMs);
   const deleteKeyHint = useProjectStore((s) => s.deleteKeyHint);
+  const updateKeyHint = useProjectStore((s) => s.updateKeyHint);
   const setPxPerSecond = useProjectStore((s) => s.setPxPerSecond);
   const setSelection = useProjectStore((s) => s.setSelection);
   const toggleSnap = useProjectStore((s) => s.toggleSnap);
@@ -1654,27 +1656,95 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
               })}
             </div>
 
-            {/* 可编辑按键提示轨（仅当片段记录了 keyHints 时显示） */}
+            {/* 可编辑按键提示轨（仅当片段记录了 keyHints 时显示，支持悬停试听与左右拖拽裁剪） */}
             {spans.some((sp) => sp.kind === 'main' && (sp.clip?.keyHints?.length ?? 0) > 0) && (
               <div className="h-6 border-t border-[#252529] bg-[#131317] relative shrink-0">
                 {spans.flatMap((sp) => {
                   if (sp.kind !== 'main' || !sp.clip?.keyHints?.length) return [];
                   const speed = Math.max(0.25, Math.min(4, sp.clip.speed ?? 1));
                   const trimIn = sp.clip.trimInMs ?? 0;
+                  const maxRawMs = trimIn + sp.durationMs * speed;
+                  const beginDrag = (
+                    e: React.PointerEvent,
+                    mode: 'move' | 'resize-l' | 'resize-r',
+                    idx: number,
+                    origTimeMs: number,
+                    origDurMs: number
+                  ) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    const startX = e.clientX;
+                    let moved = false;
+                    let lastTime = origTimeMs;
+                    let lastDur = origDurMs;
+                    const onMove = (ev: PointerEvent) => {
+                      const dx = ev.clientX - startX;
+                      if (Math.abs(dx) > 2) moved = true;
+                      const deltaRawMs = (dx / Math.max(10, pxPerSecond)) * 1000 * speed;
+                      if (mode === 'move') {
+                        lastTime = Math.max(
+                          trimIn,
+                          Math.min(maxRawMs - 200, Math.round(origTimeMs + deltaRawMs))
+                        );
+                        lastDur = origDurMs;
+                      } else if (mode === 'resize-l') {
+                        const origEnd = origTimeMs + origDurMs;
+                        lastTime = Math.max(
+                          trimIn,
+                          Math.min(origEnd - 200, Math.round(origTimeMs + deltaRawMs))
+                        );
+                        lastDur = Math.max(200, Math.min(8000, origEnd - lastTime));
+                      } else {
+                        lastTime = origTimeMs;
+                        lastDur = Math.max(
+                          200,
+                          Math.min(8000, maxRawMs - origTimeMs, Math.round(origDurMs + deltaRawMs))
+                        );
+                      }
+                      updateKeyHint(sp.id, idx, { timeMs: lastTime, durationMs: lastDur }, false);
+                    };
+                    const onUp = () => {
+                      window.removeEventListener('pointermove', onMove);
+                      window.removeEventListener('pointerup', onUp);
+                      if (moved) {
+                        updateKeyHint(sp.id, idx, { timeMs: lastTime, durationMs: lastDur }, true);
+                      }
+                    };
+                    window.addEventListener('pointermove', onMove);
+                    window.addEventListener('pointerup', onUp);
+                  };
                   return sp.clip.keyHints.map((kh, idx) => {
                     const localMs = (kh.timeMs - trimIn) / speed;
                     if (localMs < 0 || localMs > sp.durationMs) return null;
                     const tMs = sp.startMs + localMs;
+                    const durMs = Math.max(200, kh.durationMs ?? 1200);
+                    const chipW = Math.max(48, Math.round((durMs / speed / 1000) * pxPerSecond));
                     return (
                       <div
-                        key={`${sp.id}-kh-${idx}-${kh.timeMs}`}
-                        style={{ left: msToPx(tMs) }}
-                        className="absolute top-0.5 flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-500/25 border border-violet-400/50 text-[9px] text-violet-100 whitespace-nowrap z-10 group"
+                        key={`${sp.id}-kh-${idx}`}
+                        style={{ left: msToPx(tMs), width: chipW }}
+                        onMouseEnter={() => {
+                          playSfxPreview('key');
+                        }}
+                        onPointerDown={(e) => beginDrag(e, 'move', idx, kh.timeMs, durMs)}
+                        title={bi(
+                          `${kh.label}（${(durMs / 1000).toFixed(1)}s）— 悬停试听，拖动移动，拉边缘裁剪`,
+                          `${kh.label} (${(durMs / 1000).toFixed(1)}s) — hover to audition, drag to move/trim`
+                        )}
+                        className="absolute top-0.5 h-5 flex items-center justify-between px-1.5 rounded bg-violet-500/25 border border-violet-400/50 text-[9px] text-violet-100 whitespace-nowrap overflow-hidden z-10 group cursor-grab active:cursor-grabbing select-none"
                       >
+                        <span
+                          onPointerDown={(e) => beginDrag(e, 'resize-l', idx, kh.timeMs, durMs)}
+                          className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-violet-300/60"
+                        />
                         <button
-                          onClick={() => setPlayheadMs(tMs)}
-                          className="font-mono hover:text-white"
-                          title={bi('跳转到该按键提示', 'Jump to shortcut hint')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPlayheadMs(tMs);
+                            playSfxPreview('key');
+                          }}
+                          className="font-mono hover:text-white truncate pl-0.5"
+                          title={bi('跳转到该按键提示并试听', 'Jump to hint & audition')}
                         >
                           {kh.label}
                         </button>
@@ -1683,11 +1753,15 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                             e.stopPropagation();
                             deleteKeyHint(sp.id, idx);
                           }}
-                          className="text-violet-300/70 hover:text-rose-300 ml-0.5"
+                          className="text-violet-300/70 hover:text-rose-300 ml-0.5 shrink-0 pr-0.5"
                           title={bi('删除此按键提示', 'Remove hint')}
                         >
                           ×
                         </button>
+                        <span
+                          onPointerDown={(e) => beginDrag(e, 'resize-r', idx, kh.timeMs, durMs)}
+                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-violet-300/60"
+                        />
                       </div>
                     );
                   });

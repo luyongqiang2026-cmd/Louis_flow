@@ -879,6 +879,28 @@ async fn cmd_prerender_heavy_segments(
     render_engine::prerender_heavy_segments(project).await
 }
 
+/// 快速查询当前工程耗时片段缓存就绪进度（不启动 FFmpeg）
+#[tauri::command]
+async fn cmd_get_prerender_readiness(
+    project: Project,
+) -> AppResult<render_engine::PrerenderStatus> {
+    tokio::task::spawn_blocking(move || render_engine::get_prerender_readiness(&project))
+        .await
+        .map_err(|e| error::AppError::Render(format!("查询缓存就绪状态异常：{e}")))
+}
+
+/// 取消当前正在进行的后台预渲染批次
+#[tauri::command]
+fn cmd_cancel_prerender() {
+    render_engine::cancel_prerender();
+}
+
+/// 获取当前平台指针/按键追踪限制提示（如 Linux Wayland 会话）
+#[tauri::command]
+fn cmd_get_capture_warning() -> Option<String> {
+    pointer_tracker::capture_warning()
+}
+
 /// 取消一个进行中的后台长任务（视频导出 / 离线语音识别 / TTS 合成 / 离线换脸）
 #[tauri::command]
 async fn cmd_cancel_job(job_id: String) -> AppResult<bool> {
@@ -977,6 +999,9 @@ pub fn run() {
             cmd_check_app_update,
             cmd_export_video,
             cmd_prerender_heavy_segments,
+            cmd_get_prerender_readiness,
+            cmd_cancel_prerender,
+            cmd_get_capture_warning,
             cmd_cancel_job,
         ])
         .run(tauri::generate_context!())

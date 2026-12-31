@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileAudio,
   FileDown,
@@ -7,7 +7,9 @@ import {
   Image as ImageIcon,
   Loader2,
   Music,
+  Pause,
   PictureInPicture2,
+  Play,
   Plus,
   Presentation,
   Radio,
@@ -68,6 +70,63 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
     inMs: number;
     outMs: number;
   } | null>(null);
+  const [trimPlaying, setTrimPlaying] = useState(false);
+  const [trimWavePeaks, setTrimWavePeaks] = useState<number[] | null>(null);
+  const trimVideoRef = useRef<HTMLVideoElement | null>(null);
+  const trimAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    setTrimPlaying(false);
+    setTrimWavePeaks(null);
+    if (!trimTarget) return;
+    const controller = new AbortController();
+    const url = toMediaUrl(trimTarget.asset.path);
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+    let audioCtx: AudioContext | null = null;
+    (async () => {
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) return;
+        const buf = await res.arrayBuffer();
+        if (controller.signal.aborted) return;
+        audioCtx = new Ctor();
+        const decoded = await audioCtx.decodeAudioData(buf.slice(0));
+        if (controller.signal.aborted) return;
+        const ch = decoded.getChannelData(0);
+        const bars = 64;
+        const block = Math.max(1, Math.floor(ch.length / bars));
+        const raw: number[] = [];
+        let maxPeak = 0.001;
+        for (let i = 0; i < bars; i += 1) {
+          let sum = 0;
+          const start = i * block;
+          const end = Math.min(ch.length, start + block);
+          const step = Math.max(1, Math.floor((end - start) / 128));
+          let count = 0;
+          for (let j = start; j < end; j += step) {
+            const v = Math.abs(ch[j]);
+            if (v > sum) sum = v;
+            count += 1;
+          }
+          const peak = count > 0 ? sum : 0;
+          raw.push(peak);
+          if (peak > maxPeak) maxPeak = peak;
+        }
+        setTrimWavePeaks(raw.map((v) => Math.max(0.08, Math.min(1, v / maxPeak))));
+      } catch {
+        // 无音轨、跨域受限或无头环境静默回退为纯选区进度条
+      } finally {
+        audioCtx?.close().catch(() => {});
+      }
+    })();
+    return () => {
+      controller.abort();
+      audioCtx?.close().catch(() => {});
+    };
+  }, [trimTarget?.asset.id]);
 
   const project = useProjectStore((s) => s.project);
   const addAssetsAndSlides = useProjectStore((s) => s.addAssetsAndSlides);
@@ -752,6 +811,18 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                       >
                         <PictureInPicture2 className="w-3.5 h-3.5" />
                       </button>
+                      {asset.kind === 'video' && (
+                        <button
+                          onClick={() => {
+                            const dur = Math.max(500, asset.durationMs ?? 5000);
+                            setTrimTarget({ asset, inMs: 0, outMs: dur });
+                          }}
+                          title={bi('先选段再插入主轨道', 'Trim range before inserting')}
+                          className="p-1.5 rounded bg-[#27272c] text-zinc-100 hover:bg-indigo-600 hover:text-white border border-white/10"
+                        >
+                          <Scissors className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         onClick={() =>
                           handleReplaceAsset(asset.id, asset.kind === 'video' ? 'video' : 'image')
@@ -852,6 +923,16 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                             className="px-2 py-1 rounded bg-zinc-100 hover:bg-white text-[#09090b] text-[10px] font-semibold"
                           >
                             {bi('插结尾', 'Outro')}
+                          </button>
+                          <button
+                            onClick={() => {
+                              const dur = Math.max(500, vid.durationMs ?? 5000);
+                              setTrimTarget({ asset: vid, inMs: 0, outMs: dur });
+                            }}
+                            title={bi('先选段再插入主轨道', 'Trim range before inserting')}
+                            className="p-1 rounded bg-[#27272c] hover:bg-indigo-600 text-zinc-100 border border-white/10"
+                          >
+                            <Scissors className="w-3 h-3" />
                           </button>
                         </div>
                       </div>
@@ -1076,6 +1157,42 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
         const total = Math.max(500, trimTarget.asset.durationMs ?? 5000);
         const selDur = Math.max(200, trimTarget.outMs - trimTarget.inMs);
         const isVideo = trimTarget.asset.kind === 'video';
+        const mediaSrc = toMediaUrl(trimTarget.asset.path);
+        const inPct = Math.max(0, Math.min(100, (trimTarget.inMs / total) * 100));
+        const outPct = Math.max(inPct, Math.min(100, (trimTarget.outMs / total) * 100));
+        const getMediaEl = () => (isVideo ? trimVideoRef.current : trimAudioRef.current);
+        const seekToMs = (ms: number) => {
+          const el = getMediaEl();
+          if (el && Number.isFinite(ms)) {
+            const target = Math.max(0, ms / 1000);
+            try {
+              el.currentTime = target;
+            } catch {
+              // metadata 未就绪时忽略
+            }
+          }
+        };
+        const handleTogglePlay = () => {
+          const el = getMediaEl();
+          if (!el) return;
+          if (!el.paused) {
+            el.pause();
+            return;
+          }
+          const curMs = el.currentTime * 1000;
+          if (curMs < trimTarget.inMs || curMs >= trimTarget.outMs - 100) {
+            seekToMs(trimTarget.inMs);
+          }
+          el.play().catch(() => {
+            setTrimPlaying(false);
+          });
+        };
+        const handleTimeUpdate = (el: HTMLMediaElement) => {
+          if (trimPlaying && el.currentTime * 1000 >= trimTarget.outMs) {
+            el.pause();
+            seekToMs(trimTarget.inMs);
+          }
+        };
         return (
           <div
             onClick={() => setTrimTarget(null)}
@@ -1083,7 +1200,7 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm bg-[#18181b] border border-[#2e2e34] rounded-xl shadow-2xl p-4 space-y-3"
+              className="w-full max-w-md bg-[#18181b] border border-[#2e2e34] rounded-xl shadow-2xl p-4 space-y-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -1094,6 +1211,79 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                 </div>
                 <span className="text-[10px] text-zinc-400 tabular-nums shrink-0">
                   {formatTimecode(selDur)}
+                </span>
+              </div>
+
+              {isVideo ? (
+                <video
+                  ref={trimVideoRef}
+                  src={mediaSrc}
+                  preload="metadata"
+                  playsInline
+                  onLoadedMetadata={() => seekToMs(trimTarget.inMs)}
+                  onTimeUpdate={(e) => handleTimeUpdate(e.currentTarget)}
+                  onPlay={() => setTrimPlaying(true)}
+                  onPause={() => setTrimPlaying(false)}
+                  onEnded={() => setTrimPlaying(false)}
+                  onClick={handleTogglePlay}
+                  className="w-full max-h-48 rounded-lg bg-black object-contain border border-[#2a2a33] cursor-pointer"
+                />
+              ) : (
+                <audio
+                  ref={trimAudioRef}
+                  src={mediaSrc}
+                  preload="metadata"
+                  controls
+                  onLoadedMetadata={() => seekToMs(trimTarget.inMs)}
+                  onTimeUpdate={(e) => handleTimeUpdate(e.currentTarget)}
+                  onPlay={() => setTrimPlaying(true)}
+                  onPause={() => setTrimPlaying(false)}
+                  onEnded={() => setTrimPlaying(false)}
+                  className="w-full h-9"
+                />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleTogglePlay}
+                  className="px-2.5 py-1 rounded-md bg-[#232329] hover:bg-[#2d2d35] border border-[#32323b] text-[10px] text-zinc-200 flex items-center gap-1 shrink-0 transition"
+                >
+                  {trimPlaying ? (
+                    <Pause className="w-3 h-3 text-indigo-400" />
+                  ) : (
+                    <Play className="w-3 h-3 text-indigo-400" />
+                  )}
+                  <span>{trimPlaying ? bi('暂停', 'Pause') : bi('试播选区', 'Play Range')}</span>
+                </button>
+                {trimWavePeaks ? (
+                  <div className="relative flex-1 h-7 rounded bg-[#1f1f25] border border-[#2c2c34] px-1 flex items-center gap-[1.5px] overflow-hidden">
+                    <div
+                      className="absolute top-0 bottom-0 bg-indigo-500/20 border-x border-indigo-400/70 pointer-events-none"
+                      style={{ left: `${inPct}%`, width: `${Math.max(1, outPct - inPct)}%` }}
+                    />
+                    {trimWavePeaks.map((amp, i) => {
+                      const pct = ((i + 0.5) / trimWavePeaks.length) * 100;
+                      const inside = pct >= inPct && pct <= outPct;
+                      return (
+                        <span
+                          key={i}
+                          className={`flex-1 rounded-full ${inside ? 'bg-indigo-400/90' : 'bg-zinc-600/55'}`}
+                          style={{ height: `${Math.round(amp * 82)}%` }}
+                        />
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="relative flex-1 h-2 rounded-full bg-[#232329] overflow-hidden">
+                    <div
+                      className="absolute top-0 bottom-0 bg-indigo-500/75 rounded-full"
+                      style={{ left: `${inPct}%`, width: `${Math.max(1, outPct - inPct)}%` }}
+                    />
+                  </div>
+                )}
+                <span className="text-[10px] text-zinc-500 tabular-nums shrink-0">
+                  {formatTimecode(total)}
                 </span>
               </div>
 
@@ -1113,6 +1303,7 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                     setTrimTarget((prev) =>
                       prev ? { ...prev, inMs: nextIn, outMs: Math.max(nextIn + 200, prev.outMs) } : null
                     );
+                    seekToMs(nextIn);
                   }}
                   className="w-full accent-indigo-400"
                 />
@@ -1134,6 +1325,7 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                     setTrimTarget((prev) =>
                       prev ? { ...prev, outMs: nextOut, inMs: Math.min(prev.inMs, nextOut - 200) } : null
                     );
+                    seekToMs(nextOut);
                   }}
                   className="w-full accent-indigo-400"
                 />
@@ -1149,7 +1341,7 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                 {isVideo ? (
                   <button
                     onClick={() => {
-                      appendTrimmedAsset(trimTarget.asset.id, trimTarget.inMs, trimTarget.outMs, 'main');
+                      appendTrimmedAsset(trimTarget.asset.id, trimTarget.inMs, trimTarget.outMs, 'main', trimTarget.asset);
                       showToast('success', bi('已插入选中视频片段', 'Inserted trimmed video clip'));
                       setTrimTarget(null);
                     }}

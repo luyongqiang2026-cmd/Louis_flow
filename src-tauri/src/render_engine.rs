@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter};
@@ -475,52 +475,88 @@ pub struct PrerenderStatus {
     pub newly_rendered: usize,
 }
 
+fn collect_heavy_segments(project: &Project) -> (u32, u32, u32, Vec<(String, RenderVideoSegment)>) {
+    let width = project.meta.width.max(320) & !1;
+    let height = project.meta.height.max(240) & !1;
+    let fps = project.meta.fps.clamp(15, 60);
+    let asset_map: HashMap<&str, &Asset> =
+        project.assets.iter().map(|a| (a.id.as_str(), a)).collect();
+    let Ok(video_segs) = build_video_segments(project, &asset_map) else {
+        return (width, height, fps, Vec::new());
+    };
+    const PRERENDER_ENCODER_KEY: &str = "prerender-x264-crf18";
+    let mut heavy: Vec<(String, RenderVideoSegment)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for seg in video_segs {
+        let is_heavy = seg.motion == MotionPreset::None
+            && (!seg.zoom_keyframes.is_empty()
+                || (seg.is_video && (seg.speed - 1.0).abs() >= 0.01));
+        if !is_heavy {
+            continue;
+        }
+        let zoom_json = serde_json::to_string(&seg.zoom_keyframes).unwrap_or_default();
+        let motion_key = format!("{:?}", seg.motion);
+        let fp = crate::export_cache::compute_segment_fingerprint(
+            &seg.path,
+            seg.is_video,
+            seg.trim_in_ms,
+            seg.duration_ms + seg.transition_ms,
+            seg.speed,
+            &motion_key,
+            &zoom_json,
+            width,
+            height,
+            fps,
+            PRERENDER_ENCODER_KEY,
+        );
+        if seen.insert(fp.clone()) {
+            heavy.push((fp, seg));
+        }
+    }
+    (width, height, fps, heavy)
+}
+
+/// 快速查询当前工程耗时片段的缓存就绪数（不启动 FFmpeg）
+pub fn get_prerender_readiness(project: &Project) -> PrerenderStatus {
+    let (_, _, _, heavy) = collect_heavy_segments(project);
+    let total_heavy = heavy.len();
+    if total_heavy == 0 {
+        return PrerenderStatus {
+            total_heavy: 0,
+            cache_hits: 0,
+            newly_rendered: 0,
+        };
+    }
+    let fps_list: Vec<String> = heavy.iter().map(|(fp, _)| fp.clone()).collect();
+    let cached = crate::export_cache::lookup_cached_segments(&fps_list);
+    let cache_hits = fps_list.iter().filter(|fp| cached.contains_key(*fp)).count();
+    PrerenderStatus {
+        total_heavy,
+        cache_hits,
+        newly_rendered: 0,
+    }
+}
+
+static PRERENDER_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// 取消正在进行的后台预渲染批次（新编辑、播放或开始导出时立即协作式终止）
+pub fn cancel_prerender() {
+    PRERENDER_EPOCH.fetch_add(1, Ordering::SeqCst);
+}
+
 /// 编辑间隙低优先级后台预渲染耗时片段（单线程、复用 export_cache，与导出管线完全共享指纹）
 pub async fn prerender_heavy_segments(project: Project) -> AppResult<PrerenderStatus> {
     let ffmpeg_path = resolve_ffmpeg()?;
+    let my_epoch = PRERENDER_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     tokio::task::spawn_blocking(move || -> AppResult<PrerenderStatus> {
-        let width = project.meta.width.max(320) & !1;
-        let height = project.meta.height.max(240) & !1;
-        let fps = project.meta.fps.clamp(15, 60);
-        let asset_map: HashMap<&str, &Asset> =
-            project.assets.iter().map(|a| (a.id.as_str(), a)).collect();
-        let Ok(video_segs) = build_video_segments(&project, &asset_map) else {
+        if PRERENDER_EPOCH.load(Ordering::SeqCst) != my_epoch {
             return Ok(PrerenderStatus {
                 total_heavy: 0,
                 cache_hits: 0,
                 newly_rendered: 0,
             });
-        };
-
-        const PRERENDER_ENCODER_KEY: &str = "prerender-x264-crf18";
-        let mut heavy: Vec<(String, RenderVideoSegment)> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for seg in video_segs {
-            let is_heavy = seg.motion == MotionPreset::None
-                && (!seg.zoom_keyframes.is_empty()
-                    || (seg.is_video && (seg.speed - 1.0).abs() >= 0.01));
-            if !is_heavy {
-                continue;
-            }
-            let zoom_json = serde_json::to_string(&seg.zoom_keyframes).unwrap_or_default();
-            let motion_key = format!("{:?}", seg.motion);
-            let fp = crate::export_cache::compute_segment_fingerprint(
-                &seg.path,
-                seg.is_video,
-                seg.trim_in_ms,
-                seg.duration_ms + seg.transition_ms,
-                seg.speed,
-                &motion_key,
-                &zoom_json,
-                width,
-                height,
-                fps,
-                PRERENDER_ENCODER_KEY,
-            );
-            if seen.insert(fp.clone()) {
-                heavy.push((fp, seg));
-            }
         }
+        let (width, height, fps, heavy) = collect_heavy_segments(&project);
         let total_heavy = heavy.len();
         if total_heavy == 0 {
             return Ok(PrerenderStatus {
@@ -553,9 +589,15 @@ pub async fn prerender_heavy_segments(project: Project) -> AppResult<PrerenderSt
             .map(|n| (n.get() / 4).max(1))
             .unwrap_or(1);
         for (idx, (fp, seg)) in pending.into_iter().enumerate() {
+            if PRERENDER_EPOCH.load(Ordering::SeqCst) != my_epoch {
+                break;
+            }
             let tmp_out = tmp_dir.path().join(format!("bg_{idx}.mp4"));
             let args = build_prerender_args(&seg, width, height, fps, bg_threads, &tmp_out);
             if let Ok(out) = hidden_command(&ffmpeg_path).args(&args).output() {
+                if PRERENDER_EPOCH.load(Ordering::SeqCst) != my_epoch {
+                    break;
+                }
                 if out.status.success() && tmp_out.is_file() {
                     rendered.push((fp, tmp_out));
                 }
@@ -582,6 +624,7 @@ pub async fn prerender_heavy_segments(project: Project) -> AppResult<PrerenderSt
 
 /// 异步执行视频导出，支持自动降级到 libx264、任务取消并实时推送进度事件
 pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResult<String> {
+    cancel_prerender();
     let ffmpeg_path = resolve_ffmpeg()?;
     let output_path = PathBuf::from(&req.output_path);
     if let Some(parent) = output_path.parent() {
@@ -1320,8 +1363,13 @@ fn run_ffmpeg_export(
             || cs.cursor_style != "hidden"
             || cs.vignette > 0.01
             || cs.grain > 0.01
+            || cs.motion_blur
+            || cs.tilt_x.abs() > 0.2
+            || cs.tilt_y.abs() > 0.2
     });
+    let mut canvas_bg_is_wallpaper_img = false;
     let mut canvas_backdrop_idx: Option<usize> = None;
+    let mut canvas_chrome_idx: Option<usize> = None;
     let mut canvas_mask_idx: Option<usize> = None;
     let mut canvas_frame_rect: Option<CanvasFrameRect> = None;
     let mut click_ripples: Vec<(u64, f32, f32, bool)> = Vec::new();
@@ -1335,7 +1383,27 @@ fn run_ffmpeg_export(
     if let Some(cs) = canvas_style_opt {
         if cs.has_framing() {
             let rect = compute_canvas_frame_rect(width, height, cs);
-            let bg_path = write_canvas_backdrop_ppm(width, height, &rect, cs)?;
+            let tilt_active = cs.tilt_x.abs() >= 0.2 || cs.tilt_y.abs() >= 0.2;
+            let custom_wp = if cs.background_type == "wallpaper" {
+                cs.wallpaper_path
+                    .as_deref()
+                    .filter(|p| !p.trim().is_empty() && Path::new(p).is_file())
+            } else {
+                None
+            };
+            let bg_input_str = if let Some(wp) = custom_wp {
+                canvas_bg_is_wallpaper_img = true;
+                wp.to_string()
+            } else {
+                let bg_path = if tilt_active {
+                    write_canvas_pure_bg_ppm(width, height, cs)?
+                } else {
+                    write_canvas_backdrop_ppm(width, height, &rect, cs)?
+                };
+                let s = bg_path.to_string_lossy().to_string();
+                _overlay_temp_paths.push(bg_path);
+                s
+            };
             args.push("-loop".into());
             args.push("1".into());
             args.push("-framerate".into());
@@ -1343,10 +1411,24 @@ fn run_ffmpeg_export(
             args.push("-t".into());
             args.push(format!("{total_secs:.3}"));
             args.push("-i".into());
-            args.push(bg_path.to_string_lossy().to_string());
-            _overlay_temp_paths.push(bg_path);
+            args.push(bg_input_str);
             canvas_backdrop_idx = Some(next_input_idx);
             next_input_idx += 1;
+
+            if tilt_active || canvas_bg_is_wallpaper_img {
+                let chrome_path = write_window_chrome_pam(&rect, cs)?;
+                args.push("-loop".into());
+                args.push("1".into());
+                args.push("-framerate".into());
+                args.push(fps.to_string());
+                args.push("-t".into());
+                args.push(format!("{total_secs:.3}"));
+                args.push("-i".into());
+                args.push(chrome_path.to_string_lossy().to_string());
+                _overlay_temp_paths.push(chrome_path);
+                canvas_chrome_idx = Some(next_input_idx);
+                next_input_idx += 1;
+            }
 
             if rect.radius > 0 {
                 let mask_path = write_main_frame_mask_pgm(
@@ -1693,6 +1775,9 @@ fn run_ffmpeg_export(
 
     if let Some(cs) = canvas_style_opt {
         let mut fx_parts: Vec<String> = Vec::new();
+        if cs.motion_blur {
+            fx_parts.push("tmix=frames=3:weights='1 2 1'".to_string());
+        }
         if cs.vignette > 0.01 {
             // 映射 0..1 到 FFmpeg vignette 角度 PI/7..PI/3
             let angle = 0.45 + cs.vignette.clamp(0.0, 1.0) * 0.55;
@@ -1726,12 +1811,55 @@ fn run_ffmpeg_export(
         } else {
             scaled_lbl
         };
+
+        let bg_prep = if canvas_bg_is_wallpaper_img {
+            let blur_sigma = (24.0 * (width as f32 / 1920.0)).max(8.0);
+            format!(
+                "[{bg_idx}:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},gblur=sigma={blur_sigma:.1},setsar=1,format=rgba[vc_bg]"
+            )
+        } else {
+            format!("[{bg_idx}:v]format=rgba[vc_bg]")
+        };
         let framed_lbl = "[vc_framed]".to_string();
-        filters.push(format!(
-            "[{bg_idx}:v]format=rgba[vc_bg];[vc_bg]{fg_lbl}overlay=x={}:y={}:shortest=1,format=yuv420p,settb=AVTB{framed_lbl}",
-            rect.inner_x, rect.inner_y
-        ));
+        let persp_opt = canvas_style_opt.and_then(|cs| {
+            build_perspective_filter(rect.outer_w + 4, rect.outer_h + 4, cs.tilt_x, cs.tilt_y)
+        });
+        if let Some(ch_idx) = canvas_chrome_idx {
+            if let Some(persp) = persp_opt {
+                // 整扇样机窗口（顶部栏 + 圆角视频）一起做 2.5D 倾斜，背景保持平直
+                filters.push(format!(
+                    "[{ch_idx}:v]format=rgba[vc_chrome];\
+                     [vc_chrome]{fg_lbl}overlay=x=0:y={}:shortest=1,format=rgba,pad=iw+4:ih+4:2:2:color=black@0.0,{persp}[vc_win_tilted];\
+                     {bg_prep};\
+                     [vc_bg][vc_win_tilted]overlay=x={}:y={}:shortest=1,format=yuv420p,settb=AVTB{framed_lbl}",
+                    rect.chrome_h,
+                    rect.outer_x.saturating_sub(2),
+                    rect.outer_y.saturating_sub(2)
+                ));
+            } else {
+                // 自定义模糊壁纸（无倾斜）：独立顶栏 + 圆角视频叠加到模糊壁纸上
+                filters.push(format!(
+                    "[{ch_idx}:v]format=rgba[vc_chrome];\
+                     [vc_chrome]{fg_lbl}overlay=x=0:y={}:shortest=1,format=rgba[vc_win];\
+                     {bg_prep};\
+                     [vc_bg][vc_win]overlay=x={}:y={}:shortest=1,format=yuv420p,settb=AVTB{framed_lbl}",
+                    rect.chrome_h, rect.outer_x, rect.outer_y
+                ));
+            }
+        } else {
+            filters.push(format!(
+                "{bg_prep};[vc_bg]{fg_lbl}overlay=x={}:y={}:shortest=1,format=yuv420p,settb=AVTB{framed_lbl}",
+                rect.inner_x, rect.inner_y
+            ));
+        }
         main_stage_label = framed_lbl;
+    } else if let Some(persp) = canvas_style_opt
+        .and_then(|cs| build_perspective_filter(width, height, cs.tilt_x, cs.tilt_y))
+    {
+        filters.push(format!(
+            "{main_stage_label}format=rgba,pad=iw+4:ih+4:2:2:color=black@0.0,{persp},crop={width}:{height}:2:2,format=yuv420p,settb=AVTB[vpersp]"
+        ));
+        main_stage_label = "[vpersp]".to_string();
     }
 
     // 5b-1. 叠加覆盖轨（Logo 水印 / 图片叠加 / 圆形与圆角人像画中画），位于主画面之上、字幕之下
@@ -2505,11 +2633,12 @@ fn write_canvas_backdrop_ppm(
     let mut buf = Vec::with_capacity(header.len() + (w * h * 3) as usize);
     buf.extend_from_slice(header.as_bytes());
 
+    let is_wallpaper = style.background_type == "wallpaper";
     let (r0, g0, b0) = match style.background_type.as_str() {
-        "solid" | "gradient" => parse_hex_rgb(&style.background_start),
+        "solid" | "gradient" | "wallpaper" => parse_hex_rgb(&style.background_start),
         _ => (11, 13, 17),
     };
-    let (r1, g1, b1) = if style.background_type == "gradient" {
+    let (r1, g1, b1) = if style.background_type == "gradient" || is_wallpaper {
         parse_hex_rgb(&style.background_end)
     } else {
         (r0, g0, b0)
@@ -2523,6 +2652,12 @@ fn write_canvas_backdrop_ppm(
     let cx = wf * 0.5;
     let cy = hf * 0.5;
     let proj_max = (cx * dx.abs() + cy * dy.abs()).max(1.0);
+    let max_dim = wf.max(hf);
+    let aurora_blobs: [(f32, f32, f32, f32, f32, f32, f32); 3] = [
+        (wf * 0.2, hf * 0.25, max_dim * 0.58, 56.0, 189.0, 248.0, 0.42),
+        (wf * 0.82, hf * 0.72, max_dim * 0.62, 192.0, 132.0, 252.0, 0.38),
+        (wf * 0.52, hf * 0.12, max_dim * 0.48, 251.0, 146.0, 60.0, 0.22),
+    ];
 
     let ox = rect.outer_x as f32;
     let oy = rect.outer_y as f32;
@@ -2565,6 +2700,17 @@ fn write_canvas_backdrop_ppm(
             let mut rf = r0 as f32 + (r1 as f32 - r0 as f32) * t;
             let mut gf = g0 as f32 + (g1 as f32 - g0 as f32) * t;
             let mut bf = b0 as f32 + (b1 as f32 - b0 as f32) * t;
+            if is_wallpaper {
+                for (bx, by, br, cr, cg, cb, ba) in aurora_blobs {
+                    let dist = ((px - bx).powi(2) + (py - by).powi(2)).sqrt();
+                    if dist < br {
+                        let a = ba * (1.0 - dist / br);
+                        rf = rf * (1.0 - a) + cr * a;
+                        gf = gf * (1.0 - a) + cg * a;
+                        bf = bf * (1.0 - a) + cb * a;
+                    }
+                }
+            }
 
             // 外阴影
             if shadow_on {
@@ -2644,6 +2790,198 @@ fn write_canvas_backdrop_ppm(
             buf.push(rf.round().clamp(0.0, 255.0) as u8);
             buf.push(gf.round().clamp(0.0, 255.0) as u8);
             buf.push(bf.round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    let path = file.into_temp_path();
+    std::fs::write(&path, buf)?;
+    Ok(path)
+}
+
+/// 生成不含阴影和样机顶栏的纯背景画布（P6 PPM RGB），供 2.5D 整窗倾斜时保持背景平直
+fn write_canvas_pure_bg_ppm(
+    w: u32,
+    h: u32,
+    style: &CanvasStyleConfig,
+) -> AppResult<tempfile::TempPath> {
+    let file = tempfile::Builder::new()
+        .suffix(".ppm")
+        .tempfile()
+        .map_err(|e| AppError::Render(format!("创建纯背景画布失败：{e}")))?;
+    let header = format!("P6\n{w} {h}\n255\n");
+    let mut buf = Vec::with_capacity(header.len() + (w * h * 3) as usize);
+    buf.extend_from_slice(header.as_bytes());
+
+    let is_wallpaper = style.background_type == "wallpaper";
+    let (r0, g0, b0) = match style.background_type.as_str() {
+        "solid" | "gradient" | "wallpaper" => parse_hex_rgb(&style.background_start),
+        _ => (11, 13, 17),
+    };
+    let (r1, g1, b1) = if style.background_type == "gradient" || is_wallpaper {
+        parse_hex_rgb(&style.background_end)
+    } else {
+        (r0, g0, b0)
+    };
+    let rad = style.background_angle.to_radians();
+    let dx = rad.cos();
+    let dy = rad.sin();
+    let wf = w as f32;
+    let hf = h as f32;
+    let cx = wf * 0.5;
+    let cy = hf * 0.5;
+    let proj_max = (cx * dx.abs() + cy * dy.abs()).max(1.0);
+    let max_dim = wf.max(hf);
+    let aurora_blobs: [(f32, f32, f32, f32, f32, f32, f32); 3] = [
+        (wf * 0.2, hf * 0.25, max_dim * 0.58, 56.0, 189.0, 248.0, 0.42),
+        (wf * 0.82, hf * 0.72, max_dim * 0.62, 192.0, 132.0, 252.0, 0.38),
+        (wf * 0.52, hf * 0.12, max_dim * 0.48, 251.0, 146.0, 60.0, 0.22),
+    ];
+
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        let ry_off = (py - cy) * dy;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let t = (((px - cx) * dx + ry_off) / (proj_max * 2.0) + 0.5).clamp(0.0, 1.0);
+            let mut rf = r0 as f32 + (r1 as f32 - r0 as f32) * t;
+            let mut gf = g0 as f32 + (g1 as f32 - g0 as f32) * t;
+            let mut bf = b0 as f32 + (b1 as f32 - b0 as f32) * t;
+            if is_wallpaper {
+                for (bx, by, br, cr, cg, cb, ba) in aurora_blobs {
+                    let dist = ((px - bx).powi(2) + (py - by).powi(2)).sqrt();
+                    if dist < br {
+                        let a = ba * (1.0 - dist / br);
+                        rf = rf * (1.0 - a) + cr * a;
+                        gf = gf * (1.0 - a) + cg * a;
+                        bf = bf * (1.0 - a) + cb * a;
+                    }
+                }
+            }
+            buf.push(rf.round().clamp(0.0, 255.0) as u8);
+            buf.push(gf.round().clamp(0.0, 255.0) as u8);
+            buf.push(bf.round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    let path = file.into_temp_path();
+    std::fs::write(&path, buf)?;
+    Ok(path)
+}
+
+/// 生成独立样机窗口外框图层（P7 PAM RGBA，尺寸 outer_w x outer_h）：顶部栏 + 1px 高光圆角边框，视频区域透明
+fn write_window_chrome_pam(
+    rect: &CanvasFrameRect,
+    style: &CanvasStyleConfig,
+) -> AppResult<tempfile::TempPath> {
+    let w = rect.outer_w.max(1);
+    let h = rect.outer_h.max(1);
+    let file = tempfile::Builder::new()
+        .suffix(".pam")
+        .tempfile()
+        .map_err(|e| AppError::Render(format!("创建样机窗口顶栏图层失败：{e}")))?;
+    let header = format!(
+        "P7\nWIDTH {w}\nHEIGHT {h}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
+    );
+    let mut buf = Vec::with_capacity(header.len() + (w * h * 4) as usize);
+    buf.extend_from_slice(header.as_bytes());
+
+    let ow = w as f32;
+    let oh = h as f32;
+    let ocx = ow * 0.5;
+    let ocy = oh * 0.5;
+    let rad_px = (rect.radius as f32).clamp(0.0, ow.min(oh) * 0.5);
+    let chrome_h_f = rect.chrome_h as f32;
+    let chrome_rgb = if style.frame_style == "browser" {
+        (31.0f32, 33.0f32, 40.0f32)
+    } else {
+        (27.0f32, 29.0f32, 36.0f32)
+    };
+    let dot_y = chrome_h_f * 0.5;
+    let dot_r = (chrome_h_f * 0.145).max(4.0);
+    let dot_gap = dot_r * 3.1;
+    let dot_x0 = dot_r * 2.8;
+    let dots = [
+        (dot_x0, (255.0f32, 95.0f32, 87.0f32)),
+        (dot_x0 + dot_gap, (254.0f32, 188.0f32, 46.0f32)),
+        (dot_x0 + dot_gap * 2.0, (40.0f32, 200.0f32, 64.0f32)),
+    ];
+    let bar_max = (ow * 0.5).max(1.0);
+    let bar_min = 16.0f32.min(bar_max);
+    let bar_w = (ow * 0.42).clamp(bar_min, bar_max);
+    let bar_h = chrome_h_f * 0.54;
+    let bar_x0 = ocx - bar_w * 0.5;
+    let bar_y0 = dot_y - bar_h * 0.5;
+
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let qx = (px - ocx).abs() - (ow * 0.5 - rad_px);
+            let qy = (py - ocy).abs() - (oh * 0.5 - rad_px);
+            let d =
+                (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - rad_px;
+            let inside = (0.5 - d / 1.5).clamp(0.0, 1.0);
+
+            let mut rf = 0.0f32;
+            let mut gf = 0.0f32;
+            let mut bf = 0.0f32;
+            let mut af = 0.0f32;
+
+            // 多留 0.5px 重叠避免透视插值后在顶栏与视频接缝处露透明线
+            if inside > 0.0 && rect.chrome_h > 0 && py <= chrome_h_f + 0.5 {
+                let mut cr = chrome_rgb.0;
+                let mut cg = chrome_rgb.1;
+                let mut cb = chrome_rgb.2;
+                if py >= chrome_h_f - 1.5 && py <= chrome_h_f {
+                    cr += (255.0 - cr) * 0.08;
+                    cg += (255.0 - cg) * 0.08;
+                    cb += (255.0 - cb) * 0.08;
+                }
+                if style.frame_style == "browser"
+                    && px >= bar_x0
+                    && px <= bar_x0 + bar_w
+                    && py >= bar_y0
+                    && py <= bar_y0 + bar_h
+                {
+                    let br = bar_h * 0.5;
+                    let bqx = (px - ocx).abs() - (bar_w * 0.5 - br);
+                    let bqy = (py - dot_y).abs() - (bar_h * 0.5 - br);
+                    let bd = (bqx.max(0.0).powi(2) + bqy.max(0.0).powi(2)).sqrt()
+                        + bqx.max(bqy).min(0.0)
+                        - br;
+                    let ba = (0.5 - bd / 1.2).clamp(0.0, 1.0) * 0.09;
+                    cr += (255.0 - cr) * ba;
+                    cg += (255.0 - cg) * ba;
+                    cb += (255.0 - cb) * ba;
+                }
+                for (dx_pos, (dr, dg, db)) in dots {
+                    let dd = ((px - dx_pos).powi(2) + (py - dot_y).powi(2)).sqrt() - dot_r;
+                    let da = (0.5 - dd / 1.2).clamp(0.0, 1.0);
+                    if da > 0.0 {
+                        cr = cr * (1.0 - da) + dr * da;
+                        cg = cg * (1.0 - da) + dg * da;
+                        cb = cb * (1.0 - da) + db * da;
+                    }
+                }
+                rf = cr;
+                gf = cg;
+                bf = cb;
+                af = inside;
+            }
+
+            if d > -1.2 && d < 1.2 {
+                let edge_a = (1.0 - d.abs() / 1.2) * 0.14;
+                let out_a = edge_a + af * (1.0 - edge_a);
+                if out_a > 1e-4 {
+                    rf = (255.0 * edge_a + rf * af * (1.0 - edge_a)) / out_a;
+                    gf = (255.0 * edge_a + gf * af * (1.0 - edge_a)) / out_a;
+                    bf = (255.0 * edge_a + bf * af * (1.0 - edge_a)) / out_a;
+                    af = out_a;
+                }
+            }
+
+            buf.push(rf.round().clamp(0.0, 255.0) as u8);
+            buf.push(gf.round().clamp(0.0, 255.0) as u8);
+            buf.push(bf.round().clamp(0.0, 255.0) as u8);
+            buf.push((af * 255.0).round().clamp(0.0, 255.0) as u8);
         }
     }
     let path = file.into_temp_path();
@@ -2961,6 +3299,50 @@ fn write_cursor_pam(size: u32, with_halo: bool) -> AppResult<tempfile::TempPath>
     Ok(path)
 }
 
+/// 生成 FFmpeg `perspective` 2.5D 透视倾斜滤镜参数（`tilt_x`/`tilt_y` 范围 -12..12°；零倾斜返回 None）
+fn build_perspective_filter(w: u32, h: u32, tilt_x: f32, tilt_y: f32) -> Option<String> {
+    if tilt_x.abs() < 0.2 && tilt_y.abs() < 0.2 {
+        return None;
+    }
+    let wf = w.max(16) as f64;
+    let hf = h.max(16) as f64;
+    let tx = tilt_x.clamp(-12.0, 12.0) as f64;
+    let ty = tilt_y.clamp(-12.0, 12.0) as f64;
+
+    let pad_x = wf * 0.02;
+    let pad_y = hf * 0.02;
+    let hx = (tx.abs() / 12.0) * (hf * 0.085);
+    let vy = (ty.abs() / 12.0) * (wf * 0.075);
+
+    let mut x0 = pad_x;
+    let mut y0 = pad_y;
+    let mut x1 = wf - 1.0 - pad_x;
+    let mut y1 = pad_y;
+    let mut x2 = pad_x;
+    let mut y2 = hf - 1.0 - pad_y;
+    let mut x3 = wf - 1.0 - pad_x;
+    let mut y3 = hf - 1.0 - pad_y;
+
+    if tx > 0.0 {
+        y1 += hx;
+        y3 -= hx;
+    } else if tx < 0.0 {
+        y0 += hx;
+        y2 -= hx;
+    }
+    if ty > 0.0 {
+        x0 += vy;
+        x1 -= vy;
+    } else if ty < 0.0 {
+        x2 += vy;
+        x3 -= vy;
+    }
+
+    Some(format!(
+        "perspective=x0={x0:.1}:y0={y0:.1}:x1={x1:.1}:y1={y1:.1}:x2={x2:.1}:y2={y2:.1}:x3={x3:.1}:y3={y3:.1}:sense=destination:eval=init:interpolation=linear"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3086,5 +3468,69 @@ mod tests {
 
         let expr = build_piecewise_axis_expr(&[(0.0, 0.2, 0.3), (2.0, 0.8, 0.7)], false, 1920.0, 12.0);
         assert!(expr.contains("if(lt(t\\,2.00)"));
+    }
+
+    #[test]
+    fn test_build_perspective_filter_corners_and_noop() {
+        assert!(build_perspective_filter(1920, 1080, 0.0, 0.0).is_none());
+        let p = build_perspective_filter(1920, 1080, 8.0, 4.0).unwrap();
+        assert!(p.starts_with("perspective=x0="));
+        assert!(p.contains("sense=destination"));
+        assert!(p.contains("interpolation=linear"));
+        let p_neg = build_perspective_filter(1920, 1080, -12.0, -12.0).unwrap();
+        assert_ne!(p, p_neg);
+    }
+
+    #[test]
+    fn test_write_pure_bg_and_window_chrome_helpers() {
+        let style = CanvasStyleConfig {
+            background_type: "gradient".into(),
+            background_start: "#0f172a".into(),
+            background_end: "#312e81".into(),
+            background_angle: 135.0,
+            padding: 0.08,
+            corner_radius: 16,
+            frame_style: "browser".into(),
+            shadow: true,
+            shadow_opacity: 0.5,
+            tilt_x: 6.0,
+            tilt_y: -4.0,
+            ..Default::default()
+        };
+        let rect = compute_canvas_frame_rect(200, 120, &style);
+        let pure = write_canvas_pure_bg_ppm(200, 120, &style).unwrap();
+        let pure_bytes = std::fs::read(&pure).unwrap();
+        let pure_hdr = b"P6\n200 120\n255\n";
+        assert!(pure_bytes.starts_with(pure_hdr));
+        assert_eq!(pure_bytes.len(), pure_hdr.len() + 200 * 120 * 3);
+
+        let chrome = write_window_chrome_pam(&rect, &style).unwrap();
+        let chrome_bytes = std::fs::read(&chrome).unwrap();
+        let chrome_hdr = format!(
+            "P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
+            rect.outer_w, rect.outer_h
+        );
+        assert!(chrome_bytes.starts_with(chrome_hdr.as_bytes()));
+        assert_eq!(
+            chrome_bytes.len(),
+            chrome_hdr.len() + (rect.outer_w * rect.outer_h * 4) as usize
+        );
+        let px_data = &chrome_bytes[chrome_hdr.len()..];
+        let body_y = (rect.chrome_h + rect.inner_h / 2) as usize;
+        let body_x = (rect.outer_w / 2) as usize;
+        let body_alpha = px_data[(body_y * rect.outer_w as usize + body_x) * 4 + 3];
+        assert_eq!(body_alpha, 0, "video body area in chrome PAM must be transparent");
+        let bar_y = (rect.chrome_h / 2) as usize;
+        let bar_alpha = px_data[(bar_y * rect.outer_w as usize + body_x) * 4 + 3];
+        assert_eq!(bar_alpha, 255, "chrome bar interior must be opaque");
+
+        // 极光壁纸（wallpaper）应与普通渐变像素有显著差异
+        let mut wp_style = style.clone();
+        wp_style.background_type = "wallpaper".into();
+        let wp = write_canvas_pure_bg_ppm(200, 120, &wp_style).unwrap();
+        let wp_bytes = std::fs::read(&wp).unwrap();
+        assert!(wp_bytes.starts_with(pure_hdr));
+        assert_eq!(wp_bytes.len(), pure_hdr.len() + 200 * 120 * 3);
+        assert_ne!(&wp_bytes[pure_hdr.len()..], &pure_bytes[pure_hdr.len()..]);
     }
 }

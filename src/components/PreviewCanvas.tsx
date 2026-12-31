@@ -52,6 +52,7 @@ export function PreviewCanvas() {
   const project = useProjectStore((s) => s.project);
   const actualPlayheadMs = useProjectStore((s) => s.playheadMs);
   const hoverPreviewMs = useProjectStore((s) => s.hoverPreviewMs);
+  const compareOriginal = useProjectStore((s) => s.compareOriginal);
   const isPlaying = useProjectStore((s) => s.isPlaying);
   const isHoverScrubbing = !isPlaying && hoverPreviewMs !== null;
   const playheadMs = isHoverScrubbing ? hoverPreviewMs : actualPlayheadMs;
@@ -557,8 +558,23 @@ export function PreviewCanvas() {
 
       // 在主画面坐标系内绘制平滑光标与点击波纹（与局部放大 focusZoom 对齐，然后再统一包进圆角样机框）
       const canvasStyle = resolveCanvasStyle(project.meta.canvasStyle);
+      const activeVisuals = !compareOriginal;
+
+      // 镜头过渡/缩放轻量运动模糊实时预览
+      if (activeVisuals && canvasStyle.motionBlur && (inTransition || focusScale > 1.02)) {
+        const blurStage = framedStageCanvasRef.current;
+        if (blurStage && blurStage.width === cw && blurStage.height === ch) {
+          ctx.save();
+          ctx.globalAlpha = inTransition ? 0.24 : 0.14;
+          const dx = inTransition ? Math.max(-8, Math.min(8, (transProgress - 0.5) * -14)) : 0;
+          ctx.drawImage(blurStage, dx, 0, cw, ch);
+          ctx.restore();
+        }
+      }
+
       const pointerEvents = current.kind === 'main' ? (current.clip?.pointerEvents ?? []) : [];
       if (
+        activeVisuals &&
         pointerEvents.length > 0 &&
         (canvasStyle.clickRipple || canvasStyle.cursorStyle !== 'hidden')
       ) {
@@ -642,7 +658,7 @@ export function PreviewCanvas() {
       }
 
       // 镜头暗角实时预览（与 FFmpeg vignette 对齐）
-      if ((canvasStyle.vignette ?? 0) > 0.01) {
+      if (activeVisuals && (canvasStyle.vignette ?? 0) > 0.01) {
         const vig = Math.max(0, Math.min(1, canvasStyle.vignette ?? 0));
         ctx.save();
         const grad = ctx.createRadialGradient(
@@ -661,7 +677,7 @@ export function PreviewCanvas() {
       }
 
       // 应用画布包装（渐变/纯色背景 + 柔和阴影 + 可选 macOS / 浏览器样机外框 + 圆角裁剪）
-      if (hasCanvasFraming(canvasStyle)) {
+      if (activeVisuals && hasCanvasFraming(canvasStyle)) {
         let stage = framedStageCanvasRef.current;
         if (!stage || stage.width !== cw || stage.height !== ch) {
           stage = document.createElement('canvas');
@@ -674,21 +690,62 @@ export function PreviewCanvas() {
           sctx.clearRect(0, 0, cw, ch);
           sctx.drawImage(canvas, 0, 0);
 
-          // 1. 背景层
-          if (canvasStyle.backgroundType === 'solid') {
-            ctx.fillStyle = canvasStyle.backgroundStart || '#0f172a';
-          } else if (canvasStyle.backgroundType === 'gradient') {
-            const rad = ((canvasStyle.backgroundAngle ?? 135) * Math.PI) / 180;
-            const dx = Math.cos(rad) * (cw / 2);
-            const dy = Math.sin(rad) * (ch / 2);
-            const grad = ctx.createLinearGradient(cw / 2 - dx, ch / 2 - dy, cw / 2 + dx, ch / 2 + dy);
-            grad.addColorStop(0, canvasStyle.backgroundStart || '#0f172a');
-            grad.addColorStop(1, canvasStyle.backgroundEnd || '#1e1b4b');
-            ctx.fillStyle = grad;
+          // 1. 背景层（启用 2.5D 倾斜时由外层容器平直承托，画布保持透明以仅倾斜样机窗口）
+          const tiltActive =
+            Math.abs(canvasStyle.tiltX ?? 0) > 0.2 || Math.abs(canvasStyle.tiltY ?? 0) > 0.2;
+          if (tiltActive) {
+            ctx.clearRect(0, 0, cw, ch);
           } else {
-            ctx.fillStyle = '#0b0d11';
+            if (canvasStyle.backgroundType === 'solid') {
+              ctx.fillStyle = canvasStyle.backgroundStart || '#0f172a';
+              ctx.fillRect(0, 0, cw, ch);
+            } else if (canvasStyle.backgroundType === 'gradient' || canvasStyle.backgroundType === 'wallpaper') {
+              const rad = ((canvasStyle.backgroundAngle ?? 135) * Math.PI) / 180;
+              const dx = Math.cos(rad) * (cw / 2);
+              const dy = Math.sin(rad) * (ch / 2);
+              const grad = ctx.createLinearGradient(cw / 2 - dx, ch / 2 - dy, cw / 2 + dx, ch / 2 + dy);
+              grad.addColorStop(0, canvasStyle.backgroundStart || '#0f172a');
+              grad.addColorStop(1, canvasStyle.backgroundEnd || '#1e1b4b');
+              ctx.fillStyle = grad;
+              ctx.fillRect(0, 0, cw, ch);
+              if (canvasStyle.backgroundType === 'wallpaper') {
+                const blobs: Array<[number, number, number, string]> = [
+                  [0.2, 0.25, 0.58, 'rgba(56, 189, 248, 0.42)'],
+                  [0.82, 0.72, 0.62, 'rgba(192, 132, 252, 0.38)'],
+                  [0.52, 0.12, 0.48, 'rgba(251, 146, 60, 0.22)'],
+                ];
+                for (const [bx, by, br, col] of blobs) {
+                  const r = Math.max(cw, ch) * br;
+                  const rg = ctx.createRadialGradient(cw * bx, ch * by, 0, cw * bx, ch * by, r);
+                  rg.addColorStop(0, col);
+                  rg.addColorStop(1, 'rgba(0,0,0,0)');
+                  ctx.fillStyle = rg;
+                  ctx.fillRect(0, 0, cw, ch);
+                }
+                if (canvasStyle.wallpaperPath) {
+                  let wpImg = imgCacheRef.current.get(canvasStyle.wallpaperPath);
+                  if (!wpImg) {
+                    wpImg = new Image();
+                    wpImg.onload = () => renderLatestRef.current();
+                    wpImg.src = toMediaUrl(canvasStyle.wallpaperPath);
+                    imgCacheRef.current.set(canvasStyle.wallpaperPath, wpImg);
+                  }
+                  if (wpImg.complete && wpImg.naturalWidth > 0) {
+                    ctx.save();
+                    ctx.filter = `blur(${Math.max(8, Math.round(28 * (cw / 1920)))}px)`;
+                    const scale = Math.max(cw / wpImg.naturalWidth, ch / wpImg.naturalHeight) * 1.08;
+                    const dw = wpImg.naturalWidth * scale;
+                    const dh = wpImg.naturalHeight * scale;
+                    ctx.drawImage(wpImg, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+                    ctx.restore();
+                  }
+                }
+              }
+            } else {
+              ctx.fillStyle = '#0b0d11';
+              ctx.fillRect(0, 0, cw, ch);
+            }
           }
-          ctx.fillRect(0, 0, cw, ch);
 
           const rect = computeCanvasFrameRect(cw, ch, canvasStyle);
 
@@ -1153,6 +1210,7 @@ export function PreviewCanvas() {
     project.meta.name,
     project.meta.showChapterBar,
     project.meta.canvasStyle,
+    compareOriginal,
     project.timeline.overlayTrack,
     project.timeline.annotationTrack,
     project.timeline.subtitleTrack,
@@ -1300,26 +1358,63 @@ export function PreviewCanvas() {
 
       {/* 画布舞台区：随主题自适应柔和衬底色，清晰承托画面与空工程引导 */}
       <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[var(--bg-stage)]">
-        <div
-          className={`relative rounded-lg overflow-hidden flex items-center justify-center ${
-            spans.length === 0
-              ? 'bg-[#161618] border border-[#2e2e34] shadow-sm'
-              : 'bg-black shadow-xl shadow-black/25 ring-1 ring-black/15'
-          }`}
-          style={{
-            aspectRatio: `${metaW} / ${metaH}`,
-            height: isTallCanvas ? '100%' : undefined,
-            width: isTallCanvas ? undefined : '100%',
-            maxHeight: '100%',
-            maxWidth: '100%',
-          }}
-        >
-          <canvas
-            ref={canvasRef}
-            width={previewW}
-            height={previewH}
-            className="w-full h-full block"
-          />
+        {(() => {
+          const cs = project.meta.canvasStyle;
+          const tiltActive =
+            !compareOriginal &&
+            (Math.abs(cs?.tiltX ?? 0) > 0.2 || Math.abs(cs?.tiltY ?? 0) > 0.2);
+          const tiltWithFraming = tiltActive && !!cs && hasCanvasFraming(cs);
+          const flatBackdropStyle = tiltWithFraming
+            ? cs.backgroundType === 'solid'
+              ? cs.backgroundStart || '#0f172a'
+              : cs.backgroundType === 'gradient'
+              ? `linear-gradient(${(cs.backgroundAngle ?? 135) + 90}deg, ${cs.backgroundStart || '#0f172a'}, ${cs.backgroundEnd || '#1e1b4b'})`
+              : cs.backgroundType === 'wallpaper'
+              ? `radial-gradient(circle at 20% 25%, rgba(56,189,248,0.42), transparent 58%), radial-gradient(circle at 82% 72%, rgba(192,132,252,0.38), transparent 62%), radial-gradient(circle at 52% 12%, rgba(251,146,60,0.22), transparent 48%), linear-gradient(${(cs.backgroundAngle ?? 135) + 90}deg, ${cs.backgroundStart || '#0f172a'}, ${cs.backgroundEnd || '#1e1b4b'})`
+              : '#0b0d11'
+            : undefined;
+          return (
+            <div
+              className={`relative rounded-lg overflow-hidden flex items-center justify-center ${
+                spans.length === 0
+                  ? 'bg-[#161618] border border-[#2e2e34] shadow-sm'
+                  : 'bg-black shadow-xl shadow-black/25 ring-1 ring-black/15'
+              }`}
+              style={{
+                aspectRatio: `${metaW} / ${metaH}`,
+                height: isTallCanvas ? '100%' : undefined,
+                width: isTallCanvas ? undefined : '100%',
+                maxHeight: '100%',
+                maxWidth: '100%',
+                background: flatBackdropStyle,
+              }}
+            >
+              {tiltWithFraming && cs.backgroundType === 'wallpaper' && cs.wallpaperPath && (
+                <img
+                  src={toMediaUrl(cs.wallpaperPath)}
+                  alt=""
+                  className="pointer-events-none absolute inset-0 w-full h-full object-cover scale-110 blur-xl"
+                />
+              )}
+              <canvas
+                ref={canvasRef}
+                width={previewW}
+                height={previewH}
+                className="relative z-10 w-full h-full block transition-transform duration-150"
+                style={
+                  tiltActive
+                    ? {
+                        transform: `perspective(1200px) rotateY(${Math.max(-12, Math.min(12, cs?.tiltX ?? 0))}deg) rotateX(${-Math.max(-12, Math.min(12, cs?.tiltY ?? 0))}deg) scale(0.94)`,
+                      }
+                    : undefined
+                }
+              />
+
+          {compareOriginal && (
+            <div className="pointer-events-none absolute top-2 left-2 px-2 py-0.5 rounded bg-amber-500/90 text-[#09090b] text-[10px] font-semibold shadow z-30">
+              {bi('原画对比中', 'Original')}
+            </div>
+          )}
 
           {/* WYSIWYG 画布直接拖拽与缩放交互层 */}
           {spans.length > 0 && <CanvasOverlayHandles />}
@@ -1364,7 +1459,9 @@ export function PreviewCanvas() {
               </div>
             </div>
           )}
-        </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* 底部播控条 */}

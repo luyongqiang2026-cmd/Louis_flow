@@ -483,6 +483,8 @@ interface EditorState {
   playheadMs: number;
   hoverPreviewMs: number | null;
   setHoverPreviewMs: (ms: number | null) => void;
+  compareOriginal: boolean;
+  setCompareOriginal: (v: boolean) => void;
   isPlaying: boolean;
   mutePreviewAudio: boolean;
   /** 时间轴缩放（每秒像素数） */
@@ -651,9 +653,16 @@ interface EditorState {
     assetId: string,
     trimInMs: number,
     trimOutMs: number,
-    target: 'main' | 'voice' | 'bgm'
+    target: 'main' | 'voice' | 'bgm',
+    assetObj?: Asset
   ) => void;
   deleteKeyHint: (clipId: string, hintIndex: number) => void;
+  updateKeyHint: (
+    clipId: string,
+    hintIndex: number,
+    patch: { timeMs?: number; durationMs?: number; label?: string },
+    recordHistory?: boolean
+  ) => void;
 
   // 便捷计算
   getTotalDurationMs: () => number;
@@ -688,6 +697,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   pendingSnapshot: null,
   playheadMs: 0,
   hoverPreviewMs: null,
+  compareOriginal: false,
   isPlaying: false,
   mutePreviewAudio: false,
   pxPerSecond: 48,
@@ -806,6 +816,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
 
   setPlayheadMs: (ms) => set({ playheadMs: Math.max(0, ms) }),
   setHoverPreviewMs: (ms) => set({ hoverPreviewMs: ms === null ? null : Math.max(0, ms) }),
+  setCompareOriginal: (v) => set({ compareOriginal: v }),
   setIsPlaying: (playing) => set({ isPlaying: playing }),
   setMutePreviewAudio: (muted) => set({ mutePreviewAudio: muted }),
   setPxPerSecond: (px) => set({ pxPerSecond: Math.max(8, Math.min(240, Math.round(px))) }),
@@ -1079,11 +1090,13 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       })
     ),
 
-  appendTrimmedAsset: (assetId, trimInMs, trimOutMs, target) =>
+  appendTrimmedAsset: (assetId, trimInMs, trimOutMs, target, assetObj) =>
     set((s) =>
       commitProject(s, (p) => {
-        const asset = p.assets.find((a) => a.id === assetId);
+        const existing = p.assets.find((a) => a.id === assetId);
+        const asset = existing ?? assetObj;
         if (!asset) return p;
+        const nextAssets = existing ? p.assets : [...p.assets, asset];
         const total = Math.max(500, asset.durationMs ?? 5000);
         const safeIn = Math.max(0, Math.min(total - 200, Math.round(trimInMs)));
         const safeOut = Math.max(safeIn + 200, Math.min(total, Math.round(trimOutMs)));
@@ -1105,6 +1118,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
           };
           return {
             ...p,
+            assets: nextAssets,
             timeline: { ...p.timeline, mainTrack: [...p.timeline.mainTrack, clip] },
           };
         }
@@ -1155,6 +1169,36 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         },
       }))
     ),
+
+  updateKeyHint: (clipId, hintIndex, patch, recordHistory = true) =>
+    set((s) => {
+      const updater = (p: Project): Project => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          mainTrack: p.timeline.mainTrack.map((c) => {
+            if (c.id !== clipId || !c.keyHints?.[hintIndex]) return c;
+            const next = c.keyHints.map((kh, idx) => {
+              if (idx !== hintIndex) return kh;
+              const nextTime =
+                patch.timeMs !== undefined ? Math.max(0, Math.round(patch.timeMs)) : kh.timeMs;
+              const nextDur =
+                patch.durationMs !== undefined
+                  ? Math.max(200, Math.min(8000, Math.round(patch.durationMs)))
+                  : kh.durationMs;
+              return {
+                ...kh,
+                timeMs: nextTime,
+                durationMs: nextDur,
+                label: patch.label !== undefined ? patch.label : kh.label,
+              };
+            });
+            return { ...c, keyHints: next };
+          }),
+        },
+      });
+      return recordHistory ? commitProject(s, updater) : { project: updater(s.project), dirty: true };
+    }),
 
   updateMainClip: (id, patch, recordHistory = true) =>
     set((s) => {

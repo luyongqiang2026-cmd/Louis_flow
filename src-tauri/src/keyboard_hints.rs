@@ -438,6 +438,7 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
                                 list.push(KeyHintRecord {
                                     time_ms: elapsed_ms,
                                     label: label.clone(),
+                                    duration_ms: None,
                                 });
                             }
                         }

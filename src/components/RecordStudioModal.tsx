@@ -231,6 +231,20 @@ export function RecordStudioModal({
   const lastHotkeyAtRef = useRef(0);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [captureWarning, setCaptureWarning] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    backend
+      .getCaptureWarning()
+      .then((msg) => {
+        if (active && msg) setCaptureWarning(msg);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // 口播提词器（Teleprompter）状态
   const [prompterOpen, setPrompterOpen] = useState(false);
@@ -1989,6 +2003,12 @@ export function RecordStudioModal({
                   style={{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }}
                 />
               </div>
+            </div>
+          )}
+
+          {captureWarning && (
+            <div className="px-3.5 py-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200">
+              {captureWarning}
             </div>
           )}
 

@@ -15,10 +15,10 @@ interface KeyHintHudProps {
 export function KeyHintHud({ hints, localTimeMs }: KeyHintHudProps) {
   if (!hints || hints.length === 0) return null;
 
-  // 找到最近一次触发且仍在 1400ms 展示窗口内的快捷键提示
+  // 找到最近一次触发且仍在展示窗口内的快捷键提示（默认 1400ms，支持时间轴拖拽裁剪）
   const active = [...hints]
     .reverse()
-    .find((h) => localTimeMs >= h.timeMs && localTimeMs - h.timeMs <= 1400);
+    .find((h) => localTimeMs >= h.timeMs && localTimeMs - h.timeMs <= (h.durationMs ?? 1400));
 
   if (!active) return null;
 

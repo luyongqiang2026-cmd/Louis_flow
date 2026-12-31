@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "test": "node --experimental-strip-types --test src/lib/pointerSmooth.test.ts",
     "tauri": "tauri"
   },
   "dependencies": {

@@ -315,6 +315,13 @@ export const backend = {
       'cmd_prerender_heavy_segments',
       { project }
     ),
+  getPrerenderReadiness: (project: Project) =>
+    invoke<{ totalHeavy: number; cacheHits: number; newlyRendered: number }>(
+      'cmd_get_prerender_readiness',
+      { project }
+    ),
+  cancelPrerender: () => invoke<void>('cmd_cancel_prerender'),
+  getCaptureWarning: () => invoke<string | null>('cmd_get_capture_warning'),
   getAgentBridgeStatus: () =>
     invoke<AgentBridgeStatus>('cmd_agent_bridge_status'),
   toggleAgentBridge: (enabled: boolean, port?: number) =>

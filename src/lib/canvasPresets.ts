@@ -9,6 +9,7 @@ export const DEFAULT_CANVAS_STYLE: CanvasStyleConfig = {
   backgroundStart: '#0f172a',
   backgroundEnd: '#1e1b4b',
   backgroundAngle: 135,
+  wallpaperPath: null,
   padding: 0,
   cornerRadius: 0,
   shadow: false,
@@ -17,6 +18,9 @@ export const DEFAULT_CANVAS_STYLE: CanvasStyleConfig = {
   frameTitle: null,
   cursorStyle: 'hidden',
   clickRipple: false,
+  motionBlur: false,
+  tiltX: 0,
+  tiltY: 0,
 };
 
 export interface CanvasScenePreset {
@@ -135,6 +139,28 @@ export const CANVAS_SCENE_PRESETS: CanvasScenePreset[] = [
       clickRipple: true,
     },
   },
+  {
+    id: 'aurora',
+    zh: '极光壁纸',
+    en: 'Aurora',
+    swatch:
+      'radial-gradient(circle at 22% 28%, rgba(56,189,248,0.65), transparent 55%), radial-gradient(circle at 78% 72%, rgba(192,132,252,0.65), transparent 55%), linear-gradient(135deg,#0f172a,#1e1b4b)',
+    style: {
+      backgroundType: 'wallpaper',
+      backgroundStart: '#0f172a',
+      backgroundEnd: '#4f46e5',
+      backgroundAngle: 135,
+      wallpaperPath: null,
+      padding: 0.065,
+      cornerRadius: 20,
+      shadow: true,
+      shadowOpacity: 0.52,
+      frameStyle: 'macos',
+      frameTitle: '',
+      cursorStyle: 'highlight',
+      clickRipple: true,
+    },
+  },
 ];
 
 export function resolveCanvasStyle(style?: CanvasStyleConfig | null): CanvasStyleConfig {
@@ -145,6 +171,9 @@ export function resolveCanvasStyle(style?: CanvasStyleConfig | null): CanvasStyl
     padding: Math.max(0, Math.min(0.16, style.padding ?? 0)),
     cornerRadius: Math.max(0, Math.min(48, Math.round(style.cornerRadius ?? 0))),
     shadowOpacity: Math.max(0, Math.min(1, style.shadowOpacity ?? 0.45)),
+    tiltX: Math.max(-12, Math.min(12, style.tiltX ?? 0)),
+    tiltY: Math.max(-12, Math.min(12, style.tiltY ?? 0)),
+    motionBlur: Boolean(style.motionBlur),
   };
 }
 

@@ -519,7 +519,11 @@ export default function App() {
 
   // 编辑间隙（停顿 >= 3s 且未在播放/导出）低优先级后台预渲染耗时片段
   useEffect(() => {
-    if (!isTauriRuntime() || isPlaying || exportOpen) return;
+    if (!isTauriRuntime()) return;
+    if (isPlaying || exportOpen) {
+      backend.cancelPrerender().catch(() => {});
+      return;
+    }
     const hasHeavy = project.timeline.mainTrack.some(
       (c) =>
         (c.motion === 'none' || !c.motion) &&
@@ -536,6 +540,7 @@ export default function App() {
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      backend.cancelPrerender().catch(() => {});
     };
   }, [project.timeline.mainTrack, project.meta.width, project.meta.height, project.meta.fps, isPlaying, exportOpen]);
 

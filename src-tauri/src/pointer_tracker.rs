@@ -445,6 +445,41 @@ mod linux_pointer {
     }
 }
 
+/// 返回当前平台指针与按键追踪环境限制提示（例如 Linux Wayland 或缺少 DISPLAY）
+pub fn capture_warning() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let is_wayland = std::env::var("XDG_SESSION_TYPE")
+            .map(|v| v.eq_ignore_ascii_case("wayland"))
+            .unwrap_or(false)
+            || std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let has_display = std::env::var_os("DISPLAY").is_some();
+        if is_wayland && !has_display {
+            return Some(
+                "检测到 Wayland 会话且无 X11 DISPLAY，指针与按键追踪不可用（建议切换到 X11 会话录制以启用自动缩放与按键提示）。"
+                    .to_string(),
+            );
+        }
+        if is_wayland {
+            return Some(
+                "检测到 Wayland 会话：XWayland 仅能追踪 X11 兼容窗口内的光标与按键，原生 Wayland 窗口可能无法采集。"
+                    .to_string(),
+            );
+        }
+        if !has_display {
+            return Some(
+                "未检测到 X11 DISPLAY，无法开启全局指针与按键追踪。"
+                    .to_string(),
+            );
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 /// 启动指定录制会话的指针与点击采集（支持 Windows Win32+WH_MOUSE_LL、macOS CoreGraphics 与 Linux X11）
 pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool> {
     stop_and_save(None);

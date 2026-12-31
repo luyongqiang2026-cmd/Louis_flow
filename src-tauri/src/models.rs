@@ -29,18 +29,21 @@ pub enum AspectRatio {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CanvasStyleConfig {
-    /// 背景类型："none" | "solid" | "gradient"
+    /// 背景类型："none" | "solid" | "gradient" | "wallpaper"
     #[serde(default = "default_bg_type")]
     pub background_type: String,
     /// 主背景色（#RRGGBB）
     #[serde(default = "default_bg_start")]
     pub background_start: String,
-    /// 渐变副色（#RRGGBB，background_type == "gradient" 时生效）
+    /// 渐变副色（#RRGGBB，background_type == "gradient" | "wallpaper" 时生效）
     #[serde(default = "default_bg_end")]
     pub background_end: String,
     /// 渐变角度（度，0..360）
     #[serde(default = "default_bg_angle")]
     pub background_angle: f32,
+    /// 可选自定义壁纸图片路径（background_type == "wallpaper" 时生效，为空则使用内置柔和极光壁纸）
+    #[serde(default)]
+    pub wallpaper_path: Option<String>,
     /// 四周留白比例（0.0 ~ 0.16）
     #[serde(default)]
     pub padding: f32,
@@ -77,6 +80,15 @@ pub struct CanvasStyleConfig {
     /// 导出时按按键提示时刻合成键盘敲击音效
     #[serde(default)]
     pub key_sfx: bool,
+    /// 镜头缩放与过渡轻量运动模糊
+    #[serde(default)]
+    pub motion_blur: bool,
+    /// 2.5D 屏幕水平透视倾斜角度（-12.0 ~ 12.0 度）
+    #[serde(default)]
+    pub tilt_x: f32,
+    /// 2.5D 屏幕垂直透视倾斜角度（-12.0 ~ 12.0 度）
+    #[serde(default)]
+    pub tilt_y: f32,
 }
 
 fn default_bg_type() -> String {
@@ -108,6 +120,7 @@ impl Default for CanvasStyleConfig {
             background_start: default_bg_start(),
             background_end: default_bg_end(),
             background_angle: default_bg_angle(),
+            wallpaper_path: None,
             padding: 0.0,
             corner_radius: 0,
             shadow: false,
@@ -120,6 +133,9 @@ impl Default for CanvasStyleConfig {
             grain: 0.0,
             click_sfx: false,
             key_sfx: false,
+            motion_blur: false,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
         }
     }
 }
@@ -289,6 +305,9 @@ pub struct KeyHintRecord {
     /// 相对录制/片段起点的毫秒时间戳
     pub time_ms: u64,
     pub label: String,
+    /// 可选展示时长（毫秒，缺省时按 1400ms 展示）
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
 }
 
 /// 主轨道片段（PPT 页面、封面片头或外部视频）

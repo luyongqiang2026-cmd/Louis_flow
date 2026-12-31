@@ -46,6 +46,8 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
   /** 已点击取消，禁用取消按钮避免重复请求 */
   const [cancelRequested, setCancelRequested] = useState(false);
   const [cacheStats, setCacheStats] = useState<ExportCacheStats | null>(null);
+  const [readiness, setReadiness] = useState<{ totalHeavy: number; cacheHits: number } | null>(null);
+  const [prerendering, setPrerendering] = useState(false);
 
   const hasValidRange =
     exportRangeInMs !== null &&
@@ -60,6 +62,10 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
     setExportRangeOnly(hasValidRange);
     if (isTauriRuntime()) {
       backend.getExportCacheStats().then(setCacheStats).catch(() => {});
+      backend
+        .getPrerenderReadiness(project)
+        .then((r) => setReadiness({ totalHeavy: r.totalHeavy, cacheHits: r.cacheHits }))
+        .catch(() => setReadiness(null));
     }
     // 恢复上次使用的导出偏好（编码器 / 画质 / 多比例批量导出）
     try {
@@ -479,35 +485,75 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
           )}
 
           {cacheStats && (
-            <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#121216] border border-[#25252d] text-[10px] text-zinc-400">
-              <span>
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-[#121216] border border-[#25252d] text-[10px] text-zinc-400">
+              <span className="truncate">
                 {bi(
                   `片段缓存：${cacheStats.entryCount} 段 · ${(cacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`,
                   `Segment Cache: ${cacheStats.entryCount} clip(s) · ${(cacheStats.totalBytes / (1024 * 1024)).toFixed(1)} MB`
                 )}
+                {readiness && readiness.totalHeavy > 0 && (
+                  <span className="ml-1.5 text-emerald-300">
+                    {bi(
+                      `· 后台就绪 ${readiness.cacheHits}/${readiness.totalHeavy}`,
+                      `· Ready ${readiness.cacheHits}/${readiness.totalHeavy}`
+                    )}
+                  </span>
+                )}
               </span>
-              {cacheStats.entryCount > 0 && (
-                <button
-                  onClick={() =>
-                    backend
-                      .clearExportCache()
-                      .then((freed) => {
-                        setCacheStats({ ...cacheStats, entryCount: 0, totalBytes: 0 });
-                        showToast(
-                          'success',
-                          bi(
-                            `已清理导出缓存，释放 ${(freed / (1024 * 1024)).toFixed(1)} MB`,
-                            `Cleared cache (${(freed / (1024 * 1024)).toFixed(1)} MB freed)`
-                          )
-                        );
-                      })
-                      .catch(() => {})
-                  }
-                  className="text-zinc-300 hover:text-rose-300 transition"
-                >
-                  {bi('清理缓存', 'Clear')}
-                </button>
-              )}
+              <div className="flex items-center gap-2 shrink-0">
+                {readiness && readiness.totalHeavy > readiness.cacheHits && !exporting && (
+                  <button
+                    disabled={prerendering}
+                    onClick={() => {
+                      setPrerendering(true);
+                      backend
+                        .prerenderHeavySegments(project)
+                        .then((res) => {
+                          setReadiness({
+                            totalHeavy: res.totalHeavy,
+                            cacheHits: res.cacheHits + res.newlyRendered,
+                          });
+                          backend.getExportCacheStats().then(setCacheStats).catch(() => {});
+                          showToast(
+                            'success',
+                            bi(
+                              `已预渲染 ${res.newlyRendered} 个耗时片段`,
+                              `Pre-rendered ${res.newlyRendered} heavy clip(s)`
+                            )
+                          );
+                        })
+                        .catch(() => {})
+                        .finally(() => setPrerendering(false));
+                    }}
+                    className="text-indigo-300 hover:text-indigo-200 disabled:opacity-50 transition"
+                  >
+                    {prerendering ? bi('预渲染中...', 'Caching...') : bi('立即预渲染', 'Pre-render')}
+                  </button>
+                )}
+                {cacheStats.entryCount > 0 && (
+                  <button
+                    onClick={() =>
+                      backend
+                        .clearExportCache()
+                        .then((freed) => {
+                          setCacheStats({ ...cacheStats, entryCount: 0, totalBytes: 0 });
+                          setReadiness((prev) => (prev ? { ...prev, cacheHits: 0 } : prev));
+                          showToast(
+                            'success',
+                            bi(
+                              `已清理导出缓存，释放 ${(freed / (1024 * 1024)).toFixed(1)} MB`,
+                              `Cleared cache (${(freed / (1024 * 1024)).toFixed(1)} MB freed)`
+                            )
+                          );
+                        })
+                        .catch(() => {})
+                    }
+                    className="text-zinc-300 hover:text-rose-300 transition"
+                  >
+                    {bi('清理缓存', 'Clear')}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

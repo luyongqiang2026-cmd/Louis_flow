@@ -2060,18 +2060,31 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   updateMeta({ canvasStyle: { ...cs, ...patch } });
                 return (
                   <div className="space-y-2.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-medium text-zinc-200">
                         {bi('画布包装与光标效果', 'Canvas Framing & Cursor')}
                       </span>
-                      {(cs.backgroundType !== 'none' || cs.padding > 0 || cs.frameStyle !== 'none' || cs.clickRipple || cs.cursorStyle !== 'hidden') && (
+                      <div className="flex items-center gap-2">
                         <button
-                          onClick={() => updateMeta({ canvasStyle: null })}
-                          className="text-[10px] text-zinc-500 hover:text-zinc-300"
+                          onPointerDown={() => useProjectStore.getState().setCompareOriginal(true)}
+                          onPointerUp={() => useProjectStore.getState().setCompareOriginal(false)}
+                          onPointerLeave={() => useProjectStore.getState().setCompareOriginal(false)}
+                          onPointerCancel={() => useProjectStore.getState().setCompareOriginal(false)}
+                          onBlur={() => useProjectStore.getState().setCompareOriginal(false)}
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-[#23232a] hover:bg-[#30303a] border border-white/10 text-zinc-200 select-none"
+                          title={bi('按住预览未加包装与特效的原画', 'Hold to compare original frame')}
                         >
-                          {bi('重置', 'Reset')}
+                          {bi('按住对比原画', 'Hold Original')}
                         </button>
-                      )}
+                        {(cs.backgroundType !== 'none' || cs.padding > 0 || cs.frameStyle !== 'none' || cs.clickRipple || cs.cursorStyle !== 'hidden' || (cs.vignette ?? 0) > 0 || (cs.grain ?? 0) > 0 || cs.motionBlur || Math.abs(cs.tiltX ?? 0) > 0.2 || Math.abs(cs.tiltY ?? 0) > 0.2) && (
+                          <button
+                            onClick={() => updateMeta({ canvasStyle: null })}
+                            className="text-[10px] text-zinc-500 hover:text-zinc-300"
+                          >
+                            {bi('重置', 'Reset')}
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* 一键场景预设 */}
@@ -2117,6 +2130,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                           <option value="none">{bi('无（原画）', 'None')}</option>
                           <option value="solid">{bi('纯色', 'Solid')}</option>
                           <option value="gradient">{bi('渐变色', 'Gradient')}</option>
+                          <option value="wallpaper">{bi('模糊壁纸', 'Wallpaper')}</option>
                         </select>
                       </label>
                       <label className="space-y-1">
@@ -2136,26 +2150,54 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                     </div>
 
                     {cs.backgroundType !== 'none' && (
-                      <div className="flex items-center gap-2">
-                        <label className="flex items-center gap-1.5 flex-1 text-[10px] text-zinc-400">
-                          <input
-                            type="color"
-                            value={cs.backgroundStart}
-                            onChange={(e) => patchStyle({ backgroundStart: e.target.value })}
-                            className="w-6 h-5 rounded border border-[#2e2e34] bg-transparent cursor-pointer"
-                          />
-                          <span>{bi('主色', 'Start')}</span>
-                        </label>
-                        {cs.backgroundType === 'gradient' && (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2">
                           <label className="flex items-center gap-1.5 flex-1 text-[10px] text-zinc-400">
                             <input
                               type="color"
-                              value={cs.backgroundEnd}
-                              onChange={(e) => patchStyle({ backgroundEnd: e.target.value })}
+                              value={cs.backgroundStart}
+                              onChange={(e) => patchStyle({ backgroundStart: e.target.value })}
                               className="w-6 h-5 rounded border border-[#2e2e34] bg-transparent cursor-pointer"
                             />
-                            <span>{bi('副色', 'End')}</span>
+                            <span>{bi('主色', 'Start')}</span>
                           </label>
+                          {(cs.backgroundType === 'gradient' || cs.backgroundType === 'wallpaper') && (
+                            <label className="flex items-center gap-1.5 flex-1 text-[10px] text-zinc-400">
+                              <input
+                                type="color"
+                                value={cs.backgroundEnd}
+                                onChange={(e) => patchStyle({ backgroundEnd: e.target.value })}
+                                className="w-6 h-5 rounded border border-[#2e2e34] bg-transparent cursor-pointer"
+                              />
+                              <span>{bi('副色', 'End')}</span>
+                            </label>
+                          )}
+                        </div>
+                        {cs.backgroundType === 'wallpaper' && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const paths = await pickImageFiles(false);
+                                if (paths?.[0]) patchStyle({ wallpaperPath: paths[0] });
+                              }}
+                              className="flex-1 px-2 py-1 rounded bg-[#1f1f24] hover:bg-[#2a2a31] border border-[#2e2e34] text-[10px] text-zinc-200 truncate text-left"
+                              title={cs.wallpaperPath ?? bi('选择自定义图片并自动高斯模糊', 'Pick custom image to blur')}
+                            >
+                              {cs.wallpaperPath
+                                ? cs.wallpaperPath.split(/[\\/]/).pop()
+                                : bi('使用自定义壁纸图片（默认极光）', 'Custom image (default Aurora)')}
+                            </button>
+                            {cs.wallpaperPath && (
+                              <button
+                                type="button"
+                                onClick={() => patchStyle({ wallpaperPath: null })}
+                                className="px-2 py-1 rounded bg-[#1f1f24] hover:bg-[#2a2a31] border border-[#2e2e34] text-[10px] text-zinc-400 hover:text-zinc-200"
+                              >
+                                {bi('清除', 'Clear')}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
@@ -2280,6 +2322,51 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                           checked={Boolean(cs.keySfx)}
                           onChange={(e) => patchStyle({ keySfx: e.target.checked })}
                           className="accent-indigo-400 w-3.5 h-3.5"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="h-px bg-[#252529]" />
+
+                    <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer select-none">
+                      <span>{bi('镜头过渡运动模糊', 'Transition Motion Blur')}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(cs.motionBlur)}
+                        onChange={(e) => patchStyle({ motionBlur: e.target.checked })}
+                        className="accent-indigo-400 w-3.5 h-3.5"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[10px] text-zinc-400">
+                          <span>{bi('水平倾斜', 'Tilt X')}</span>
+                          <span className="tabular-nums">{(cs.tiltX ?? 0).toFixed(0)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-12}
+                          max={12}
+                          step={1}
+                          value={cs.tiltX ?? 0}
+                          onChange={(e) => patchStyle({ tiltX: Number(e.target.value) })}
+                          className="w-full accent-indigo-400"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[10px] text-zinc-400">
+                          <span>{bi('垂直倾斜', 'Tilt Y')}</span>
+                          <span className="tabular-nums">{(cs.tiltY ?? 0).toFixed(0)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-12}
+                          max={12}
+                          step={1}
+                          value={cs.tiltY ?? 0}
+                          onChange={(e) => patchStyle({ tiltY: Number(e.target.value) })}
+                          className="w-full accent-indigo-400"
                         />
                       </label>
                     </div>
