@@ -1,4 +1,9 @@
 import { getSkillByTopic } from './aiSkills';
+import {
+  isMutatingAgentTool,
+  parseActionBlocks,
+  type AgentCommandPayload,
+} from './aiActionParser';
 import { backend, isTauriRuntime } from './tauri';
 import { audioClipDuration, buildMainSpans, uid } from './time';
 import {
@@ -13,16 +18,13 @@ import type {
   SubtitleItem,
 } from '../types/project';
 
+export type { AgentCommandPayload } from './aiActionParser';
+
 /**
  * 统一时间轴命令总线（参考 DogSC AgentTimelineWork / AgentToolCatalog）
  * 内置 Ctrl+K AI 助手与外部本地 MCP Bridge（127.0.0.1:47321）共享同一套结构化命令执行器，
  * 所有修改都经由 useProjectStore，天然支持 Ctrl+Z 撤销。
  */
-export interface AgentCommandPayload {
-  tool: string;
-  args?: Record<string, unknown>;
-}
-
 export interface AgentCommandResult {
   ok: boolean;
   message: string;
@@ -1176,51 +1178,12 @@ export async function extractAndRunActionBlocksAsync(replyText: string): Promise
   /** 解析失败的原始片段（截断后），供「让 AI 修复重试」直接引用 */
   failedBlocks: string[];
 }> {
+  const { cleanText, payloads, warnings, failedBlocks } = parseActionBlocks(replyText);
   const actions: ExecutedActionRecord[] = [];
-  const warnings: string[] = [];
-  const failedBlocks: string[] = [];
-  const payloads: AgentCommandPayload[] = [];
-  let blockIdx = 0;
-  const regex = /```louisflow-actions\s*([\s\S]*?)```/gi;
-  const cleanText = replyText
-    .replace(regex, (_match, rawJson: string) => {
-      blockIdx += 1;
-      try {
-        const parsed = JSON.parse(rawJson.trim());
-        const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
-        let validCount = 0;
-        for (const item of items) {
-          if (
-            item &&
-            typeof item === 'object' &&
-            'tool' in item &&
-            typeof (item as { tool: unknown }).tool === 'string'
-          ) {
-            payloads.push(item as AgentCommandPayload);
-            validCount += 1;
-          }
-        }
-        if (items.length > 0 && validCount === 0) {
-          const snippet = rawJson.trim().slice(0, 1200);
-          failedBlocks.push(snippet);
-          warnings.push(`动作块 #${blockIdx} 中没有包含合法 tool 字段的指令`);
-        }
-      } catch (err) {
-        const snippet = rawJson.trim().slice(0, 1200);
-        failedBlocks.push(snippet);
-        warnings.push(
-          `动作块 #${blockIdx} JSON 解析失败（${err instanceof Error ? err.message : String(err)}）：${snippet.slice(0, 120)}${snippet.length > 120 ? '…' : ''}`
-        );
-      }
-      return '';
-    })
-    .trim();
-
   for (const payload of payloads) {
     const res = await executeAgentCommandAsync(payload);
     actions.push({ tool: payload.tool, ok: res.ok, message: res.message });
   }
-
   return { cleanText, actions, warnings, failedBlocks };
 }
 
@@ -1231,38 +1194,76 @@ export function extractAndRunActionBlocks(replyText: string): {
   warnings: string[];
   failedBlocks: string[];
 } {
+  const { cleanText, payloads, warnings, failedBlocks } = parseActionBlocks(replyText);
   const actions: ExecutedActionRecord[] = [];
-  const warnings: string[] = [];
-  const failedBlocks: string[] = [];
-  let blockIdx = 0;
-  const regex = /```louisflow-actions\s*([\s\S]*?)```/gi;
-  const cleanText = replyText
-    .replace(regex, (_match, rawJson: string) => {
-      blockIdx += 1;
-      try {
-        const parsed = JSON.parse(rawJson.trim());
-        const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
-        for (const item of items) {
-          if (
-            item &&
-            typeof item === 'object' &&
-            'tool' in item &&
-            typeof (item as { tool: unknown }).tool === 'string'
-          ) {
-            const payload = item as AgentCommandPayload;
-            const res = executeAgentCommand(payload);
-            actions.push({ tool: payload.tool, ok: res.ok, message: res.message });
-          }
-        }
-      } catch (err) {
-        const snippet = rawJson.trim().slice(0, 1200);
-        failedBlocks.push(snippet);
-        warnings.push(
-          `动作块 #${blockIdx} JSON 解析失败（${err instanceof Error ? err.message : String(err)}）`
-        );
-      }
-      return '';
-    })
-    .trim();
+  for (const payload of payloads) {
+    const res = executeAgentCommand(payload);
+    actions.push({ tool: payload.tool, ok: res.ok, message: res.message });
+  }
   return { cleanText, actions, warnings, failedBlocks };
+}
+
+/**
+ * 为待确认的变更工具生成面向用户的中文/英文预览摘要。
+ * 对 cut_time_ranges 直接调用干跑预览计算真实删减段数、秒数与受影响字幕数。
+ */
+export function previewAgentCommandSummary(
+  payload: AgentCommandPayload,
+  lang: 'zh' | 'en' = 'zh'
+): string {
+  const args = payload.args ?? {};
+  const zh = lang === 'zh';
+  switch (payload.tool) {
+    case 'cut_time_ranges': {
+      const ranges = resolveCutArgsToRanges(args);
+      if (ranges.length === 0) {
+        return zh ? '切除区间无效（不会生效）' : 'No valid cut ranges (no effect)';
+      }
+      const pv = previewCutTimeRanges(useProjectStore.getState().project, ranges);
+      return zh
+        ? `切除 ${pv.cutCount} 段，共删减 ${(pv.totalRemovedMs / 1000).toFixed(1)} 秒（剩余 ${(pv.remainingDurationMs / 1000).toFixed(1)} 秒）${pv.affectedSubtitles > 0 ? `，影响 ${pv.affectedSubtitles} 条字幕` : ''}`
+        : `Cut ${pv.cutCount} range(s), remove ${(pv.totalRemovedMs / 1000).toFixed(1)}s (${(pv.remainingDurationMs / 1000).toFixed(1)}s left)`;
+    }
+    case 'set_subtitles_from_words': {
+      const n = Array.isArray(args.items) ? args.items.length : 0;
+      return zh
+        ? `替换全部现有字幕为新生成的字幕轨（传入 ${n} 条分段）`
+        : `Replace all current subtitles with new track (${n} segment(s) passed)`;
+    }
+    case 'update_subtitles_text': {
+      const n = Array.isArray(args.updates) ? args.updates.length : 0;
+      return zh ? `修改 ${n} 条字幕的文本 / 双语翻译` : `Update text/translation of ${n} subtitle(s)`;
+    }
+    case 'add_subtitle':
+      return zh
+        ? `新增一条字幕「${String(args.text ?? '').slice(0, 24)}」`
+        : `Add subtitle "${String(args.text ?? '').slice(0, 24)}"`;
+    case 'clear_markers':
+      return zh ? '清空全部时间轴标记点' : 'Clear all timeline markers';
+    case 'add_marker':
+    case 'add_range_marker':
+      return zh ? '添加时间轴标记点' : 'Add timeline marker';
+    case 'set_export_range':
+      return zh ? '设置试导出（区间导出）入点/出点' : 'Set export range In/Out points';
+    case 'clear_export_range':
+      return zh ? '清除试导出区间限制' : 'Clear export range In/Out';
+    case 'split_at_playhead':
+      return zh ? '在播放头位置分割选中片段' : 'Split selected clip at playhead';
+    case 'trim_start':
+      return zh ? '将选中片段开头修剪至播放头' : 'Trim selected clip start to playhead';
+    case 'trim_end':
+      return zh ? '将选中片段结尾修剪至播放头' : 'Trim selected clip end to playhead';
+    case 'set_aspect_ratio':
+      return zh ? `切换画幅比例为 ${String(args.ratio ?? args.preset ?? '')}` : `Change aspect ratio to ${String(args.ratio ?? args.preset ?? '')}`;
+    case 'auto_zoom':
+      return zh ? '自动生成局部放大聚焦关键帧' : 'Auto-generate focus zoom keyframes';
+    default:
+      return isMutatingAgentTool(payload.tool)
+        ? zh
+          ? `执行变更命令：${payload.tool}`
+          : `Run mutating command: ${payload.tool}`
+        : zh
+          ? `执行只读命令：${payload.tool}`
+          : `Run read-only command: ${payload.tool}`;
+  }
 }

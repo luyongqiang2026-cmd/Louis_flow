@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 
 import { sampleActiveClickRipples, sampleSmoothedPointer } from './pointerSmooth.ts';
 import type { PointerEventRecord } from '../types/project.ts';

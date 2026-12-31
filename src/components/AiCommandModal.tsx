@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   BookOpen,
   Bot,
@@ -38,17 +39,19 @@ import {
   buildProjectContextSummary,
   executeAgentCommand,
   executeAgentCommandAsync,
-  extractAndRunActionBlocksAsync,
   getLastSpeechAnalysis,
   OPENAI_AGENT_TOOLS,
   parseNaturalLanguageCommand,
+  previewAgentCommandSummary,
   type ExecutedActionRecord,
 } from '../lib/commandBus';
+import { isMutatingAgentTool, parseActionBlocks } from '../lib/aiActionParser';
 import { useI18n } from '../lib/i18n';
 import { backend, isTauriRuntime, onAiChatStream } from '../lib/tauri';
 import { useProjectStore } from '../store/useProjectStore';
 import type {
   AgentBridgeStatus,
+  AgentHealthItem,
   LlmChatResponse,
   LocalAgentInfo,
   Project,
@@ -70,12 +73,20 @@ interface LlmConfig {
   apiKey: string;
 }
 
+/** 待用户确认后再应用到时间轴的 AI 变更命令 */
+interface PendingEditItem {
+  tool: string;
+  args: Record<string, unknown>;
+  preview: string;
+}
+
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   reasoning?: string;
   actions?: ExecutedActionRecord[];
+  pendingEdits?: PendingEditItem[];
   /** 本轮 AI 执行前后的工程引用：仅用于判断本轮是否真正改动了工程、以及准确撤销本轮修改 */
   beforeProject?: Project;
   afterProject?: Project;
@@ -93,6 +104,7 @@ const LLM_STORAGE_KEY = 'louisflow.ai.llmConfig.v1';
 const MODE_STORAGE_KEY = 'louisflow.ai.mode.v1';
 const AGENT_STORAGE_KEY = 'louisflow.ai.localAgentId.v1';
 const SKILLS_STORAGE_KEY = 'louisflow.ai.skills.v1';
+const CONFIRM_EDITS_STORAGE_KEY = 'louisflow.ai.confirmEdits.v1';
 
 const LLM_PRESETS: Record<
   LlmPresetId,
@@ -291,6 +303,27 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
   const [activeSkills, setActiveSkills] = useState<AiSkillId[]>(loadInitialSkills);
   const [agents, setAgents] = useState<LocalAgentInfo[]>(FALLBACK_LOCAL_AGENTS);
   const [detecting, setDetecting] = useState(false);
+  /** 本地 CLI 一键环境体检结果与面板展开状态 */
+  const [healthItems, setHealthItems] = useState<AgentHealthItem[] | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [showHealth, setShowHealth] = useState(false);
+  /** AI 破坏性/变更类修改是否先在界面预览、由用户确认后再应用（默认开启） */
+  const [confirmEdits, setConfirmEdits] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem(CONFIRM_EDITS_STORAGE_KEY);
+      return v === null ? true : v === '1';
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CONFIRM_EDITS_STORAGE_KEY, confirmEdits ? '1' : '0');
+    } catch {
+      // 忽略存储失败
+    }
+  }, [confirmEdits]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => {
     try {
       return localStorage.getItem(AGENT_STORAGE_KEY) || 'agy';
@@ -632,9 +665,44 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
       // 本地智能体运行期间可能已自动开启 MCP 桥接，刷新底部状态
       backend.getAgentBridgeStatus().then(setBridge).catch(() => {});
 
-      const { cleanText, actions, warnings, failedBlocks } =
-        await extractAndRunActionBlocksAsync(res.reply || '');
+      const {
+        cleanText,
+        payloads,
+        warnings,
+        failedBlocks,
+      } = parseActionBlocks(res.reply || '');
+      const actions: ExecutedActionRecord[] = [];
+      const staged: PendingEditItem[] = [];
+      if (confirmEdits) {
+        // 确认模式：只读/指针类工具立即执行供模型推理，变更类工具先放入待确认卡片
+        for (const p of payloads) {
+          if (isMutatingAgentTool(p.tool)) {
+            staged.push({
+              tool: p.tool,
+              args: p.args ?? {},
+              preview: previewAgentCommandSummary(p, locale),
+            });
+          } else {
+            const r = await executeAgentCommandAsync(p);
+            actions.push({ tool: p.tool, ok: r.ok, message: r.message });
+          }
+        }
+      } else {
+        for (const p of payloads) {
+          const r = await executeAgentCommandAsync(p);
+          actions.push({ tool: p.tool, ok: r.ok, message: r.message });
+        }
+      }
       const turnAfterProject = useProjectStore.getState().project;
+      if (staged.length > 0) {
+        showToast(
+          'info',
+          bi(
+            `有 ${staged.length} 项修改已生成预览，请在下方点击「应用修改」`,
+            `${staged.length} proposed edit(s) awaiting your confirmation below`
+          )
+        );
+      }
       if (actions.length > 0) {
         const okCount = actions.filter((a) => a.ok).length;
         showToast(
@@ -666,6 +734,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                     ? bi('已按指令完成时间轴修改。', 'Applied timeline edits.')
                     : m.content),
                 actions: actions.length > 0 ? actions : undefined,
+                pendingEdits: staged.length > 0 ? staged : undefined,
                 beforeProject: turnBeforeProject,
                 afterProject: turnAfterProject,
                 actionWarnings: warnings.length > 0 ? warnings : undefined,
@@ -740,6 +809,9 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
       `You are LouisFlow's built-in video editing assistant. Reply concisely in ${locale === 'zh' ? 'Chinese' : 'English'}. ` +
       `Use the provided timeline tools whenever the user asks to inspect, rough-cut, caption, or edit the project. ` +
       `Current project state: ${buildProjectContextSummary()}` +
+      (confirmEdits
+        ? ' IMPORTANT: mutating timeline tools are staged for user approval and NOT applied immediately. After calling them once, summarize the proposed changes clearly and stop calling mutating tools.'
+        : '') +
       (skillPrompt ? `\n\n[Active LouisFlow Local Skills]\n${skillPrompt}` : '');
 
     const historyPayload: Array<Record<string, unknown>> = [
@@ -752,6 +824,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
     ];
 
     const allExecuted: ExecutedActionRecord[] = [];
+    const stagedEdits: PendingEditItem[] = [];
     const collectedFrames: ReviewFrame[] = [];
     let finalReply = '';
     let finalReasoning: string | undefined;
@@ -843,6 +916,27 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
           } catch {
             parsedArgs = {};
           }
+          // 确认模式下：变更类工具只登记到待应用卡片，不直接改时间轴；向模型返回标准 tool 响应保持协议完整
+          if (confirmEdits && isMutatingAgentTool(tc.name)) {
+            const payload = { tool: tc.name, args: parsedArgs };
+            stagedEdits.push({
+              tool: tc.name,
+              args: parsedArgs,
+              preview: previewAgentCommandSummary(payload, locale),
+            });
+            historyPayload.push({
+              role: 'tool',
+              tool_call_id: tc.id || `call_${round}_${tc.name}`,
+              content: JSON.stringify({
+                ok: true,
+                stagedForUserApproval: true,
+                message:
+                  'This action is staged for user confirmation and has NOT been applied yet. Summarize the proposed change for the user and do not call this mutating tool again.',
+              }),
+            });
+            continue;
+          }
+
           const execRes = await executeAgentCommandAsync({ tool: tc.name, args: parsedArgs });
           allExecuted.push({ tool: tc.name, ok: execRes.ok, message: execRes.message });
 
@@ -907,6 +1001,15 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
           )
         );
       }
+      if (stagedEdits.length > 0) {
+        showToast(
+          'info',
+          bi(
+            `大模型提交了 ${stagedEdits.length} 项待确认修改，请预览后点击「应用修改」`,
+            `Model proposed ${stagedEdits.length} edit(s) — review and confirm below`
+          )
+        );
+      }
 
       const turnAfterProject = useProjectStore.getState().project;
       setMessages((prev) =>
@@ -917,6 +1020,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                 content: finalReply || bi('已完成全部工具调用。', 'Completed all tool calls.'),
                 reasoning: finalReasoning,
                 actions: allExecuted.length > 0 ? allExecuted : undefined,
+                pendingEdits: stagedEdits.length > 0 ? stagedEdits : undefined,
                 beforeProject: turnBeforeProject,
                 afterProject: turnAfterProject,
                 reviewFrames: collectedFrames.length > 0 ? collectedFrames : undefined,
@@ -933,6 +1037,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
             ? {
                 ...m,
                 actions: allExecuted.length > 0 ? allExecuted : undefined,
+                pendingEdits: stagedEdits.length > 0 ? stagedEdits : undefined,
                 beforeProject: turnBeforeProject,
                 afterProject: useProjectStore.getState().project,
                 reviewFrames: collectedFrames.length > 0 ? collectedFrames : undefined,
@@ -994,6 +1099,95 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
         displayText,
         extraSkills: [kind],
       });
+    }
+  };
+
+  /** 应用消息中的待确认 AI 修改（合并为单条撤销记录） */
+  const handleApplyPendingEdits = async (msg: ChatMessage) => {
+    if (busy || !msg.pendingEdits || msg.pendingEdits.length === 0) return;
+    setBusy(true);
+    const batchStart = useProjectStore.getState().project;
+    useProjectStore.getState().beginHistoryBatch();
+    try {
+      const executed: ExecutedActionRecord[] = [];
+      for (const item of msg.pendingEdits) {
+        const r = await executeAgentCommandAsync({ tool: item.tool, args: item.args });
+        executed.push({ tool: item.tool, ok: r.ok, message: r.message });
+      }
+      const after = useProjectStore.getState().project;
+      const okCount = executed.filter((e) => e.ok).length;
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                content: `${m.content}\n\n${bi(
+                  `✅ 已确认应用 ${okCount}/${executed.length} 项修改`,
+                  `✅ Applied ${okCount}/${executed.length} confirmed edits`
+                )}`,
+                actions: [...(m.actions ?? []), ...executed],
+                pendingEdits: undefined,
+                // 撤销基准对齐到本次「应用」动作之前，与单条历史记录一一对应
+                beforeProject: batchStart,
+                afterProject: after,
+              }
+            : m
+        )
+      );
+      showToast(
+        okCount > 0 ? 'success' : 'info',
+        bi(`已应用 ${okCount}/${executed.length} 项确认修改`, `Applied ${okCount}/${executed.length} edits`)
+      );
+    } catch (err) {
+      showToast('error', bi(`应用失败：${String(err)}`, `Apply failed: ${String(err)}`));
+    } finally {
+      useProjectStore.getState().endHistoryBatch();
+      setBusy(false);
+    }
+  };
+
+  /** 忽略消息中的待确认修改 */
+  const handleDiscardPendingEdits = (msgId: string) => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, pendingEdits: undefined } : m))
+    );
+    showToast('info', bi('已忽略未执行的 AI 修改', 'Discarded pending AI edits'));
+  };
+
+  /** 一键环境体检：检测本地 CLI 二进制与 --version 响应耗时（带超时保护） */
+  const runHealthCheck = async () => {
+    if (!inTauri || healthLoading) return;
+    setHealthLoading(true);
+    setShowHealth(true);
+    try {
+      const items = await backend.checkAgentHealth();
+      setHealthItems(items);
+      // 同步刷新上方选择卡片的版本与可用状态
+      setAgents((prev) =>
+        prev.map((ag) => {
+          const h = items.find((x) => x.id === ag.id);
+          return h
+            ? {
+                ...ag,
+                found: h.found,
+                resolvedPath: h.resolvedPath ?? ag.resolvedPath,
+                version: h.version ?? ag.version,
+              }
+            : ag;
+        })
+      );
+      const readyCount = items.filter((i) => i.ok).length;
+      showToast(
+        readyCount > 0 ? 'success' : 'info',
+        bi(
+          `环境体检完成：${readyCount}/${items.length} 个本地 CLI 可直接调用`,
+          `Health check complete: ${readyCount}/${items.length} local CLIs ready`
+        )
+      );
+    } catch (err) {
+      showToast('error', bi(`环境体检失败：${String(err)}`, `Health check failed: ${String(err)}`));
+    } finally {
+      setHealthLoading(false);
     }
   };
 
@@ -1165,6 +1359,16 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                   <RefreshCw className={`w-2.5 h-2.5 ${detecting ? 'animate-spin' : ''}`} />
                   {bi('检测', 'Scan')}
                 </button>
+                <button
+                  type="button"
+                  onClick={runHealthCheck}
+                  disabled={healthLoading || !inTauri}
+                  className="px-1.5 py-0.5 rounded text-[10px] text-indigo-300 hover:text-white bg-indigo-500/10 hover:bg-indigo-500/25 border border-indigo-500/25 flex items-center gap-1 disabled:opacity-40 transition"
+                  title={bi('体检本地 CLI 是否可用及响应延迟，并给出安装/登录指引', 'Check local CLI health, latency and setup guidance')}
+                >
+                  {healthLoading ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <Activity className="w-2.5 h-2.5" />}
+                  {bi('体检', 'Health')}
+                </button>
               </div>
             </div>
 
@@ -1200,6 +1404,69 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                 );
               })}
             </div>
+
+            {showHealth && (
+              <div className="p-2.5 rounded-lg bg-[#15151a] border border-[#2b2b36] space-y-1.5 max-h-52 overflow-y-auto">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-semibold text-zinc-300">
+                    {bi('本地 CLI 环境自检（不读取账号凭证）', 'Local CLI Health (no credentials read)')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowHealth(false)}
+                    className="text-zinc-500 hover:text-zinc-200"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+                {healthLoading && !healthItems ? (
+                  <div className="flex items-center gap-1.5 text-[10px] text-zinc-400 py-1">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>{bi('正在逐个检测 --version（单项最长 5 秒）...', 'Probing --version (up to 5s each)...')}</span>
+                  </div>
+                ) : (
+                  (healthItems ?? []).map((h) => (
+                    <div key={h.id} className="py-1 border-t border-[#23232c] first:border-t-0 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="font-medium text-zinc-200 flex items-center gap-1.5">
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${h.ok ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                          {h.name}
+                        </span>
+                        <span className="font-mono text-[9px] text-zinc-500">
+                          {h.version || h.command} · {h.probeMs}ms
+                        </span>
+                      </div>
+                      <div className={`text-[10px] ${h.ok ? 'text-emerald-300/90' : 'text-amber-200/90'}`}>
+                        {bi(h.statusZh, h.statusEn)}
+                      </div>
+                      {!h.ok && (
+                        <div className="text-[10px] text-zinc-400 space-y-0.5 pt-0.5">
+                          <div>{bi(h.loginHintZh, h.loginHintEn)}</div>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <code className="font-mono text-[9px] text-zinc-300 bg-[#0f0f12] px-1 py-0.5 rounded break-all">
+                              {h.installCmd}
+                            </code>
+                            {h.installCmd.startsWith('npm') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(h.installCmd).catch(() => {});
+                                  showToast('info', bi('安装命令已复制', 'Install command copied'));
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-[#24242c] text-[9px] text-zinc-300 hover:text-white shrink-0 flex items-center gap-0.5"
+                              >
+                                <Copy className="w-2.5 h-2.5" />
+                                {bi('复制', 'Copy')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500">
               <span className="flex items-center gap-1 truncate">
@@ -1578,6 +1845,47 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                     </div>
                   )}
 
+                  {msg.pendingEdits && msg.pendingEdits.length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/35 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-medium text-indigo-200">
+                        <span className="flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          {bi(
+                            `待确认的 AI 修改（${msg.pendingEdits.length} 项，尚未应用到时间轴）`,
+                            `Pending AI edits (${msg.pendingEdits.length}, not applied yet)`
+                          )}
+                        </span>
+                      </div>
+                      <ul className="space-y-1 text-[10px] text-zinc-300">
+                        {msg.pendingEdits.map((pe, idx) => (
+                          <li key={idx} className="flex flex-col gap-0.5 bg-[#12131a]/70 rounded px-2 py-1">
+                            <span className="font-mono text-[9px] text-indigo-300">{pe.tool}</span>
+                            <span className="text-zinc-200 break-words">{pe.preview}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleApplyPendingEdits(msg)}
+                          className="px-2.5 py-1 rounded-md bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-[10px] font-semibold flex items-center gap-1 transition"
+                        >
+                          {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                          {bi('应用修改', 'Apply Edits')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleDiscardPendingEdits(msg.id)}
+                          className="px-2.5 py-1 rounded-md bg-[#222228] hover:bg-[#2c2c34] disabled:opacity-50 text-zinc-300 text-[10px] transition"
+                        >
+                          {bi('忽略', 'Dismiss')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {msg.actions && msg.actions.length > 0 && (
                     <div className="pt-1 border-t border-[#252529] space-y-1">
                       <div className="flex items-center justify-between gap-2">
@@ -1690,7 +1998,24 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
       </div>
 
       {/* 底部输入框 */}
-      <div className="p-3 border-t border-[#252529] bg-[#131316] shrink-0">
+      <div className="p-3 border-t border-[#252529] bg-[#131316] shrink-0 space-y-2">
+        {mode !== 'offline' && (
+          <label
+            className="flex items-center justify-between gap-2 text-[10px] text-zinc-400 cursor-pointer select-none px-0.5"
+            title={bi('开启后，AI 提出的剪切、改字幕等修改会先展示预览卡片，由你点击「应用修改」后才会落到时间轴', 'When enabled, AI cuts and subtitle edits show a preview card and only apply after you confirm')}
+          >
+            <span className="flex items-center gap-1.5">
+              <ShieldCheck className="w-3 h-3 text-indigo-400" />
+              {bi('修改前先预览确认（安全模式）', 'Preview & confirm before applying edits (Safe mode)')}
+            </span>
+            <input
+              type="checkbox"
+              checked={confirmEdits}
+              onChange={(e) => setConfirmEdits(e.target.checked)}
+              className="rounded accent-indigo-500 w-3 h-3"
+            />
+          </label>
+        )}
         <div className="rounded-xl bg-[#111113] border border-[#2c2c32] focus-within:border-indigo-500 transition flex items-end gap-1.5 p-2">
           <textarea
             autoFocus

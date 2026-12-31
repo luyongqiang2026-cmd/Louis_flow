@@ -4,6 +4,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 
 import type {
   AgentBridgeStatus,
+  AgentHealthItem,
   AiChatStreamEvent,
   AppUpdateInfo,
   Asset,
@@ -329,6 +330,7 @@ export const backend = {
   replyAgentCommand: (requestId: string, result: unknown) =>
     invoke<boolean>('cmd_agent_bridge_reply', { requestId, result }),
   detectLocalAgents: () => invoke<LocalAgentInfo[]>('cmd_detect_local_agents'),
+  checkAgentHealth: () => invoke<AgentHealthItem[]>('cmd_agent_health_check'),
   sendLocalAgentTurn: (request: LocalAgentSendRequest) =>
     invoke<LocalAgentTurnResult>('cmd_ai_local_agent_send', { request }),
   cancelLocalAgentTurn: (requestId: string) =>

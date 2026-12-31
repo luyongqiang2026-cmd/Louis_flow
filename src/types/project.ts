@@ -624,6 +624,23 @@ export interface LocalAgentInfo {
   noteEn: string;
 }
 
+/** 本地 CLI 环境体检结果项（不读取任何账号凭证） */
+export interface AgentHealthItem {
+  id: string;
+  name: string;
+  command: string;
+  found: boolean;
+  resolvedPath?: string | null;
+  version?: string | null;
+  probeMs: number;
+  ok: boolean;
+  statusZh: string;
+  statusEn: string;
+  installCmd: string;
+  loginHintZh: string;
+  loginHintEn: string;
+}
+
 /** 调用本机智能体 CLI 单轮对话请求 */
 export interface LocalAgentSendRequest {
   requestId: string;
