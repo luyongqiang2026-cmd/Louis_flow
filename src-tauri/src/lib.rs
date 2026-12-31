@@ -494,6 +494,14 @@ async fn cmd_detect_local_agents() -> AppResult<Vec<ai_chat_engine::LocalAgentIn
         .map_err(|e| error::AppError::Dependency(format!("检测本地智能体异常：{e}")))
 }
 
+/// 本地 CLI 环境一键体检（带 --version 超时保护，返回版本、延迟与安装/登录指引）
+#[tauri::command]
+async fn cmd_agent_health_check() -> AppResult<Vec<ai_chat_engine::AgentHealthItem>> {
+    tokio::task::spawn_blocking(ai_chat_engine::check_local_agents_health)
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("CLI 环境体检异常：{e}")))
+}
+
 /// 调用本机官方智能体 CLI 完成一轮流式对话（绝不提取 OAuth 凭证）
 #[tauri::command]
 async fn cmd_ai_local_agent_send(
@@ -964,6 +972,7 @@ pub fn run() {
             cmd_agent_bridge_toggle,
             cmd_agent_bridge_reply,
             cmd_detect_local_agents,
+            cmd_agent_health_check,
             cmd_ai_local_agent_send,
             cmd_ai_local_agent_cancel,
             cmd_ai_llm_chat,

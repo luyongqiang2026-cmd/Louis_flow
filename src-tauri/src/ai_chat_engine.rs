@@ -210,7 +210,17 @@ fn resolve_executable(bin: &str) -> Option<PathBuf> {
     None
 }
 
-fn probe_cli_version(path: &Path) -> Option<String> {
+/// CLI `--version` 探测结果（带超时与耗时统计，防止个别包装脚本卡住整个检测流程）
+struct VersionProbe {
+    version: Option<String>,
+    probe_ms: u64,
+    exit_ok: bool,
+}
+
+fn probe_cli_version(path: &Path) -> VersionProbe {
+    use std::io::Read;
+
+    let start = std::time::Instant::now();
     let mut cmd = std::process::Command::new(path);
     cmd.arg("--version")
         .stdin(Stdio::null())
@@ -218,17 +228,68 @@ fn probe_cli_version(path: &Path) -> Option<String> {
         .stderr(Stdio::piped());
     apply_no_window_std(&mut cmd);
 
-    let output = cmd.output().ok()?;
-    let combined = if !output.stdout.is_empty() {
-        String::from_utf8_lossy(&output.stdout).to_string()
-    } else {
-        String::from_utf8_lossy(&output.stderr).to_string()
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            return VersionProbe {
+                version: None,
+                probe_ms: start.elapsed().as_millis() as u64,
+                exit_ok: false,
+            }
+        }
     };
-    combined
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(|line| line.chars().take(64).collect())
+
+    // 最多等待 5 秒，超时立即杀掉子进程，避免阻塞依赖扫描
+    let deadline = start + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let mut out = Vec::new();
+                let mut err = Vec::new();
+                if let Some(mut so) = child.stdout.take() {
+                    let _ = so.read_to_end(&mut out);
+                }
+                if let Some(mut se) = child.stderr.take() {
+                    let _ = se.read_to_end(&mut err);
+                }
+                let combined = if !out.is_empty() {
+                    String::from_utf8_lossy(&out).to_string()
+                } else {
+                    String::from_utf8_lossy(&err).to_string()
+                };
+                let version = combined
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(|line| line.chars().take(64).collect());
+                return VersionProbe {
+                    version,
+                    probe_ms: start.elapsed().as_millis() as u64,
+                    exit_ok: true,
+                };
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return VersionProbe {
+                        version: None,
+                        probe_ms: start.elapsed().as_millis() as u64,
+                        exit_ok: false,
+                    };
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                return VersionProbe {
+                    version: None,
+                    probe_ms: start.elapsed().as_millis() as u64,
+                    exit_ok: false,
+                };
+            }
+        }
+    }
 }
 
 /// 扫描本机已安装的官方本地智能体 CLI（Antigravity / Claude Code / Codex / OpenCode / Gemini CLI）
@@ -280,7 +341,7 @@ pub fn detect_local_agents() -> Vec<LocalAgentInfo> {
         .iter()
         .map(|(id, name, bin, supports_mcp, note_zh, note_en)| {
             let resolved = resolve_executable(bin);
-            let version = resolved.as_deref().and_then(probe_cli_version);
+            let version = resolved.as_deref().and_then(|p| probe_cli_version(p).version);
             LocalAgentInfo {
                 id: (*id).to_string(),
                 name: (*name).to_string(),
@@ -291,6 +352,124 @@ pub fn detect_local_agents() -> Vec<LocalAgentInfo> {
                 supports_mcp: *supports_mcp,
                 note_zh: (*note_zh).to_string(),
                 note_en: (*note_en).to_string(),
+            }
+        })
+        .collect()
+}
+
+/// 本地 CLI 环境体检项（不读取任何账号凭证，仅检查二进制可用性、版本响应耗时并给出安装/登录指引）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentHealthItem {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub found: bool,
+    pub resolved_path: Option<String>,
+    pub version: Option<String>,
+    pub probe_ms: u64,
+    pub ok: bool,
+    pub status_zh: String,
+    pub status_en: String,
+    pub install_cmd: String,
+    pub login_hint_zh: String,
+    pub login_hint_en: String,
+}
+
+/// 一键体检本机 5 个本地智能体 CLI 的可执行状态与响应延迟
+pub fn check_local_agents_health() -> Vec<AgentHealthItem> {
+    // (id, 名称, 可执行命令, 安装命令或官方获取方式, 中文登录指引, 英文登录指引)
+    let specs: &[(&str, &str, &str, &str, &str, &str)] = &[
+        (
+            "agy",
+            "Antigravity CLI",
+            "agy",
+            "Install Google Antigravity (ensure agy is on PATH)",
+            "在终端运行 agy 并按提示完成登录",
+            "Run `agy` in a terminal and follow the sign-in prompt",
+        ),
+        (
+            "claude",
+            "Claude Code",
+            "claude",
+            "npm install -g @anthropic-ai/claude-code",
+            "在终端运行 claude 后按提示登录 Anthropic 账号",
+            "Run `claude` in a terminal to sign in with your Anthropic account",
+        ),
+        (
+            "codex",
+            "Codex CLI",
+            "codex",
+            "npm install -g @openai/codex",
+            "在终端运行 codex login 登录（或配置 OPENAI_API_KEY）",
+            "Run `codex login` in a terminal (or set OPENAI_API_KEY)",
+        ),
+        (
+            "opencode",
+            "OpenCode CLI",
+            "opencode",
+            "npm install -g opencode-ai",
+            "在终端运行 opencode auth login 配置模型服务密钥",
+            "Run `opencode auth login` in a terminal to configure provider keys",
+        ),
+        (
+            "gemini",
+            "Gemini CLI",
+            "gemini",
+            "npm install -g @google/gemini-cli",
+            "在终端运行 gemini，首次启动按提示登录 Google 账号",
+            "Run `gemini` in a terminal and sign in with your Google account on first launch",
+        ),
+    ];
+
+    specs
+        .iter()
+        .map(|(id, name, bin, install_cmd, login_zh, login_en)| {
+            let resolved = resolve_executable(bin);
+            let found = resolved.is_some();
+            let probe = resolved.as_deref().map(probe_cli_version);
+            let probe_ms = probe.as_ref().map(|p| p.probe_ms).unwrap_or(0);
+            let exit_ok = probe.as_ref().map(|p| p.exit_ok).unwrap_or(false);
+            let version = probe.and_then(|p| p.version);
+            let ok = found && exit_ok;
+            let (status_zh, status_en) = if !found {
+                (
+                    format!("未检测到 {bin}（不在 PATH 中）"),
+                    format!("{bin} not found on PATH"),
+                )
+            } else if !ok {
+                if probe_ms >= 4900 {
+                    (
+                        format!("命令响应超时（{probe_ms}ms），可能卡在加载或网络初始化"),
+                        format!("Command timed out ({probe_ms}ms) — may be hanging on startup"),
+                    )
+                } else {
+                    (
+                        format!("找到程序但 --version 执行异常（{probe_ms}ms）"),
+                        format!("Found binary but --version failed ({probe_ms}ms)"),
+                    )
+                }
+            } else {
+                (
+                    format!("可用 · 版本探测耗时 {probe_ms}ms"),
+                    format!("Ready · probed in {probe_ms}ms"),
+                )
+            };
+
+            AgentHealthItem {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                command: (*bin).to_string(),
+                found,
+                resolved_path: resolved.map(|p| p.to_string_lossy().to_string()),
+                version,
+                probe_ms,
+                ok,
+                status_zh,
+                status_en,
+                install_cmd: (*install_cmd).to_string(),
+                login_hint_zh: (*login_zh).to_string(),
+                login_hint_en: (*login_en).to_string(),
             }
         })
         .collect()
