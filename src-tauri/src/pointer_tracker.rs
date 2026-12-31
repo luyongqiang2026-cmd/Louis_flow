@@ -71,15 +71,8 @@ mod win_pointer {
     static PENDING_LCLICK: AtomicBool = AtomicBool::new(false);
     static PENDING_RCLICK: AtomicBool = AtomicBool::new(false);
 
-    #[repr(C)]
-    struct Msg {
-        hwnd: isize,
-        message: u32,
-        w_param: usize,
-        l_param: isize,
-        time: u32,
-        pt: Point,
-    }
+    // 与热键模块共用同一个 Msg 类型与 GetMessageW 签名，避免 clashing_extern_declarations 与布局偏差
+    use crate::record_engine::win_hotkey::Msg;
 
     #[link(name = "user32")]
     extern "system" {

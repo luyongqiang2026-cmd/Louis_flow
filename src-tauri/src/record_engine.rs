@@ -366,7 +366,7 @@ const PAUSE_SHORTCUT_LABEL: &str = "Alt+Shift+P";
 const STOP_SHORTCUT_LABEL: &str = "Alt+Shift+S";
 
 #[cfg(target_os = "windows")]
-mod win_hotkey {
+pub(crate) mod win_hotkey {
     use std::sync::{mpsc, Mutex, OnceLock};
     use std::thread::{self, JoinHandle};
 
@@ -389,8 +389,9 @@ mod win_hotkey {
         y: i32,
     }
 
+    // Windows 原生 MSG 结构（含 l_private 字段），供指针钩子与热键模块共用，避免重复 extern 声明冲突
     #[repr(C)]
-    struct Msg {
+    pub struct Msg {
         hwnd: isize,
         message: u32,
         w_param: usize,
