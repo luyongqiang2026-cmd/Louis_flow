@@ -51,6 +51,7 @@ pub struct LocalAgentSendRequest {
     pub model: Option<String>,
     pub custom_path: Option<String>,
     pub project_context: String,
+    pub skill_instructions: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -332,18 +333,32 @@ fn ensure_mcp_config_file(bridge_endpoint: &str) -> Option<PathBuf> {
     Some(config_path)
 }
 
-fn build_augmented_prompt(user_prompt: &str, project_context: &str, mcp_attached: bool) -> String {
+fn build_augmented_prompt(
+    user_prompt: &str,
+    project_context: &str,
+    skill_instructions: Option<&str>,
+    mcp_attached: bool,
+) -> String {
     let mcp_note = if mcp_attached {
-        "LouisFlow MCP tools are attached. Prefer calling them directly when editing the timeline; if MCP is unavailable, emit a ```louisflow-actions``` JSON block as fallback."
+        "LouisFlow MCP tools are attached. Prefer calling them directly when editing the timeline (including get_skill, analyze_speech_edits, review_frames, preview_cuts, cut_time_ranges, set_subtitles_from_words, update_subtitles_text); if MCP is unavailable, emit a ```louisflow-actions``` JSON block as fallback."
     } else {
         "When the user asks to edit the LouisFlow timeline, append a single fenced ```louisflow-actions``` JSON array block at the end of your reply so LouisFlow executes the actions immediately."
     };
+
+    let skill_section = skill_instructions
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\n\n[Active LouisFlow Local Skill]\n{s}\n"))
+        .unwrap_or_default();
 
     format!(
         "[LouisFlow Assistant Context]\n\
 Current project state: {project_context}\n\
 {mcp_note}\n\
 Available action tools for ```louisflow-actions```:\n\
+- cut_time_ranges: {{\"ranges\"?: [{{\"startMs\": number, \"endMs\": number}}], \"pauseIds\"?: string[], \"wordRanges\"?: [{{\"from\": number, \"to\": number}}]}}\n\
+- set_subtitles_from_words: {{\"items\": [{{\"fromWord\"?: number, \"toWord\"?: number, \"startMs\"?: number, \"endMs\"?: number, \"text\"?: string, \"secondaryText\"?: string}}]}}\n\
+- update_subtitles_text: {{\"updates\": [{{\"id\": string, \"text\"?: string, \"secondaryText\"?: string}}]}}\n\
 - add_marker: {{\"timeMs\"?: number, \"label\"?: string}}\n\
 - add_range_marker: {{\"startMs\"?: number, \"endMs\"?: number, \"label\"?: string}}\n\
 - clear_markers: {{}}\n\
@@ -356,7 +371,7 @@ Available action tools for ```louisflow-actions```:\n\
 - auto_zoom: {{}}\n\
 - add_subtitle: {{\"text\": string, \"durationMs\"?: number}}\n\
 - undo: {{}} / redo: {{}}\n\
-- get_project_summary: {{}}\n\
+- get_project_summary: {{}} / get_subtitles: {{}}{skill_section}\n\
 Keep replies concise and in the user's language.\n\n\
 User message:\n{user_prompt}"
     )
@@ -678,7 +693,12 @@ pub async fn send_local_agent_turn(
     };
     let mcp_attached = mcp_config.is_some();
 
-    let augmented_prompt = build_augmented_prompt(&req.prompt, &req.project_context, mcp_attached);
+    let augmented_prompt = build_augmented_prompt(
+        &req.prompt,
+        &req.project_context,
+        req.skill_instructions.as_deref(),
+        mcp_attached,
+    );
 
     let mut cmd = Command::new(&exe_path);
     apply_no_window(&mut cmd);

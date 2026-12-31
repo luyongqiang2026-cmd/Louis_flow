@@ -593,6 +593,7 @@ export interface LocalAgentSendRequest {
   model?: string | null;
   customPath?: string | null;
   projectContext: string;
+  skillInstructions?: string | null;
 }
 
 /** 本机智能体单轮对话返回结果 */
@@ -636,4 +637,75 @@ export interface LlmChatResponse {
   toolCalls: LlmToolCall[];
   model: string;
 }
+
+/** AI 词级时间戳条目（全局编号 0..N，供剪辑与字幕精准引用） */
+export interface SpeechWord {
+  id: number;
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+/** AI 静音气口分组（p1, p2...） */
+export interface SpeechPauseGroup {
+  id: string;
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+}
+
+/** AI 口头禅/填充词候选 */
+export interface SpeechFillerCandidate {
+  wordId: number;
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+/** AI 重复重录候选区间 */
+export interface SpeechRepeatCandidate {
+  firstFrom: number;
+  firstTo: number;
+  secondFrom: number;
+  secondTo: number;
+  preview: string;
+}
+
+/** 请求 Rust 后端执行口播声学 + Whisper 词级分析 */
+export interface SpeechAnalysisRequest {
+  mediaPath: string;
+  trimInMs?: number | null;
+  trimOutMs?: number | null;
+  timelineOffsetMs?: number | null;
+  language?: string | null;
+  silenceThresholdDb?: number | null;
+  minSilenceMs?: number | null;
+  runWhisper?: boolean | null;
+}
+
+/** Rust 后端返回的口播分析证据包 */
+export interface SpeechAnalysisReport {
+  analysisId: string;
+  mediaPath: string;
+  whisperUsed: boolean;
+  whisperNote?: string | null;
+  words: SpeechWord[];
+  pauseGroups: SpeechPauseGroup[];
+  fillerCandidates: SpeechFillerCandidate[];
+  repeatCandidates: SpeechRepeatCandidate[];
+}
+
+/** 按需抽帧请求 */
+export interface ExtractFramesRequest {
+  mediaPath: string;
+  timesMs: number[];
+  width?: number | null;
+}
+
+/** 抽取的紧凑 JPEG Base64 预览帧 */
+export interface ReviewFrame {
+  timeMs: number;
+  dataUrl: string;
+}
+
 

@@ -64,6 +64,15 @@ fn tool_catalog_json() -> String {
     serde_json::json!({
         "protocol": "louisflow-mcp-bridge-v1",
         "tools": [
+            { "name": "get_skill", "description": "Read LouisFlow built-in editing skill manual (topic: 'speech-cut' or 'bilingual-subtitles'). Always read before running rough-cut or bilingual subtitling.", "args": { "topic": "string" } },
+            { "name": "get_project_summary", "description": "Get structured summary of current project timeline" },
+            { "name": "get_subtitles", "description": "Get indexed list of current timeline subtitles (id, startMs, endMs, text, secondaryText)", "args": { "fromIndex": "number?", "limit": "number?" } },
+            { "name": "analyze_speech_edits", "description": "Analyze primary voice/video clip with acoustic silence detection and Whisper word timestamps; returns numbered words, pauseGroups, fillerCandidates, repeatCandidates", "args": { "silenceThresholdDb": "number?", "minSilenceMs": "number?", "language": "string?", "runWhisper": "boolean?" } },
+            { "name": "preview_cuts", "description": "Read-only dry run of cutting ranges/pauseIds/wordRanges before mutating the timeline", "inputSchema": { "type": "object", "properties": { "ranges": { "type": "array", "items": { "type": "object", "properties": { "startMs": { "type": "number" }, "endMs": { "type": "number" } } } }, "pauseIds": { "type": "array", "items": { "type": "string" } }, "wordRanges": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "number" }, "to": { "type": "number" } } } } } } },
+            { "name": "cut_time_ranges", "description": "Atomically ripple-cut specified time ranges, pauseIds, or wordRanges across main, voice, subtitle, annotation and marker tracks (single Ctrl+Z undo)", "inputSchema": { "type": "object", "properties": { "ranges": { "type": "array", "items": { "type": "object", "properties": { "startMs": { "type": "number" }, "endMs": { "type": "number" } } } }, "pauseIds": { "type": "array", "items": { "type": "string" } }, "wordRanges": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "number" }, "to": { "type": "number" } } } } } } },
+            { "name": "set_subtitles_from_words", "description": "Replace timeline subtitles from word index spans (fromWord..toWord) or ms timestamps with optional bilingual secondaryText", "inputSchema": { "type": "object", "properties": { "items": { "type": "array", "items": { "type": "object", "properties": { "fromWord": { "type": "number" }, "toWord": { "type": "number" }, "startMs": { "type": "number" }, "endMs": { "type": "number" }, "text": { "type": "string" }, "secondaryText": { "type": "string" } } } } }, "required": ["items"] } },
+            { "name": "update_subtitles_text", "description": "Surgically polish primary text or add/update bilingual secondaryText on existing subtitle items by id without shifting timings", "inputSchema": { "type": "object", "properties": { "updates": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "text": { "type": "string" }, "secondaryText": { "type": "string" } }, "required": ["id"] } } }, "required": ["updates"] } },
+            { "name": "review_frames", "description": "Extract up to 9 compact JPEG frames at specified timeline timesMs so multimodal models can inspect whether a pause contains an active demo", "inputSchema": { "type": "object", "properties": { "timesMs": { "type": "array", "items": { "type": "number" } }, "width": { "type": "number" } }, "required": ["timesMs"] } },
             { "name": "add_marker", "description": "Add a point marker at playhead or specified timeMs", "args": { "timeMs": "number?", "label": "string?" } },
             { "name": "add_range_marker", "description": "Add a range marker", "args": { "startMs": "number?", "endMs": "number?", "label": "string?" } },
             { "name": "clear_markers", "description": "Clear all timeline markers" },
@@ -76,7 +85,6 @@ fn tool_catalog_json() -> String {
             { "name": "set_aspect_ratio", "description": "Change canvas aspect ratio (16:9, 9:16, 4:3, 3:4)", "args": { "aspectRatio": "string" } },
             { "name": "auto_zoom", "description": "Generate smooth AutoZoom keyframes on selected clip from recorded clicks" },
             { "name": "add_subtitle", "description": "Add subtitle item at current playhead", "args": { "text": "string", "durationMs": "number?" } },
-            { "name": "get_project_summary", "description": "Get structured summary of current project timeline" },
             { "name": "undo", "description": "Undo last timeline edit" },
             { "name": "redo", "description": "Redo last undone timeline edit" }
         ]
@@ -93,8 +101,8 @@ fn write_http_json(stream: &mut TcpStream, status: &str, body: &str) {
 }
 
 fn handle_client(mut stream: TcpStream, app: &AppHandle) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let mut buf = [0u8; 32_768];
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let mut buf = vec![0u8; 262_144];
     let n = match stream.read(&mut buf) {
         Ok(n) if n > 0 => n,
         _ => return,
@@ -136,7 +144,8 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
                     }
                     let _ = app.emit("agent-command", &cmd);
 
-                    match rx.recv_timeout(Duration::from_secs(5)) {
+                    // Whisper 词级分析与按需抽帧可能耗时 15-60 秒，放宽至 90 秒超时
+                    match rx.recv_timeout(Duration::from_secs(90)) {
                         Ok(reply) => {
                             let body = reply.to_string();
                             write_http_json(&mut stream, "200 OK", &body);
@@ -147,7 +156,7 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
                             }
                             let timeout = serde_json::json!({
                                 "ok": false,
-                                "error": "Timed out waiting for LouisFlow UI response (5s)"
+                                "error": "Timed out waiting for LouisFlow UI response (90s)"
                             })
                             .to_string();
                             write_http_json(&mut stream, "504 Gateway Timeout", &timeout);
@@ -170,10 +179,7 @@ fn handle_client(mut stream: TcpStream, app: &AppHandle) {
 }
 
 pub fn get_status() -> AgentBridgeStatus {
-    let running_port = state()
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|h| h.port));
+    let running_port = state().lock().ok().and_then(|g| g.as_ref().map(|h| h.port));
     match running_port {
         Some(port) => AgentBridgeStatus {
             running: true,

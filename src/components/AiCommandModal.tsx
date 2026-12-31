@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   Bot,
   Check,
   ChevronDown,
@@ -8,10 +9,13 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  FolderOutput,
+  Languages,
   Loader2,
   PlugZap,
   RefreshCw,
   RotateCcw,
+  Scissors,
   Send,
   ShieldCheck,
   Sparkles,
@@ -24,9 +28,17 @@ import {
 } from 'lucide-react';
 
 import {
+  AI_SKILL_LIST,
+  buildActiveSkillsPrompt,
+  type AiSkillId,
+} from '../lib/aiSkills';
+import {
+  buildCompactSpeechEvidence,
   buildProjectContextSummary,
   executeAgentCommand,
-  extractAndRunActionBlocks,
+  executeAgentCommandAsync,
+  extractAndRunActionBlocksAsync,
+  getLastSpeechAnalysis,
   OPENAI_AGENT_TOOLS,
   parseNaturalLanguageCommand,
   type ExecutedActionRecord,
@@ -34,7 +46,12 @@ import {
 import { useI18n } from '../lib/i18n';
 import { backend, isTauriRuntime, onAiChatStream } from '../lib/tauri';
 import { useProjectStore } from '../store/useProjectStore';
-import type { AgentBridgeStatus, LlmChatResponse, LocalAgentInfo } from '../types/project';
+import type {
+  AgentBridgeStatus,
+  LlmChatResponse,
+  LocalAgentInfo,
+  ReviewFrame,
+} from '../types/project';
 
 interface AiCommandModalProps {
   open: boolean;
@@ -57,6 +74,7 @@ interface ChatMessage {
   content: string;
   reasoning?: string;
   actions?: ExecutedActionRecord[];
+  reviewFrames?: ReviewFrame[];
   activeTool?: string | null;
   error?: string | null;
   streaming?: boolean;
@@ -66,6 +84,7 @@ interface ChatMessage {
 const LLM_STORAGE_KEY = 'louisflow.ai.llmConfig.v1';
 const MODE_STORAGE_KEY = 'louisflow.ai.mode.v1';
 const AGENT_STORAGE_KEY = 'louisflow.ai.localAgentId.v1';
+const SKILLS_STORAGE_KEY = 'louisflow.ai.skills.v1';
 
 const LLM_PRESETS: Record<
   LlmPresetId,
@@ -230,12 +249,29 @@ function loadInitialMode(): AiMode {
   return 'local-agent';
 }
 
+function loadInitialSkills(): AiSkillId[] {
+  try {
+    const raw = localStorage.getItem(SKILLS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (id): id is AiSkillId => id === 'speech-cut' || id === 'bilingual-subtitles'
+        );
+      }
+    }
+  } catch {
+    // 忽略
+  }
+  return ['speech-cut', 'bilingual-subtitles'];
+}
+
 /**
  * 内置 AI 剪辑对话助手（右侧停靠面板，Ctrl+K 或顶栏一键唤出）
  * 三模式统一架构：
- * 1. 本地智能体：调用本机官方原版 CLI（Antigravity / Claude Code / Codex / Gemini），不碰 OAuth 凭证；
- * 2. 大模型 API：OpenAI 兼容接口（DeepSeek / OpenAI / Gemini / Ollama 本地）+ 原生 Function Calling；
- * 3. 离线指令与本地 MCP 桥接（127.0.0.1:47321）。
+ * 1. 本地智能体：调用本机官方原版 CLI（Antigravity / Claude Code / Codex / OpenCode / Gemini），不碰 OAuth 凭证；
+ * 2. 大模型 API：OpenAI 兼容接口（DeepSeek / OpenAI / Gemini / Ollama 本地）+ 原生多轮 Function Calling + 画面抽帧审阅；
+ * 3. 离线指令与本地 MCP 桥接（127.0.0.1:47321）+ 内置本地 Skill 导出。
  */
 export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
   const { locale, bi } = useI18n();
@@ -243,6 +279,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
   const undo = useProjectStore((s) => s.undo);
 
   const [mode, setMode] = useState<AiMode>(loadInitialMode);
+  const [activeSkills, setActiveSkills] = useState<AiSkillId[]>(loadInitialSkills);
   const [agents, setAgents] = useState<LocalAgentInfo[]>(FALLBACK_LOCAL_AGENTS);
   const [detecting, setDetecting] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => {
@@ -274,6 +311,8 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
   const [bridge, setBridge] = useState<AgentBridgeStatus | null>(null);
   const [togglingBridge, setTogglingBridge] = useState(false);
   const [copiedMcp, setCopiedMcp] = useState(false);
+  const [exportingSkills, setExportingSkills] = useState(false);
+  const [exportedSkillsDir, setExportedSkillsDir] = useState<string | null>(null);
 
   const inTauri = isTauriRuntime();
 
@@ -288,6 +327,12 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
       localStorage.setItem(MODE_STORAGE_KEY, mode);
     } catch {}
   }, [mode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SKILLS_STORAGE_KEY, JSON.stringify(activeSkills));
+    } catch {}
+  }, [activeSkills]);
 
   useEffect(() => {
     try {
@@ -365,6 +410,26 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
 
   if (!open) return null;
 
+  const toggleSkill = (id: AiSkillId) => {
+    setActiveSkills((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleExportSkills = async () => {
+    if (!inTauri || exportingSkills) return;
+    setExportingSkills(true);
+    try {
+      const dir = await backend.exportBuiltinSkills();
+      setExportedSkillsDir(dir);
+      showToast('success', bi(`已导出本地 Skill 至：${dir}`, `Exported local Skills to: ${dir}`));
+    } catch (err) {
+      showToast('error', bi(`导出 Skill 失败：${String(err)}`, `Export failed: ${String(err)}`));
+    } finally {
+      setExportingSkills(false);
+    }
+  };
+
   const handleToggleBridge = async () => {
     if (!inTauri || togglingBridge) return;
     setTogglingBridge(true);
@@ -433,15 +498,27 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
     }));
   };
 
-  /** 模式 1：本地官方智能体 CLI（Antigravity / Claude Code / Codex / Gemini） */
-  const runLocalAgent = async (text: string) => {
+  /** 模式 1：本地官方智能体 CLI（Antigravity / Claude Code / Codex / OpenCode / Gemini） */
+  const runLocalAgent = async (
+    text: string,
+    opts?: {
+      displayText?: string;
+      extraSkills?: AiSkillId[];
+      preAnalyze?: 'speech-cut' | 'bilingual-subtitles';
+    }
+  ) => {
     const reqId = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const userMsg: ChatMessage = { id: `${reqId}_u`, role: 'user', content: text };
+    const userMsg: ChatMessage = {
+      id: `${reqId}_u`,
+      role: 'user',
+      content: opts?.displayText || text,
+    };
     const assistantMsg: ChatMessage = {
       id: reqId,
       role: 'assistant',
       content: '',
       streaming: true,
+      activeTool: opts?.preAnalyze ? 'analyze_speech_edits' : null,
       providerLabel: selectedAgent?.name || selectedAgentId,
     };
 
@@ -454,8 +531,9 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
             ? {
                 ...m,
                 streaming: false,
+                activeTool: null,
                 error: bi(
-                  '浏览器预览模式无法启动本机 CLI 进程，请在 Windows 桌面端 LouisFlow 中使用，或切换到「大模型 API / 离线指令」模式。',
+                  '浏览器预览模式无法启动本机 CLI 进程，请在桌面端 LouisFlow 中使用，或切换到「大模型 API / 离线指令」模式。',
                   'Local CLI processes require the LouisFlow desktop app. Switch to "LLM API" or "Offline" in web preview.'
                 ),
               }
@@ -468,14 +546,72 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
     setBusy(true);
     activeRequestIdRef.current = reqId;
     try {
+      let promptToSend = text;
+
+      // 一键粗剪 / 双语字幕时，先在本机确定性提取词表/气口或现有字幕证据，
+      // 确保非 MCP 本地 CLI（Codex / OpenCode / Gemini / agy）也能直接精准产出动作块
+      if (opts?.preAnalyze === 'speech-cut') {
+        const analysisRes = await executeAgentCommandAsync({
+          tool: 'analyze_speech_edits',
+          args: { runWhisper: true },
+        });
+        const cached = getLastSpeechAnalysis();
+        if (analysisRes.ok && cached) {
+          promptToSend =
+            `${text}\n\n` +
+            `[Precomputed Speech Evidence JSON]\n${buildCompactSpeechEvidence(cached)}\n\n` +
+            `Please apply the Speech Rough-Cut skill above. Emit a \`\`\`louisflow-actions\`\`\` JSON array with a single \`cut_time_ranges\` action (using \`pauseIds\`, \`wordRanges\`, or \`ranges\`) and briefly summarize what you cut.`;
+        } else {
+          promptToSend = `${text}\n\n[Note: Pre-analysis returned: ${analysisRes.message}]`;
+        }
+        setMessages((prev) =>
+          prev.map((m) => (m.id === reqId ? { ...m, activeTool: null } : m))
+        );
+      } else if (opts?.preAnalyze === 'bilingual-subtitles') {
+        const existingSubs = useProjectStore.getState().project.timeline.subtitleTrack;
+        if (existingSubs.length > 0) {
+          const subsRes = executeAgentCommand({
+            tool: 'get_subtitles',
+            args: { fromIndex: 0, limit: 200 },
+          });
+          promptToSend =
+            `${text}\n\n` +
+            `[Existing Subtitles JSON]\n${JSON.stringify(subsRes.data)}\n\n` +
+            `Please apply the Bilingual Subtitles skill: fix obvious ASR typos in \`text\` and provide crisp, natural bilingual \`secondaryText\` via a \`\`\`louisflow-actions\`\`\` JSON array calling \`update_subtitles_text\`.`;
+        } else {
+          const analysisRes = await executeAgentCommandAsync({
+            tool: 'analyze_speech_edits',
+            args: { runWhisper: true },
+          });
+          const cached = getLastSpeechAnalysis();
+          if (analysisRes.ok && cached && cached.words.length > 0) {
+            promptToSend =
+              `${text}\n\n` +
+              `[Precomputed Word Timestamps JSON]\n${buildCompactSpeechEvidence(cached)}\n\n` +
+              `Please apply the Bilingual Subtitles skill: segment words naturally using \`fromWord\`..\`toWord\`, fix obvious typos in \`text\`, and add natural bilingual \`secondaryText\` via a \`\`\`louisflow-actions\`\`\` JSON array calling \`set_subtitles_from_words\`.`;
+          } else {
+            promptToSend = `${text}\n\n[Note: Pre-analysis returned: ${analysisRes.message}]`;
+          }
+        }
+        setMessages((prev) =>
+          prev.map((m) => (m.id === reqId ? { ...m, activeTool: null } : m))
+        );
+      }
+
+      const effectiveSkills: AiSkillId[] = Array.from(
+        new Set([...activeSkills, ...(opts?.extraSkills ?? [])])
+      );
+      const skillInstructions = buildActiveSkillsPrompt(effectiveSkills);
+
       const res = await backend.sendLocalAgentTurn({
         requestId: reqId,
         agentId: selectedAgentId,
-        prompt: text,
+        prompt: promptToSend,
         conversationId: conversationIds[selectedAgentId] ?? null,
         model: agentModel.trim() || null,
         customPath: agentCustomPath.trim() || null,
         projectContext: buildProjectContextSummary(),
+        skillInstructions: skillInstructions || null,
       });
 
       if (res.conversationId) {
@@ -484,12 +620,15 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
       // 本地智能体运行期间可能已自动开启 MCP 桥接，刷新底部状态
       backend.getAgentBridgeStatus().then(setBridge).catch(() => {});
 
-      const { cleanText, actions } = extractAndRunActionBlocks(res.reply || '');
+      const { cleanText, actions } = await extractAndRunActionBlocksAsync(res.reply || '');
       if (actions.length > 0) {
         const okCount = actions.filter((a) => a.ok).length;
         showToast(
           okCount > 0 ? 'success' : 'info',
-          bi(`AI 已执行 ${okCount}/${actions.length} 项时间轴操作`, `AI ran ${okCount}/${actions.length} timeline action(s)`)
+          bi(
+            `AI 已执行 ${okCount}/${actions.length} 项时间轴操作`,
+            `AI ran ${okCount}/${actions.length} timeline action(s)`
+          )
         );
       }
 
@@ -498,7 +637,11 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
           m.id === reqId
             ? {
                 ...m,
-                content: cleanText || (actions.length > 0 ? bi('已按指令完成时间轴修改。', 'Applied timeline edits.') : m.content),
+                content:
+                  cleanText ||
+                  (actions.length > 0
+                    ? bi('已按指令完成时间轴修改。', 'Applied timeline edits.')
+                    : m.content),
                 actions: actions.length > 0 ? actions : undefined,
                 activeTool: null,
                 streaming: false,
@@ -521,17 +664,27 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
     }
   };
 
-  /** 模式 2：OpenAI 兼容大模型 API + 原生多轮 Function Calling */
-  const runLlmApi = async (text: string) => {
+  /** 模式 2：OpenAI 兼容大模型 API + 原生多轮 Function Calling（支持按需多模态抽帧审阅） */
+  const runLlmApi = async (
+    text: string,
+    opts?: { displayText?: string; extraSkills?: AiSkillId[] }
+  ) => {
     const presetMeta = LLM_PRESETS[llmConfig.preset];
     if (presetMeta.requiresKey && !llmConfig.apiKey.trim()) {
       setShowLlmConfig(true);
-      showToast('info', bi('请先填写 API Key（本地 Ollama 无需 Key）', 'Please enter an API Key first (Ollama needs none)'));
+      showToast(
+        'info',
+        bi('请先填写 API Key（本地 Ollama 无需 Key）', 'Please enter an API Key first (Ollama needs none)')
+      );
       return;
     }
 
     const reqId = `llm_${Date.now().toString(36)}`;
-    const userMsg: ChatMessage = { id: `${reqId}_u`, role: 'user', content: text };
+    const userMsg: ChatMessage = {
+      id: `${reqId}_u`,
+      role: 'user',
+      content: opts?.displayText || text,
+    };
     const assistantMsg: ChatMessage = {
       id: reqId,
       role: 'assistant',
@@ -542,10 +695,16 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setBusy(true);
 
+    const effectiveSkills: AiSkillId[] = Array.from(
+      new Set([...activeSkills, ...(opts?.extraSkills ?? [])])
+    );
+    const skillPrompt = buildActiveSkillsPrompt(effectiveSkills);
+
     const systemPrompt =
       `You are LouisFlow's built-in video editing assistant. Reply concisely in ${locale === 'zh' ? 'Chinese' : 'English'}. ` +
-      `Use the provided timeline tools whenever the user asks to inspect or edit the project. ` +
-      `Current project state: ${buildProjectContextSummary()}`;
+      `Use the provided timeline tools whenever the user asks to inspect, rough-cut, caption, or edit the project. ` +
+      `Current project state: ${buildProjectContextSummary()}` +
+      (skillPrompt ? `\n\n[Active LouisFlow Local Skills]\n${skillPrompt}` : '');
 
     const historyPayload: Array<Record<string, unknown>> = [
       { role: 'system', content: systemPrompt },
@@ -557,6 +716,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
     ];
 
     const allExecuted: ExecutedActionRecord[] = [];
+    const collectedFrames: ReviewFrame[] = [];
     let finalReply = '';
     let finalReasoning: string | undefined;
 
@@ -600,18 +760,20 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
         content: typeof msg.content === 'string' ? msg.content : '',
         reasoning: typeof msg.reasoning_content === 'string' ? msg.reasoning_content : null,
         toolCalls: Array.isArray(msg.tool_calls)
-          ? msg.tool_calls.map((tc: { id?: string; function?: { name?: string; arguments?: string } }) => ({
-              id: tc.id || '',
-              name: tc.function?.name || '',
-              arguments: tc.function?.arguments || '{}',
-            }))
+          ? msg.tool_calls.map(
+              (tc: { id?: string; function?: { name?: string; arguments?: string } }) => ({
+                id: tc.id || '',
+                name: tc.function?.name || '',
+                arguments: tc.function?.arguments || '{}',
+              })
+            )
           : [],
         model: data?.model || llmConfig.model,
       };
     };
 
     try {
-      for (let round = 0; round < 5; round++) {
+      for (let round = 0; round < 8; round++) {
         const res = await callOnce(historyPayload);
         if (res.reasoning) finalReasoning = res.reasoning;
 
@@ -631,6 +793,8 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
           })),
         });
 
+        const pendingVisionFrames: ReviewFrame[] = [];
+
         for (const tc of res.toolCalls) {
           setMessages((prev) =>
             prev.map((m) => (m.id === reqId ? { ...m, activeTool: tc.name } : m))
@@ -641,12 +805,56 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
           } catch {
             parsedArgs = {};
           }
-          const execRes = executeAgentCommand({ tool: tc.name, args: parsedArgs });
+          const execRes = await executeAgentCommandAsync({ tool: tc.name, args: parsedArgs });
           allExecuted.push({ tool: tc.name, ok: execRes.ok, message: execRes.message });
+
+          // 如果 review_frames 抽取到了画面帧，将精简元数据放进 tool 响应，并在本轮结束后附带多模态 image_url 消息
+          const rawFrames =
+            tc.name === 'review_frames' &&
+            execRes.ok &&
+            execRes.data &&
+            typeof execRes.data === 'object' &&
+            Array.isArray((execRes.data as { frames?: unknown }).frames)
+              ? ((execRes.data as { frames: ReviewFrame[] }).frames)
+              : null;
+
+          if (rawFrames && rawFrames.length > 0) {
+            pendingVisionFrames.push(...rawFrames);
+            collectedFrames.push(...rawFrames);
+            historyPayload.push({
+              role: 'tool',
+              tool_call_id: tc.id || `call_${round}_${tc.name}`,
+              content: JSON.stringify({
+                ok: true,
+                message: execRes.message,
+                data: {
+                  frameTimestampsMs: rawFrames.map((f) => f.timeMs),
+                  note: 'Frames attached as images in the immediately following user message.',
+                },
+              }),
+            });
+          } else {
+            historyPayload.push({
+              role: 'tool',
+              tool_call_id: tc.id || `call_${round}_${tc.name}`,
+              content: JSON.stringify(execRes),
+            });
+          }
+        }
+
+        if (pendingVisionFrames.length > 0) {
           historyPayload.push({
-            role: 'tool',
-            tool_call_id: tc.id || `call_${round}_${tc.name}`,
-            content: JSON.stringify(execRes),
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `Attached ${pendingVisionFrames.length} extracted review frame(s) at timestamps (ms): ${pendingVisionFrames.map((f) => f.timeMs).join(', ')}. Inspect them to decide whether each pause shows an active demo or redundant silence.`,
+              },
+              ...pendingVisionFrames.map((f) => ({
+                type: 'image_url',
+                image_url: { url: f.dataUrl },
+              })),
+            ],
           });
         }
       }
@@ -655,7 +863,10 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
         const okCount = allExecuted.filter((a) => a.ok).length;
         showToast(
           okCount > 0 ? 'success' : 'info',
-          bi(`大模型已执行 ${okCount}/${allExecuted.length} 项时间轴操作`, `Model ran ${okCount}/${allExecuted.length} timeline action(s)`)
+          bi(
+            `大模型已执行 ${okCount}/${allExecuted.length} 项时间轴操作`,
+            `Model ran ${okCount}/${allExecuted.length} timeline action(s)`
+          )
         );
       }
 
@@ -667,6 +878,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                 content: finalReply || bi('已完成全部工具调用。', 'Completed all tool calls.'),
                 reasoning: finalReasoning,
                 actions: allExecuted.length > 0 ? allExecuted : undefined,
+                reviewFrames: collectedFrames.length > 0 ? collectedFrames : undefined,
                 activeTool: null,
                 streaming: false,
               }
@@ -680,6 +892,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
             ? {
                 ...m,
                 actions: allExecuted.length > 0 ? allExecuted : undefined,
+                reviewFrames: collectedFrames.length > 0 ? collectedFrames : undefined,
                 activeTool: null,
                 streaming: false,
                 error: String(err),
@@ -690,6 +903,53 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
     } finally {
       abortControllerRef.current = null;
       setBusy(false);
+    }
+  };
+
+  /** 一键触发：智能粗剪 / 中英双语字幕（自动激活对应本地 Skill） */
+  const handleTriggerWorkflow = (kind: 'speech-cut' | 'bilingual-subtitles') => {
+    if (busy) return;
+    if (!activeSkills.includes(kind)) {
+      setActiveSkills((prev) => [...prev, kind]);
+    }
+
+    const displayText =
+      kind === 'speech-cut'
+        ? bi('一键智能粗剪（去口误重录、填充词与多余气口）', 'Auto Rough-Cut (retakes, fillers & dead pauses)')
+        : bi('一键生成/优化中英双语字幕', 'Generate / Polish Bilingual Subtitles (ZH + EN)');
+
+    const promptText =
+      kind === 'speech-cut'
+        ? bi(
+            '请严格按照「口播智能粗剪」Skill 规范对当前时间轴执行自动粗剪：先调用 analyze_speech_edits 获取词级时间戳与气口，如发现超长停顿可按需调用 review_frames 确认是否为有效画面演示，再用 preview_cuts 预检，最后用 cut_time_ranges 一次性原子切除并汇报删减时长与原因。',
+            'Follow the Speech Rough-Cut skill strictly: call analyze_speech_edits first, optionally review_frames on long pauses to protect active demos, dry-run with preview_cuts, then apply cut_time_ranges atomically and summarize the edits.'
+          )
+        : bi(
+            '请严格按照「中英双语字幕」Skill 规范为当前时间轴生成中英双语字幕：若已有字幕可先调用 get_subtitles 检查并在不改时间轴前提下用 update_subtitles_text 纠错并补全自然英文副行（secondaryText）；若无字幕或已粗剪过，请调用 analyze_speech_edits 获取词级时间戳并用 set_subtitles_from_words 按语义断句生成精准中英双语字幕。',
+            'Follow the Bilingual Subtitles skill strictly: if subtitles already exist, call get_subtitles and polish/translate them with update_subtitles_text; otherwise call analyze_speech_edits and build word-indexed bilingual captions (text + secondaryText) with set_subtitles_from_words.'
+          );
+
+    if (mode === 'offline') {
+      setMode('local-agent');
+      void runLocalAgent(promptText, {
+        displayText,
+        extraSkills: [kind],
+        preAnalyze: kind,
+      });
+      return;
+    }
+
+    if (mode === 'local-agent') {
+      void runLocalAgent(promptText, {
+        displayText,
+        extraSkills: [kind],
+        preAnalyze: kind,
+      });
+    } else {
+      void runLlmApi(promptText, {
+        displayText,
+        extraSkills: [kind],
+      });
     }
   };
 
@@ -1014,43 +1274,147 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
           </div>
         )}
 
-        {/* 离线指令 + 本地 MCP 桥接控制 */}
+        {/* 离线指令 + 本地 MCP 桥接控制 + 本地 Skill 导出 */}
         {mode === 'offline' && (
-          <div className="mt-2.5 p-2 rounded-lg bg-[#1c1c20] border border-[#2c2c32] flex items-center justify-between gap-2 text-[11px]">
-            <div className="flex items-center gap-1.5 min-w-0 text-zinc-300">
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  bridge?.running ? 'bg-emerald-500' : 'bg-zinc-600'
-                }`}
-              />
-              <span className="truncate font-mono text-[10px]">
-                {bridge?.running
-                  ? bi(`MCP 桥接运行中 (${bridge.endpoint})`, `MCP active (${bridge.endpoint})`)
-                  : bi('本地 MCP 桥接（127.0.0.1:47321）', 'Local MCP bridge (127.0.0.1:47321)')}
-              </span>
+          <div className="mt-2.5 space-y-1.5">
+            <div className="p-2 rounded-lg bg-[#1c1c20] border border-[#2c2c32] flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 min-w-0 text-zinc-300">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    bridge?.running ? 'bg-emerald-500' : 'bg-zinc-600'
+                  }`}
+                />
+                <span className="truncate font-mono text-[10px]">
+                  {bridge?.running
+                    ? bi(`MCP 桥接运行中 (${bridge.endpoint})`, `MCP active (${bridge.endpoint})`)
+                    : bi('本地 MCP 桥接（127.0.0.1:47321）', 'Local MCP bridge (127.0.0.1:47321)')}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyMcpSnippet}
+                  className="px-2 py-0.5 rounded bg-[#222226] hover:border-indigo-500/50 border border-[#323238] text-[10px] text-zinc-300 flex items-center gap-1 transition"
+                  title={bi('复制外部工具 MCP 配置 JSON', 'Copy MCP server JSON config')}
+                >
+                  {copiedMcp ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  <span>{bi('配置', 'JSON')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingBridge || !inTauri}
+                  onClick={handleToggleBridge}
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium transition disabled:opacity-40 ${
+                    bridge?.running
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/30'
+                      : 'bg-[#222226] text-zinc-300 border border-[#323238] hover:border-indigo-500/50'
+                  }`}
+                >
+                  {bridge?.running ? bi('停止', 'Stop') : bi('启动', 'Start')}
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+
+            <div className="p-2 rounded-lg bg-[#1c1c20] border border-[#2c2c32] flex items-center justify-between gap-2 text-[10px]">
+              <div className="flex items-center gap-1.5 min-w-0 text-zinc-400">
+                <BookOpen className="w-3 h-3 text-indigo-400 shrink-0" />
+                <span className="truncate">
+                  {exportedSkillsDir
+                    ? bi(`已导出 Skill：${exportedSkillsDir}`, `Exported: ${exportedSkillsDir}`)
+                    : bi('内置 Skill：口播粗剪 · 中英双语字幕（支持 MCP get_skill）', 'Built-in Skills: speech-cut · bilingual-subtitles (MCP get_skill)')}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {exportedSkillsDir && inTauri && (
+                  <button
+                    type="button"
+                    onClick={() => backend.revealPath(exportedSkillsDir).catch(() => {})}
+                    className="px-1.5 py-0.5 rounded bg-[#222226] hover:border-indigo-500/50 border border-[#323238] text-zinc-300 transition"
+                  >
+                    {bi('打开', 'Open')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={exportingSkills || !inTauri}
+                  onClick={handleExportSkills}
+                  className="px-2 py-0.5 rounded bg-[#222226] hover:border-indigo-500/50 border border-[#323238] text-zinc-300 flex items-center gap-1 disabled:opacity-40 transition"
+                  title={bi('将内置 Skill Markdown 释放到本机目录供外部 Agent 读取', 'Export built-in Skill .md files to local app data folder')}
+                >
+                  <FolderOutput className="w-3 h-3" />
+                  <span>{bi('导出 Skill', 'Export Skills')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 一键 AI 工作流 + 本地内置 Skill 开关（本地智能体 & 大模型 API 模式常驻可见） */}
+        {mode !== 'offline' && (
+          <div className="mt-2.5 pt-2 border-t border-[#252529] space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                onClick={handleCopyMcpSnippet}
-                className="px-2 py-0.5 rounded bg-[#222226] hover:bg-[#2a2a30] border border-[#323238] text-[10px] text-zinc-300 flex items-center gap-1 transition"
-                title={bi('复制外部工具 MCP 配置 JSON', 'Copy MCP server JSON config')}
+                disabled={busy}
+                onClick={() => handleTriggerWorkflow('speech-cut')}
+                className="px-2.5 py-1.5 rounded-lg bg-[#1c1c20] hover:bg-[#222226] border border-[#2c2c32] text-left flex items-center gap-1.5 disabled:opacity-40 transition"
+                title={bi('自动分析口播词表与气口，去口误重录、填充词与多余静音（支持抽帧核验与一键撤销）', 'Auto-analyze words & pauses, cut retakes/fillers/silence atomically (undoable)')}
               >
-                {copiedMcp ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                <span>{bi('配置', 'JSON')}</span>
+                <Scissors className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium text-zinc-200 truncate">
+                    {bi('一键智能粗剪', 'Auto Rough-Cut')}
+                  </div>
+                  <div className="text-[9px] text-zinc-500 truncate">
+                    {bi('去口误 · 气口 · 抽帧核验', 'Retakes · Pauses · Frames')}
+                  </div>
+                </div>
               </button>
               <button
                 type="button"
-                disabled={togglingBridge || !inTauri}
-                onClick={handleToggleBridge}
-                className={`px-2 py-0.5 rounded text-[10px] font-medium transition disabled:opacity-40 ${
-                  bridge?.running
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/30'
-                    : 'bg-[#222226] text-zinc-300 border border-[#323238] hover:bg-[#2a2a30]'
-                }`}
+                disabled={busy}
+                onClick={() => handleTriggerWorkflow('bilingual-subtitles')}
+                className="px-2.5 py-1.5 rounded-lg bg-[#1c1c20] hover:bg-[#222226] border border-[#2c2c32] text-left flex items-center gap-1.5 disabled:opacity-40 transition"
+                title={bi('按词级时间戳精准断句、错字修正并生成中英双语字幕（支持双行预览与硬字幕导出）', 'Word-indexed timing, typo polish & bilingual ZH+EN captions')}
               >
-                {bridge?.running ? bi('停止', 'Stop') : bi('启动', 'Start')}
+                <Languages className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium text-zinc-200 truncate">
+                    {bi('一键双语字幕', 'Bilingual Subtitles')}
+                  </div>
+                  <div className="text-[9px] text-zinc-500 truncate">
+                    {bi('词级对齐 · 纠错 · 中英双行', 'Word Sync · Polish · ZH+EN')}
+                  </div>
+                </div>
               </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+              <span className="text-[10px] text-zinc-500 flex items-center gap-1">
+                <BookOpen className="w-3 h-3 text-indigo-400" />
+                <span>{bi('内置 Skill：', 'Skills:')}</span>
+              </span>
+              <div className="flex items-center gap-1 flex-wrap">
+                {AI_SKILL_LIST.map((sk) => {
+                  const enabled = activeSkills.includes(sk.id);
+                  return (
+                    <button
+                      key={sk.id}
+                      type="button"
+                      onClick={() => toggleSkill(sk.id)}
+                      title={bi(sk.summaryZh, sk.summaryEn)}
+                      className={`px-2 py-0.5 rounded-full text-[10px] border transition ${
+                        enabled
+                          ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-300'
+                          : 'bg-[#1c1c20] border-[#2c2c32] text-zinc-500 hover:text-zinc-200'
+                      }`}
+                    >
+                      {enabled ? '✓ ' : '+ '}
+                      {bi(sk.nameZh, sk.nameEn)}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
@@ -1059,7 +1423,7 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
       {/* 对话消息流 */}
       <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 min-h-0">
         {messages.length === 0 ? (
-          <div className="py-6 space-y-3">
+          <div className="py-5 space-y-3">
             <div className="text-center space-y-1">
               <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center mx-auto">
                 <Bot className="w-5 h-5 text-indigo-400" />
@@ -1073,8 +1437,8 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
               </div>
               <div className="text-[11px] text-zinc-500 px-3">
                 {bi(
-                  '直接用自然语言描述剪辑意图，AI 会读取当前时间轴状态并自动执行切分、聚焦、字幕、标记与画幅切换。',
-                  'Describe your edit in natural language. AI inspects your timeline and executes cuts, zooms, captions, markers, and ratio switches.'
+                  '点击上方「一键智能粗剪 / 双语字幕」，或直接用自然语言指挥 AI 切分、聚焦、加字幕、打标记与切换画幅。',
+                  'Use Auto Rough-Cut / Bilingual Subtitles above, or chat naturally to cut, zoom, caption, mark, and reframe.'
                 )}
               </div>
             </div>
@@ -1135,6 +1499,34 @@ export function AiCommandModal({ open, onClose }: AiCommandModalProps) {
                   {msg.content && (
                     <div className="whitespace-pre-wrap break-words leading-relaxed">
                       {msg.content}
+                    </div>
+                  )}
+
+                  {msg.reviewFrames && msg.reviewFrames.length > 0 && (
+                    <div className="pt-1 border-t border-[#252529] space-y-1">
+                      <div className="text-[10px] font-medium text-zinc-500">
+                        {bi(
+                          `AI 已抽帧审阅 ${msg.reviewFrames.length} 个画面点`,
+                          `AI visually reviewed ${msg.reviewFrames.length} frame(s)`
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {msg.reviewFrames.slice(0, 6).map((fr, i) => (
+                          <div
+                            key={i}
+                            className="relative rounded overflow-hidden border border-[#2c2c32] bg-[#111113]"
+                          >
+                            <img
+                              src={fr.dataUrl}
+                              alt={`Frame ${(fr.timeMs / 1000).toFixed(1)}s`}
+                              className="w-full h-14 object-cover"
+                            />
+                            <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[9px] font-mono text-white">
+                              {(fr.timeMs / 1000).toFixed(1)}s
+                            </span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
 

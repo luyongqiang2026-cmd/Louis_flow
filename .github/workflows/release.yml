@@ -80,6 +80,10 @@ jobs:
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
 
+      - name: 提取当前版本更新日志（CHANGELOG.md）
+        id: notes
+        run: node scripts/extract-release-notes.mjs
+
       - name: 构建并上传到 GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -87,19 +91,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'LouisFlow v__VERSION__'
-          releaseBody: |
-            LouisFlow v__VERSION__ 跨平台自动构建发布（Windows / macOS / Linux）。
-
-            ## 安装包说明
-            - **Windows (x64)**：`LouisFlow_*_x64-setup.exe`（NSIS 推荐）与 `.msi`
-            - **macOS (Apple Silicon M1–M4)**：`LouisFlow_*_aarch64.dmg`
-            - **macOS (Intel)**：`LouisFlow_*_x64.dmg`
-            - **Linux (x64)**：`.AppImage` / `.deb`
-
-            ## 首次打开提示
-            - **Windows**：如出现 SmartScreen 提示，点击「更多信息 -> 仍要运行」。
-            - **macOS**：由于未签名公证，首次打开若提示“已损坏/无法验证开发者”，请在终端运行：
-              `xattr -cr /Applications/LouisFlow.app`
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

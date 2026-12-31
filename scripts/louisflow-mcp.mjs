@@ -42,11 +42,16 @@ async function handleRequest(req) {
       const tools = (data.tools || []).map((t) => ({
         name: t.name,
         description: t.description || '',
-        inputSchema: {
+        inputSchema: t.inputSchema || {
           type: 'object',
           properties: Object.fromEntries(
             Object.entries(t.args || {}).map(([k, v]) => {
-              const type = String(v).startsWith('number') ? 'number' : 'string';
+              const s = String(v);
+              const type = s.startsWith('number')
+                ? 'number'
+                : s.startsWith('boolean')
+                  ? 'boolean'
+                  : 'string';
               return [k, { type }];
             })
           ),
@@ -73,11 +78,32 @@ async function handleRequest(req) {
         body: JSON.stringify({ tool, args }),
       });
       const result = await resp.json();
+      const content = [];
+      const frames = Array.isArray(result?.data?.frames) ? result.data.frames : null;
+      if (frames && frames.length > 0) {
+        const summary = {
+          ...result,
+          data: {
+            ...result.data,
+            frames: frames.map((f) => ({ timeMs: f.timeMs, attachedAsImage: true })),
+          },
+        };
+        content.push({ type: 'text', text: JSON.stringify(summary, null, 2) });
+        for (const f of frames) {
+          const raw = String(f.dataUrl || '');
+          const m = raw.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+          if (m) {
+            content.push({ type: 'image', mimeType: m[1], data: m[2] });
+          }
+        }
+      } else {
+        content.push({ type: 'text', text: JSON.stringify(result, null, 2) });
+      }
       send({
         jsonrpc: '2.0',
         id,
         result: {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+          content,
           isError: !result.ok,
         },
       });

@@ -9,7 +9,7 @@ import { PreviewCanvas } from './components/PreviewCanvas';
 import { Timeline } from './components/Timeline';
 import { TopToolbar } from './components/TopToolbar';
 import { usePlaybackEngine } from './hooks/usePlaybackEngine';
-import { executeAgentCommand, type AgentCommandPayload } from './lib/commandBus';
+import { executeAgentCommandAsync, type AgentCommandPayload } from './lib/commandBus';
 
 const AiAlignModal = lazy(() =>
   import('./components/AiAlignModal').then((m) => ({ default: m.AiAlignModal }))
@@ -90,17 +90,19 @@ export default function App() {
   /** 当前工程中已丢失（文件不存在）的素材路径列表 */
   const [missingAssets, setMissingAssets] = useState<string[]>([]);
 
-  // 监听来自本地 MCP / AI Agent HTTP 桥接服务（127.0.0.1:47321）的结构化命令
+  // 监听来自本地 MCP / AI Agent HTTP 桥接服务（127.0.0.1:47321）的结构化命令（含异步口播分析与抽帧）
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let unlisten: (() => void) | undefined;
     listen<AgentCommandPayload & { requestId?: string }>('agent-command', (event) => {
       if (!event.payload?.tool) return;
-      const res = executeAgentCommand(event.payload);
-      if (event.payload.requestId) {
-        backend.replyAgentCommand(event.payload.requestId, res).catch(() => {});
-      }
-      useProjectStore.getState().showToast(res.ok ? 'success' : 'info', `[MCP] ${res.message}`);
+      void (async () => {
+        const res = await executeAgentCommandAsync(event.payload);
+        if (event.payload.requestId) {
+          backend.replyAgentCommand(event.payload.requestId, res).catch(() => {});
+        }
+        useProjectStore.getState().showToast(res.ok ? 'success' : 'info', `[MCP] ${res.message}`);
+      })();
     })
       .then((fn) => {
         unlisten = fn;

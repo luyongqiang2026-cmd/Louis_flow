@@ -1,5 +1,6 @@
 mod agent_bridge;
 mod ai_chat_engine;
+mod ai_media_tools;
 mod asr_engine;
 mod audio_engine;
 mod cue_engine;
@@ -97,9 +98,11 @@ async fn cmd_set_active_whisper_model(
     model_id: String,
     custom_path: Option<String>,
 ) -> AppResult<DepsStatus> {
-    tokio::task::spawn_blocking(move || deps_manager::set_active_whisper_model(model_id, custom_path))
-        .await
-        .map_err(|e| error::AppError::Dependency(format!("更新模型配置异常：{e}")))?
+    tokio::task::spawn_blocking(move || {
+        deps_manager::set_active_whisper_model(model_id, custom_path)
+    })
+    .await
+    .map_err(|e| error::AppError::Dependency(format!("更新模型配置异常：{e}")))?
 }
 
 /// 保存可选云端 API 配置
@@ -219,7 +222,9 @@ async fn cmd_import_image_data_url(data_url: String, label: Option<String>) -> A
         };
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(b64.trim())
-            .map_err(|e| error::AppError::Io(std::io::Error::other(format!("图片 Base64 解码失败：{e}"))))?;
+            .map_err(|e| {
+                error::AppError::Io(std::io::Error::other(format!("图片 Base64 解码失败：{e}")))
+            })?;
         let dir = dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("LouisFlow")
@@ -513,6 +518,31 @@ async fn cmd_ai_llm_chat(
         .map_err(error::AppError::Dependency)
 }
 
+/// AI 口播分析：纯 Rust 静音检测 + whisper.cpp 词级时间戳 + 填充词/重录候选
+#[tauri::command]
+async fn cmd_ai_analyze_timeline_speech(
+    app: AppHandle,
+    request: ai_media_tools::SpeechAnalysisRequest,
+) -> AppResult<ai_media_tools::SpeechAnalysisReport> {
+    ai_media_tools::analyze_timeline_speech(app, request).await
+}
+
+/// AI 画面审阅：按需抽取指定时间点（最多 9 帧）的紧凑 JPEG Base64 供多模态模型查看
+#[tauri::command]
+async fn cmd_ai_extract_review_frames(
+    request: ai_media_tools::ExtractFramesRequest,
+) -> AppResult<Vec<ai_media_tools::ReviewFrame>> {
+    ai_media_tools::extract_review_frames(request).await
+}
+
+/// 导出内置本地 Skill Markdown 到本机应用数据目录，供外部 AI Agent / MCP 使用
+#[tauri::command]
+async fn cmd_ai_export_builtin_skills() -> AppResult<String> {
+    tokio::task::spawn_blocking(ai_media_tools::export_builtin_skills)
+        .await
+        .map_err(|e| error::AppError::Dependency(format!("导出内置 Skill 线程异常：{e}")))?
+}
+
 /// 检测本机 GPU / 显存 / CPU 算力档位并返回换脸推荐配置
 #[tauri::command]
 async fn cmd_detect_faceswap_hardware() -> AppResult<FaceSwapHardwareReport> {
@@ -738,7 +768,8 @@ async fn cmd_check_app_update(repo: Option<String>) -> AppResult<AppUpdateInfo> 
             has_update: false,
             release_url: None,
             notes: None,
-            message: "当前已为本地构建版本；如需在线检查 GitHub Release，请填入 owner/repo。".to_string(),
+            message: "当前已为本地构建版本；如需在线检查 GitHub Release，请填入 owner/repo。"
+                .to_string(),
         });
     };
 
@@ -879,6 +910,9 @@ pub fn run() {
             cmd_ai_local_agent_send,
             cmd_ai_local_agent_cancel,
             cmd_ai_llm_chat,
+            cmd_ai_analyze_timeline_speech,
+            cmd_ai_extract_review_frames,
+            cmd_ai_export_builtin_skills,
             cmd_detect_faceswap_hardware,
             cmd_get_faceswap_config,
             cmd_save_faceswap_config,

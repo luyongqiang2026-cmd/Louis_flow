@@ -13,6 +13,7 @@ import type {
   DepsStatus,
   ExportCacheStats,
   ExportRequest,
+  ExtractFramesRequest,
   FaceSwapConfig,
   FaceSwapHardwareReport,
   FinalizeRecordingRequest,
@@ -33,9 +34,12 @@ import type {
   RecordHotkeyStatus,
   RecordSessionInfo,
   RelinkPair,
+  ReviewFrame,
   SilenceRegion,
   SlidesTtsRequest,
   SlidesTtsResult,
+  SpeechAnalysisReport,
+  SpeechAnalysisRequest,
   SubtitleItem,
   TranscribeRequest,
   TranscribeResult,
@@ -314,6 +318,11 @@ export const backend = {
     invoke<boolean>('cmd_ai_local_agent_cancel', { requestId }),
   sendLlmApiChat: (request: LlmChatRequest) =>
     invoke<LlmChatResponse>('cmd_ai_llm_chat', { request }),
+  analyzeTimelineSpeech: (request: SpeechAnalysisRequest) =>
+    invoke<SpeechAnalysisReport>('cmd_ai_analyze_timeline_speech', { request }),
+  extractReviewFrames: (request: ExtractFramesRequest) =>
+    invoke<ReviewFrame[]>('cmd_ai_extract_review_frames', { request }),
+  exportBuiltinSkills: () => invoke<string>('cmd_ai_export_builtin_skills'),
   detectFaceSwapHardware: () =>
     invoke<FaceSwapHardwareReport>('cmd_detect_faceswap_hardware'),
   getFaceSwapConfig: () => invoke<FaceSwapConfig>('cmd_get_faceswap_config'),
