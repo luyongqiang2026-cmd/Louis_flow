@@ -32,6 +32,8 @@ fn tracker_state() -> &'static Mutex<Option<TrackerHandle>> {
 
 #[cfg(target_os = "windows")]
 mod win_pointer {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct Point {
