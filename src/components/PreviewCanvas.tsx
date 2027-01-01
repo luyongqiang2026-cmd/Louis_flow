@@ -4,7 +4,6 @@ import {
   EyeOff,
   Focus,
   Highlighter,
-  Image as ImageIcon,
   Monitor,
   Pause,
   Play,
@@ -24,7 +23,8 @@ import {
 } from '../lib/canvasPresets';
 import { useI18n } from '../lib/i18n';
 import { sampleActiveClickRipples, sampleSmoothedPointer } from '../lib/pointerSmooth';
-import { backend, pickImageFiles, toMediaUrl } from '../lib/tauri';
+import { registerPreviewCapture } from '../lib/previewCapture';
+import { toMediaUrl } from '../lib/tauri';
 import { buildMainSpans, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
 import type { AspectRatio } from '../types/project';
@@ -59,13 +59,22 @@ export function PreviewCanvas() {
   const setPlayheadMs = useProjectStore((s) => s.setPlayheadMs);
   const setIsPlaying = useProjectStore((s) => s.setIsPlaying);
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
-  const setCoverAsset = useProjectStore((s) => s.setCoverAsset);
   const addAnnotationClip = useProjectStore((s) => s.addAnnotationClip);
-  const setSelection = useProjectStore((s) => s.setSelection);
-  const showToast = useProjectStore((s) => s.showToast);
   const getTotalDurationMs = useProjectStore((s) => s.getTotalDurationMs);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    registerPreviewCapture(() => {
+      const el = canvasRef.current;
+      if (!el || el.width === 0 || el.height === 0) return null;
+      try {
+        return el.toDataURL('image/png');
+      } catch {
+        return null;
+      }
+    });
+    return () => registerPreviewCapture(null);
+  }, []);
   const lastFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const framedStageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
@@ -615,14 +624,21 @@ export function PreviewCanvas() {
         }
 
         if (canvasStyle.cursorStyle !== 'hidden') {
-          const ptr = sampleSmoothedPointer(pointerEvents, rawTimeMs);
+          const ptr = sampleSmoothedPointer(pointerEvents, rawTimeMs, {
+            smoothing: canvasStyle.cursorSmoothing ?? 0.32,
+          });
           if (ptr) {
+            const effectiveStyle =
+              canvasStyle.cursorStyle === 'auto'
+                ? ptr.cursorShape ?? 'default'
+                : canvasStyle.cursorStyle;
             const [px, py] = mapPoint(ptr.x, ptr.y);
-            const s = (cw / 1920) * (ptr.pressed ? 0.88 : 1);
+            const sizeMul = Math.max(0.7, Math.min(2.2, canvasStyle.cursorSize ?? 1.0));
+            const s = (cw / 1920) * sizeMul * (ptr.pressed ? 0.88 : 1);
             ctx.save();
-            if (canvasStyle.cursorStyle === 'highlight') {
+            if (effectiveStyle === 'highlight') {
               ctx.beginPath();
-              ctx.arc(px, py, 22 * (cw / 1920), 0, Math.PI * 2);
+              ctx.arc(px, py, 22 * (cw / 1920) * sizeMul, 0, Math.PI * 2);
               ctx.fillStyle = ptr.pressed
                 ? 'rgba(56, 189, 248, 0.34)'
                 : 'rgba(250, 204, 21, 0.28)';
@@ -633,25 +649,85 @@ export function PreviewCanvas() {
               ctx.lineWidth = Math.max(1.5, 2 * (cw / 1920));
               ctx.stroke();
             }
-            // 清晰矢量指针图标（黑边白芯，任何底色均高对比度可见）
             ctx.translate(px, py);
             ctx.scale(s, s);
-            ctx.beginPath();
-            ctx.moveTo(0, 0);
-            ctx.lineTo(0, 30);
-            ctx.lineTo(8, 23);
-            ctx.lineTo(14, 34);
-            ctx.lineTo(19, 31);
-            ctx.lineTo(13, 20);
-            ctx.lineTo(23, 20);
-            ctx.closePath();
             ctx.shadowColor = 'rgba(0,0,0,0.45)';
             ctx.shadowBlur = 6;
-            ctx.fillStyle = '#ffffff';
-            ctx.fill();
-            ctx.lineWidth = 2.2;
-            ctx.strokeStyle = '#09090b';
-            ctx.stroke();
+            if (effectiveStyle === 'touch') {
+              ctx.beginPath();
+              ctx.arc(0, 0, 14, 0, Math.PI * 2);
+              ctx.fillStyle = ptr.pressed
+                ? 'rgba(56, 189, 248, 0.52)'
+                : 'rgba(255, 255, 255, 0.36)';
+              ctx.fill();
+              ctx.lineWidth = 2.8;
+              ctx.strokeStyle = '#ffffff';
+              ctx.stroke();
+            } else if (effectiveStyle === 'crosshair') {
+              ctx.strokeStyle = '#09090b';
+              ctx.lineWidth = 5;
+              ctx.beginPath();
+              ctx.moveTo(-14, 0);
+              ctx.lineTo(14, 0);
+              ctx.moveTo(0, -14);
+              ctx.lineTo(0, 14);
+              ctx.stroke();
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 2.2;
+              ctx.beginPath();
+              ctx.moveTo(-13, 0);
+              ctx.lineTo(13, 0);
+              ctx.moveTo(0, -13);
+              ctx.lineTo(0, 13);
+              ctx.stroke();
+            } else if (effectiveStyle === 'ibeam') {
+              ctx.strokeStyle = '#09090b';
+              ctx.lineWidth = 5;
+              ctx.beginPath();
+              ctx.moveTo(-6, -15);
+              ctx.lineTo(6, -15);
+              ctx.moveTo(0, -15);
+              ctx.lineTo(0, 15);
+              ctx.moveTo(-6, 15);
+              ctx.lineTo(6, 15);
+              ctx.stroke();
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 2.2;
+              ctx.beginPath();
+              ctx.moveTo(-6, -15);
+              ctx.lineTo(6, -15);
+              ctx.moveTo(0, -15);
+              ctx.lineTo(0, 15);
+              ctx.moveTo(-6, 15);
+              ctx.lineTo(6, 15);
+              ctx.stroke();
+            } else if (effectiveStyle === 'pointer') {
+              ctx.beginPath();
+              ctx.moveTo(0, 0);
+              ctx.roundRect(-4, 0, 8, 20, 4);
+              ctx.roundRect(-10, 12, 24, 18, 8);
+              ctx.fillStyle = '#ffffff';
+              ctx.fill();
+              ctx.lineWidth = 2.2;
+              ctx.strokeStyle = '#09090b';
+              ctx.stroke();
+            } else {
+              // default / highlight 矢量箭头（黑边白芯，任何底色均高对比度可见）
+              ctx.beginPath();
+              ctx.moveTo(0, 0);
+              ctx.lineTo(0, 30);
+              ctx.lineTo(8, 23);
+              ctx.lineTo(14, 34);
+              ctx.lineTo(19, 31);
+              ctx.lineTo(13, 20);
+              ctx.lineTo(23, 20);
+              ctx.closePath();
+              ctx.fillStyle = '#ffffff';
+              ctx.fill();
+              ctx.lineWidth = 2.2;
+              ctx.strokeStyle = '#09090b';
+              ctx.stroke();
+            }
             ctx.restore();
           }
         }
@@ -690,9 +766,17 @@ export function PreviewCanvas() {
           sctx.clearRect(0, 0, cw, ch);
           sctx.drawImage(canvas, 0, 0);
 
-          // 1. 背景层（启用 2.5D 倾斜时由外层容器平直承托，画布保持透明以仅倾斜样机窗口）
+          // 1. 背景层（启用 2.5D/3D 倾斜时由外层容器平直承托，画布保持透明以仅倾斜样机窗口）
+          const clip3d = current.kind === 'main' ? current.clip?.screen3d : undefined;
+          const effTx = clip3d ? clip3d.tiltX : canvasStyle.tiltX ?? 0;
+          const effTy = clip3d ? clip3d.tiltY : canvasStyle.tiltY ?? 0;
+          const effTz = clip3d ? clip3d.tiltZ : canvasStyle.tiltZ ?? 0;
+          const effPreset = clip3d ? clip3d.preset : canvasStyle.screen3dPreset;
           const tiltActive =
-            Math.abs(canvasStyle.tiltX ?? 0) > 0.2 || Math.abs(canvasStyle.tiltY ?? 0) > 0.2;
+            Math.abs(effTx) > 0.2 ||
+            Math.abs(effTy) > 0.2 ||
+            Math.abs(effTz) > 0.2 ||
+            effPreset === 'breath';
           if (tiltActive) {
             ctx.clearRect(0, 0, cw, ch);
           } else {
@@ -1242,29 +1326,6 @@ export function PreviewCanvas() {
   const previewW = Math.max(320, Math.round((metaW * scale) / 2) * 2);
   const previewH = Math.max(240, Math.round((metaH * scale) / 2) * 2);
   const isTallCanvas = metaH >= metaW;
-  const coverAsset = project.cover.assetId ? assetMap.get(project.cover.assetId) : undefined;
-
-  const handleQuickPickCover = async () => {
-    try {
-      const paths = await pickImageFiles(false);
-      if (paths.length === 0) return;
-      const [asset] = await backend.importImages(paths);
-      if (asset) {
-        setCoverAsset(asset);
-        setSelection({ kind: 'cover' });
-        setPlayheadMs(0);
-        showToast(
-          'success',
-          bi(
-            '首页封面图已设置，可在右侧调整片头时长与进入转场',
-            'Cover image set. Adjust intro duration and transition on the right.'
-          )
-        );
-      }
-    } catch (err) {
-      showToast('error', bi(`设置封面失败：${String(err)}`, `Failed to set cover: ${String(err)}`));
-    }
-  };
 
   const ratioPresets: { key: AspectRatio; label: string; tip: string; icon: typeof Monitor }[] = [
     { key: '16:9', label: '16:9', tip: bi('16:9 横屏 (1920×1080)', '16:9 Landscape (1920×1080)'), icon: Monitor },
@@ -1283,7 +1344,7 @@ export function PreviewCanvas() {
 
   return (
     <section className="flex-1 min-w-0 bg-[#09090b] flex flex-col">
-      {/* 舞台顶部信息条：画幅规格 + 首页封面快捷入口 */}
+      {/* 舞台顶部信息条：画幅规格与快捷标注条 */}
       <div className="h-9 shrink-0 px-3 bg-[#131315] border-b border-[#252529] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[11px] text-zinc-400">
           <span className="px-1.5 py-0.5 rounded bg-[#222226] border border-[#2f2f35] text-zinc-200 font-medium tabular-nums">
@@ -1296,7 +1357,7 @@ export function PreviewCanvas() {
 
         <div className="flex items-center gap-1.5">
           {/* 隐私打码与画面标注紧凑分组条 */}
-          <div className="hidden xl:flex items-center gap-0.5 bg-[#0e0e10] p-0.5 rounded-md border border-[#252529] mr-1">
+          <div className="hidden xl:flex items-center gap-0.5 bg-[#0e0e10] p-0.5 rounded-md border border-[#252529]">
             {(
               [
                 { kind: 'spotlight', zh: '聚光灯', en: 'Spot', icon: Focus },
@@ -1321,38 +1382,6 @@ export function PreviewCanvas() {
               );
             })}
           </div>
-
-          {coverAsset ? (
-            <button
-              onClick={() => {
-                setSelection({ kind: 'cover' });
-                setPlayheadMs(0);
-              }}
-              className="flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#303036] text-[11px] text-zinc-200 transition"
-              title={bi('点击选中并预览首页封面图', 'Click to select and preview cover image')}
-            >
-              <img
-                src={toMediaUrl(coverAsset.path)}
-                alt={bi('首页封面', 'Cover')}
-                className="w-4 h-4 rounded-sm object-cover border border-white/15"
-              />
-              <span>
-                {bi('封面', 'Cover')}
-                {project.cover.introDurationMs > 0
-                  ? ` · ${(project.cover.introDurationMs / 1000).toFixed(1)}s`
-                  : ''}
-              </span>
-            </button>
-          ) : (
-            <button
-              onClick={handleQuickPickCover}
-              className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-[11px] text-zinc-300 hover:text-zinc-100 transition"
-              title={bi('设置视频首页封面图与片头', 'Set video cover image and intro')}
-            >
-              <ImageIcon className="w-3 h-3 text-zinc-400" />
-              <span>{bi('设置封面', 'Set Cover')}</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -1360,9 +1389,32 @@ export function PreviewCanvas() {
       <div className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[var(--bg-stage)]">
         {(() => {
           const cs = project.meta.canvasStyle;
+          const activeSpan = spans.find(
+            (sp) => playheadMs >= sp.startMs && playheadMs < sp.endMs
+          );
+          const clip3d = activeSpan?.kind === 'main' ? activeSpan.clip?.screen3d : undefined;
+          const isBreath = (clip3d ? clip3d.preset : cs?.screen3dPreset) === 'breath';
+          const rawTx = Math.max(-12, Math.min(12, clip3d ? clip3d.tiltX : cs?.tiltX ?? 0));
+          const rawTy = Math.max(-12, Math.min(12, clip3d ? clip3d.tiltY : cs?.tiltY ?? 0));
+          const rawTz = Math.max(-15, Math.min(15, clip3d ? clip3d.tiltZ : cs?.tiltZ ?? 0));
+          const depth = Math.max(
+            600,
+            Math.min(2000, clip3d ? clip3d.perspectiveDepth : cs?.perspectiveDepth ?? 1200)
+          );
+          const phase = playheadMs / 1000;
+          const tx = isBreath ? rawTx * Math.cos(phase * 0.9) + Math.sin(phase * 0.6) * 1.5 : rawTx;
+          const ty = isBreath ? rawTy + Math.sin(phase * 0.7) * 2.0 : rawTy;
+          const tz = isBreath ? rawTz + Math.sin(phase * 0.5) * 0.8 : rawTz;
           const tiltActive =
             !compareOriginal &&
-            (Math.abs(cs?.tiltX ?? 0) > 0.2 || Math.abs(cs?.tiltY ?? 0) > 0.2);
+            (Math.abs(rawTx) > 0.2 || Math.abs(rawTy) > 0.2 || Math.abs(rawTz) > 0.2 || isBreath);
+          const easingCss =
+            clip3d?.easing === 'spring'
+              ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
+              : clip3d?.easing === 'linear'
+              ? 'linear'
+              : 'cubic-bezier(0.22, 1, 0.36, 1)';
+          const dofStrength = !compareOriginal ? Math.max(0, Math.min(1, cs?.depthOfField ?? 0)) : 0;
           const tiltWithFraming = tiltActive && !!cs && hasCanvasFraming(cs);
           const flatBackdropStyle = tiltWithFraming
             ? cs.backgroundType === 'solid'
@@ -1400,15 +1452,31 @@ export function PreviewCanvas() {
                 ref={canvasRef}
                 width={previewW}
                 height={previewH}
-                className="relative z-10 w-full h-full block transition-transform duration-150"
+                className="relative z-10 w-full h-full block"
                 style={
                   tiltActive
                     ? {
-                        transform: `perspective(1200px) rotateY(${Math.max(-12, Math.min(12, cs?.tiltX ?? 0))}deg) rotateX(${-Math.max(-12, Math.min(12, cs?.tiltY ?? 0))}deg) scale(0.94)`,
+                        transform: `perspective(${depth}px) rotateY(${tx.toFixed(2)}deg) rotateX(${(-ty).toFixed(2)}deg) rotateZ(${tz.toFixed(2)}deg) scale(0.93)`,
+                        transition: `transform 260ms ${easingCss}`,
                       }
-                    : undefined
+                    : { transition: `transform 220ms ${easingCss}` }
                 }
               />
+
+              {/* 模拟景深（边缘柔和虚化，中心保持锐利） */}
+              {dofStrength > 0.02 && spans.length > 0 && (
+                <div
+                  className="pointer-events-none absolute inset-0 z-20"
+                  style={{
+                    backdropFilter: `blur(${(1.5 + dofStrength * 8).toFixed(1)}px)`,
+                    WebkitBackdropFilter: `blur(${(1.5 + dofStrength * 8).toFixed(1)}px)`,
+                    maskImage:
+                      'radial-gradient(ellipse 62% 62% at 50% 50%, transparent 48%, rgba(0,0,0,0.92) 100%)',
+                    WebkitMaskImage:
+                      'radial-gradient(ellipse 62% 62% at 50% 50%, transparent 48%, rgba(0,0,0,0.92) 100%)',
+                  }}
+                />
+              )}
 
           {compareOriginal && (
             <div className="pointer-events-none absolute top-2 left-2 px-2 py-0.5 rounded bg-amber-500/90 text-[#09090b] text-[10px] font-semibold shadow z-30">
@@ -1444,19 +1512,10 @@ export function PreviewCanvas() {
               </h2>
               <p className="text-[12px] text-zinc-400 mt-1.5 max-w-[320px] leading-relaxed">
                 {bi(
-                  '从左侧导入 PPT、图片、视频与配音，或点击右上角「录制」采集屏幕与人像',
-                  'Import slides, video & audio on the left, or click Record above.'
+                  '从左侧导入 PPT、图片、视频、HTML 动效或配音，或点击右上角「录制」采集屏幕与人像',
+                  'Import slides, video, HTML cards & audio on the left, or click Record above.'
                 )}
               </p>
-              <div className="mt-4">
-                <button
-                  onClick={handleQuickPickCover}
-                  className="px-3.5 py-1.5 rounded-md bg-[#222226] hover:bg-[#2a2a30] border border-[#323238] text-zinc-100 text-xs font-medium flex items-center gap-1.5 transition"
-                >
-                  <ImageIcon className="w-3.5 h-3.5 text-zinc-300" />
-                  <span>{bi('设置首页封面', 'Set Cover Image')}</span>
-                </button>
-              </div>
             </div>
           )}
             </div>

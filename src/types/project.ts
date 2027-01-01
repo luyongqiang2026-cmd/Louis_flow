@@ -23,7 +23,19 @@ export interface CanvasStyleConfig {
   shadowOpacity: number;
   frameStyle: 'none' | 'macos' | 'browser';
   frameTitle?: string | null;
-  cursorStyle: 'hidden' | 'default' | 'highlight';
+  cursorStyle:
+    | 'hidden'
+    | 'auto'
+    | 'default'
+    | 'highlight'
+    | 'pointer'
+    | 'ibeam'
+    | 'crosshair'
+    | 'touch';
+  /** 光标缩放倍率（0.7 ~ 2.2，默认 1.0） */
+  cursorSize?: number;
+  /** 光标轨迹平滑系数（0.08 ~ 0.85，默认 0.32） */
+  cursorSmoothing?: number;
   clickRipple: boolean;
   /** 暗角强度（0 ~ 1） */
   vignette?: number;
@@ -31,14 +43,36 @@ export interface CanvasStyleConfig {
   grain?: number;
   /** 导出时按点击时刻合成鼠标点击音效 */
   clickSfx?: boolean;
+  /** 点击音效音色 */
+  clickSfxVariant?: 'crisp' | 'soft' | 'mechanical';
+  /** 点击音效音量（0 ~ 1） */
+  clickSfxVolume?: number;
   /** 导出时按按键提示时刻合成键盘敲击音效 */
   keySfx?: boolean;
+  /** 键盘音效音色 */
+  keySfxVariant?: 'laptop' | 'mechanical' | 'typewriter' | 'soft';
+  /** 键盘音效音量（0 ~ 1） */
+  keySfxVolume?: number;
+  /** 导出时在局部聚焦放大开始时合成运镜音效 */
+  zoomSfx?: boolean;
+  /** 运镜音效音色 */
+  zoomSfxVariant?: 'whoosh' | 'air';
+  /** 运镜音效音量（0 ~ 1） */
+  zoomSfxVolume?: number;
+  /** 模拟景深（边缘轻虚化强度 0 ~ 1） */
+  depthOfField?: number;
   /** 镜头缩放与过渡轻量运动模糊 */
   motionBlur?: boolean;
-  /** 2.5D 水平透视倾斜角度（-12 ~ 12 度） */
+  /** 2.5D/3D 水平透视倾斜角度（-12 ~ 12 度） */
   tiltX?: number;
-  /** 2.5D 垂直透视倾斜角度（-12 ~ 12 度） */
+  /** 2.5D/3D 垂直透视倾斜角度（-12 ~ 12 度） */
   tiltY?: number;
+  /** 3D 平面旋转角度（-15 ~ 15 度） */
+  tiltZ?: number;
+  /** 3D 透视深度（600 ~ 2000 px，默认 1200） */
+  perspectiveDepth?: number;
+  /** 3D 屏幕预设 */
+  screen3dPreset?: 'none' | 'leftFloat' | 'rightFloat' | 'topShowcase' | 'cinema' | 'breath' | null;
 }
 
 export interface ProjectMeta {
@@ -87,6 +121,16 @@ export interface CoverConfig {
 
 export type AssetKind = 'image' | 'video' | 'audio' | 'pptDeck';
 
+export interface HtmlCardMeta {
+  templateId: string;
+  title: string;
+  body: string;
+  accent: string;
+  transparentBg?: boolean;
+  customHtml?: string;
+  editCode?: boolean;
+}
+
 export interface Asset {
   id: string;
   name: string;
@@ -100,6 +144,8 @@ export interface Asset {
   slideText?: string | null;
   slideNotes?: string | null;
   sourceDeckId?: string | null;
+  /** 若由 HTML 素材卡片工坊生成，保留源参数支持二次编辑 */
+  htmlMeta?: HtmlCardMeta | null;
 }
 
 export type MotionPreset =
@@ -121,11 +167,22 @@ export interface FocusZoomKeyframe {
   transitionMs: number;
 }
 
+export interface ClipScreen3d {
+  tiltX: number;
+  tiltY: number;
+  tiltZ: number;
+  perspectiveDepth: number;
+  preset?: 'none' | 'leftFloat' | 'rightFloat' | 'topShowcase' | 'cinema' | 'breath' | null;
+  easing?: 'linear' | 'easeOut' | 'spring' | null;
+}
+
 export interface PointerEventRecord {
   timeMs: number;
   x: number;
   y: number;
   kind: 'move' | 'leftClick' | 'rightClick';
+  /** 录制时自动识别的系统光标形态 */
+  cursorShape?: 'default' | 'pointer' | 'ibeam' | 'crosshair' | null;
 }
 
 export interface KeyHintRecord {
@@ -164,6 +221,8 @@ export interface MainClip {
   zoomKeyframes?: FocusZoomKeyframe[];
   pointerEvents?: PointerEventRecord[];
   keyHints?: KeyHintRecord[];
+  /** 可选单片段级 3D 屏幕倾斜覆盖 */
+  screen3d?: ClipScreen3d | null;
 }
 
 export interface AudioClip {
@@ -182,6 +241,8 @@ export interface AudioClip {
   speed?: number;
   denoiseEnabled?: boolean;
   normalizeLufs?: number | null;
+  /** 音画同步偏移微调（-500 ~ 500 毫秒） */
+  syncOffsetMs?: number;
 }
 
 export type OverlayShape = 'rect' | 'rounded' | 'circle';
@@ -201,6 +262,8 @@ export interface OverlayClip {
   borderWidth?: number;
   borderColor?: string;
   animation?: 'none' | 'fade' | 'pop' | 'slideUp' | 'slideLeft';
+  /** 摄像头/覆盖层音画同步偏移微调（-500 ~ 500 毫秒） */
+  syncOffsetMs?: number;
 }
 
 export type RecordingMode = 'screen_cam_mic' | 'cam_only' | 'screen_mic';

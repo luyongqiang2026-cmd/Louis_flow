@@ -842,6 +842,7 @@ pub async fn import_presentation(
             slide_text: info.map(|i| i.text.clone()).filter(|s| !s.is_empty()),
             slide_notes: info.map(|i| i.notes.clone()).filter(|s| !s.is_empty()),
             source_deck_id: Some(deck_id.clone()),
+            html_meta: None,
         });
     }
 
@@ -1435,6 +1436,7 @@ pub async fn import_animated_presentation(
             slide_text: info.map(|i| i.text.clone()).filter(|s| !s.is_empty()),
             slide_notes: info.map(|i| i.notes.clone()).filter(|s| !s.is_empty()),
             source_deck_id: Some(deck_id.clone()),
+            html_meta: None,
         });
     }
 

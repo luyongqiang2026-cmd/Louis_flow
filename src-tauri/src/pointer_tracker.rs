@@ -58,11 +58,23 @@ mod win_pointer {
         pub dw_flags: u32,
     }
 
+    #[repr(C)]
+    pub struct CursorInfo {
+        pub cb_size: u32,
+        pub flags: u32,
+        pub h_cursor: isize,
+        pub pt_screen_pos: Point,
+    }
+
     pub const VK_LBUTTON: i32 = 0x01;
     pub const VK_RBUTTON: i32 = 0x02;
     pub const SM_CXSCREEN: i32 = 0;
     pub const SM_CYSCREEN: i32 = 1;
     pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    const CURSOR_SHOWING: u32 = 0x0000_0001;
+    const IDC_IBEAM: usize = 32513;
+    const IDC_CROSS: usize = 32515;
+    const IDC_HAND: usize = 32649;
     const WH_MOUSE_LL: i32 = 14;
     const WM_LBUTTONDOWN: usize = 0x0201;
     const WM_RBUTTONDOWN: usize = 0x0204;
@@ -77,6 +89,8 @@ mod win_pointer {
     #[link(name = "user32")]
     extern "system" {
         pub fn GetCursorPos(lp_point: *mut Point) -> i32;
+        pub fn GetCursorInfo(pci: *mut CursorInfo) -> i32;
+        pub fn LoadCursorW(h_instance: isize, lp_cursor_name: *const u16) -> isize;
         pub fn GetAsyncKeyState(v_key: i32) -> i16;
         pub fn GetSystemMetrics(n_index: i32) -> i32;
         pub fn MonitorFromPoint(pt: Point, dw_flags: u32) -> isize;
@@ -144,7 +158,31 @@ mod win_pointer {
         }
     }
 
-    pub fn sample_cursor_and_buttons() -> Option<(f32, f32, bool, bool)> {
+    unsafe fn detect_cursor_shape() -> Option<String> {
+        let mut ci = CursorInfo {
+            cb_size: std::mem::size_of::<CursorInfo>() as u32,
+            flags: 0,
+            h_cursor: 0,
+            pt_screen_pos: Point { x: 0, y: 0 },
+        };
+        if GetCursorInfo(&mut ci) == 0 || (ci.flags & CURSOR_SHOWING) == 0 || ci.h_cursor == 0 {
+            return None;
+        }
+        let hand = LoadCursorW(0, IDC_HAND as *const u16);
+        let ibeam = LoadCursorW(0, IDC_IBEAM as *const u16);
+        let cross = LoadCursorW(0, IDC_CROSS as *const u16);
+        if ci.h_cursor == hand && hand != 0 {
+            Some("pointer".to_string())
+        } else if ci.h_cursor == ibeam && ibeam != 0 {
+            Some("ibeam".to_string())
+        } else if ci.h_cursor == cross && cross != 0 {
+            Some("crosshair".to_string())
+        } else {
+            Some("default".to_string())
+        }
+    }
+
+    pub fn sample_cursor_and_buttons() -> Option<(f32, f32, bool, bool, Option<String>)> {
         unsafe {
             let mut pt = Point { x: 0, y: 0 };
             if GetCursorPos(&mut pt) == 0 {
@@ -202,7 +240,8 @@ mod win_pointer {
             // 合并 WH_MOUSE_LL 边沿锁存，确保两帧之间完成的高速连击不丢失
             let l_hook = PENDING_LCLICK.swap(false, Ordering::AcqRel);
             let r_hook = PENDING_RCLICK.swap(false, Ordering::AcqRel);
-            Some((nx, ny, l_poll || l_hook, r_poll || r_hook))
+            let shape = detect_cursor_shape();
+            Some((nx, ny, l_poll || l_hook, r_poll || r_hook, shape))
         }
     }
 }
@@ -514,13 +553,14 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
                     #[cfg(target_os = "macos")]
                     {
                         mac_pointer::sample_cursor_and_buttons()
+                            .map(|(x, y, l, r)| (x, y, l, r, None))
                     }
                     #[cfg(target_os = "linux")]
                     {
-                        x11_session.sample()
+                        x11_session.sample().map(|(x, y, l, r)| (x, y, l, r, None))
                     }
                 };
-                if let Some((nx, ny, l_down, r_down)) = sample {
+                if let Some((nx, ny, l_down, r_down, cursor_shape)) = sample {
                     if let Ok(mut list) = events_clone.lock() {
                         // 上升沿触发点击记录
                         if l_down && !prev_l {
@@ -529,6 +569,7 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
                                 x: nx,
                                 y: ny,
                                 kind: "leftClick".to_string(),
+                                cursor_shape: cursor_shape.clone(),
                             });
                             last_move_ms = elapsed_ms;
                             last_x = nx;
@@ -540,6 +581,7 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
                                 x: nx,
                                 y: ny,
                                 kind: "rightClick".to_string(),
+                                cursor_shape: cursor_shape.clone(),
                             });
                             last_move_ms = elapsed_ms;
                             last_x = nx;
@@ -556,6 +598,7 @@ pub fn start(session_id: String, out_path: std::path::PathBuf) -> AppResult<bool
                                 x: nx,
                                 y: ny,
                                 kind: "move".to_string(),
+                                cursor_shape,
                             });
                             last_move_ms = elapsed_ms;
                             last_x = nx;

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Code2,
   FileAudio,
   FileDown,
   FileUp,
@@ -42,23 +43,25 @@ import type { Asset } from '../types/project';
 
 /**
  * 左侧素材库组件
- * 按“画面”、“素材库（内置贴纸/底图）”、“音频”、“封面”四类管理素材，
- * 支持一键调用 PowerPoint COM 导出高清页面、导入波形音频、PPT 备注 AI 配音、SRT 字幕导入导出与自动 1 对 1 语音对齐。
+ * 按“画面”、“素材库（内置贴纸/底图）”、“音频”三类管理素材，
+ * 支持一键调用 PowerPoint COM 导出高清页面、HTML 素材卡片、导入波形音频、PPT 备注 AI 配音与 SRT 字幕对齐。
  *
  * @author luyongqiang
  * @date 2026-12-20
  */
 
-type MediaTab = 'slides' | 'builtin' | 'audio' | 'cover';
+type MediaTab = 'slides' | 'builtin' | 'audio';
 
 interface MediaBinProps {
   onOpenCueStudio: () => void;
   onOpenTtsStudio: () => void;
   onOpenTitleCard: () => void;
+  onOpenHtmlMotion: () => void;
+  onEditHtmlAsset?: (asset: Asset) => void;
   onOpenWidgets: () => void;
 }
 
-export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, onOpenWidgets }: MediaBinProps) {
+export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, onOpenHtmlMotion, onEditHtmlAsset, onOpenWidgets }: MediaBinProps) {
   const { bi } = useI18n();
   const [activeTab, setActiveTab] = useState<MediaTab>('slides');
   const [busyText, setBusyText] = useState<string | null>(null);
@@ -131,8 +134,6 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
   const project = useProjectStore((s) => s.project);
   const addAssetsAndSlides = useProjectStore((s) => s.addAssetsAndSlides);
   const addAudioAssets = useProjectStore((s) => s.addAudioAssets);
-  const setCoverAsset = useProjectStore((s) => s.setCoverAsset);
-  const removeCover = useProjectStore((s) => s.removeCover);
   const removeAsset = useProjectStore((s) => s.removeAsset);
   const replaceAssetInProject = useProjectStore((s) => s.replaceAssetInProject);
   const appendAssetToMainTrack = useProjectStore((s) => s.appendAssetToMainTrack);
@@ -149,22 +150,20 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
   }, [activeTab]);
   const autoMatchAllVoiceToSlides = useProjectStore((s) => s.autoMatchAllVoiceToSlides);
   const replaceSubtitles = useProjectStore((s) => s.replaceSubtitles);
-  const setSelection = useProjectStore((s) => s.setSelection);
   const showToast = useProjectStore((s) => s.showToast);
 
   const usedAssetIds = useMemo(() => {
     const set = new Set<string>();
-    if (project.cover.assetId) set.add(project.cover.assetId);
     project.timeline.mainTrack.forEach((c) => set.add(c.assetId));
     project.timeline.overlayTrack.forEach((c) => set.add(c.assetId));
     project.timeline.voiceTrack.forEach((c) => set.add(c.assetId));
     project.timeline.bgmTrack.forEach((c) => set.add(c.assetId));
     return set;
-  }, [project.cover.assetId, project.timeline]);
+  }, [project.timeline]);
 
   const q = searchQuery.trim().toLowerCase();
   const allSlideAssets = project.assets.filter(
-    (a) => (a.kind === 'image' || a.kind === 'video') && a.id !== project.cover.assetId
+    (a) => a.kind === 'image' || a.kind === 'video'
   );
   const slideAssets = allSlideAssets.filter((a) => {
     if (unusedOnly && usedAssetIds.has(a.id)) return false;
@@ -177,7 +176,6 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
     if (q && !a.name.toLowerCase().includes(q)) return false;
     return true;
   });
-  const coverAsset = project.assets.find((a) => a.id === project.cover.assetId);
 
   // 原位热替换单个图片/视频素材（保留时长、转场、局部聚焦、备注和关联配音）
   const handleReplaceAsset = async (oldId: string, kind: 'image' | 'video') => {
@@ -354,36 +352,10 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
     }
   };
 
-  // 导入封面图片
-  const handleImportCover = async () => {
-    try {
-      const paths = await pickImageFiles(false);
-      if (paths.length === 0) return;
-      setBusyText(bi('正在载入封面图片...', 'Loading cover image...'));
-      const [asset] = await backend.importImages(paths);
-      if (asset) {
-        setCoverAsset(asset);
-        setSelection({ kind: 'cover' });
-        setActiveTab('cover');
-        showToast(
-          'success',
-          bi(
-            '封面图片已设置，可在右侧面板调整片头停留时长',
-            'Cover set. Adjust intro duration in the Inspector panel.'
-          )
-        );
-      }
-    } catch (err) {
-      showToast('error', bi(`设置封面失败：${String(err)}`, `Failed to set cover: ${String(err)}`));
-    } finally {
-      setBusyText(null);
-    }
-  };
-
   // 导入内置视觉素材（16:9 通用底图或 3D 透明贴纸）并按目标轨道插入
   const handleUseBuiltinVisual = async (
     item: BuiltinVisualAsset,
-    mode: 'main' | 'overlay' | 'cover'
+    mode: 'main' | 'overlay'
   ) => {
     try {
       const label = bi(item.nameZh, item.nameEn);
@@ -408,10 +380,6 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
             `Added ${label} sticker to Overlay track at playhead`
           )
         );
-      } else if (mode === 'cover') {
-        setCoverAsset(asset);
-        setSelection({ kind: 'cover' });
-        showToast('success', bi(`已将「${label}」设为视频封面`, `Set ${label} as cover`));
       } else {
         addAssetsAndSlides([asset], true);
         showToast('success', bi(`已将「${label}」追加到主轨道`, `Appended ${label} to Main track`));
@@ -450,12 +418,11 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
   return (
     <aside className="w-[280px] shrink-0 bg-[#161618] border-r border-[#252529] flex flex-col min-h-0">
       {/* 顶部 Tab 切换（留足文字宽度，避免截断） */}
-      <div className="grid grid-cols-4 border-b border-[#252529] p-1 gap-1 bg-[#131315]">
+      <div className="grid grid-cols-3 border-b border-[#252529] p-1 gap-1 bg-[#131315]">
         {[
           { key: 'slides' as const, label: bi('画面', 'Media'), count: allSlideAssets.length },
           { key: 'builtin' as const, label: bi('素材库', 'Pack'), count: 0 },
           { key: 'audio' as const, label: bi('音频', 'Audio'), count: allAudioAssets.length },
-          { key: 'cover' as const, label: bi('封面', 'Cover'), count: coverAsset ? 1 : 0 },
         ].map((tab) => {
           const active = activeTab === tab.key;
           return (
@@ -539,15 +506,26 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                 <span className="truncate">{bi('章节过场卡', 'Title Card')}</span>
               </button>
             </div>
-            <button
-              onClick={onOpenWidgets}
-              disabled={!!busyText}
-              title={bi('一键生成片头开场、个人信息弹出条、关注/订阅/三连弹窗、片尾引导卡', 'Open Creator Widgets: Intro, Lower-Third, Follow/Subscribe Pop-up, Outro')}
-              className="w-full py-1.5 px-2 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span className="truncate">{bi('片头 · 关注弹窗 · 片尾组件', 'Intro · Pop-ups · Outro')}</span>
-            </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={onOpenHtmlMotion}
+                disabled={!!busyText}
+                title={bi('内置代码终端 / 指标卡 / 步骤清单 / 金句 / 自定义 HTML 素材卡片工坊', 'Open editable HTML Motion Cards studio')}
+                className="py-1.5 px-1.5 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+              >
+                <Code2 className="w-3 h-3 text-sky-400 shrink-0" />
+                <span className="truncate">{bi('HTML 素材', 'HTML Cards')}</span>
+              </button>
+              <button
+                onClick={onOpenWidgets}
+                disabled={!!busyText}
+                title={bi('一键生成片头开场、个人信息弹出条、关注/订阅/三连弹窗、片尾引导卡', 'Open Creator Widgets: Intro, Lower-Third, Follow/Subscribe Pop-up, Outro')}
+                className="py-1.5 px-1.5 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+              >
+                <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
+                <span className="truncate">{bi('包装组件', 'Widgets')}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -693,22 +671,11 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
             </div>
             <p className="text-[10px] text-zinc-400 leading-relaxed">
               {bi(
-                '点击 3D 透明贴纸直接弹出到当前播放头覆盖轨；底图可一键追加主轨或设为封面。',
-                'Click a 3D sticker to pop it onto the Overlay track at the playhead; backdrops can be added to Main or Cover.'
+                '点击 3D 透明贴纸直接弹出到当前播放头覆盖轨；底图可一键追加主轨。',
+                'Click a 3D sticker to pop it onto the Overlay track at the playhead; backdrops can be added to Main.'
               )}
             </p>
           </div>
-        )}
-
-        {activeTab === 'cover' && (
-          <button
-            onClick={handleImportCover}
-            disabled={!!busyText}
-            className="w-full py-1.5 px-2 rounded bg-zinc-100 hover:bg-white text-[#09090b] text-xs font-medium flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-          >
-            <ImageIcon className="w-3.5 h-3.5" />
-            <span>{coverAsset ? bi('更换封面图片', 'Replace Cover') : bi('选择封面图片', 'Choose Cover')}</span>
-          </button>
         )}
 
         {busyText && (
@@ -823,6 +790,15 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                           <Scissors className="w-3.5 h-3.5" />
                         </button>
                       )}
+                      {asset.htmlMeta && onEditHtmlAsset && (
+                        <button
+                          onClick={() => onEditHtmlAsset(asset)}
+                          title={bi('编辑此 HTML 素材卡片并原位更新', 'Edit HTML card and update in-place')}
+                          className="p-1.5 rounded bg-sky-600/80 text-white hover:bg-sky-500 border border-sky-400/40"
+                        >
+                          <Code2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         onClick={() =>
                           handleReplaceAsset(asset.id, asset.kind === 'video' ? 'video' : 'image')
@@ -832,15 +808,6 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                       </button>
-                      {asset.kind === 'image' && (
-                        <button
-                          onClick={() => setCoverAsset(asset)}
-                          title={bi('设为封面', 'Set as Cover')}
-                          className="p-1.5 rounded bg-[#27272c] text-zinc-100 hover:bg-[#35353c] border border-white/10"
-                        >
-                          <ImageIcon className="w-3.5 h-3.5" />
-                        </button>
-                      )}
                       <button
                         onClick={() => removeAsset(asset.id)}
                         title={bi('从素材库移除', 'Remove from Media Bin')}
@@ -1013,13 +980,6 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                           <Plus className="w-3 h-3" />
                           <span>{bi('主轨', 'Main')}</span>
                         </button>
-                        <button
-                          disabled={!!busyText}
-                          onClick={() => handleUseBuiltinVisual(item, 'cover')}
-                          className="px-2 py-1 rounded bg-[#27272c] hover:bg-[#35353c] text-zinc-100 border border-white/15 text-[10px] font-medium"
-                        >
-                          {bi('设封面', 'Cover')}
-                        </button>
                       </div>
                     </div>
                     <div className="px-2 py-1 flex items-center justify-between gap-1">
@@ -1096,59 +1056,6 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                   </div>
                 </div>
               ))}
-            </div>
-          ))}
-
-        {activeTab === 'cover' &&
-          (coverAsset ? (
-            <div className="space-y-2.5">
-              <div
-                onClick={() => setSelection({ kind: 'cover' })}
-                className="cursor-pointer rounded-lg overflow-hidden border border-violet-500/40 bg-[#0b0d11]"
-              >
-                <img
-                  src={toMediaUrl(coverAsset.path)}
-                  alt={bi('封面预览', 'Cover Preview')}
-                  className="w-full aspect-video object-contain"
-                />
-                <div className="p-2 bg-[#1b1f28] flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-medium text-zinc-100 truncate">
-                      {coverAsset.name}
-                    </div>
-                    <div className="text-[10px] text-zinc-400">
-                      {bi('片头', 'Intro')} {(project.cover.introDurationMs / 1000).toFixed(1)}s
-                      {project.cover.embedAsThumbnail ? bi(' · 嵌入封面元数据', ' · Embedded Thumbnail') : ''}
-                    </div>
-                  </div>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeCover();
-                    }}
-                    className="p-1.5 rounded text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10"
-                    title={bi('移除封面', 'Remove cover')}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-              <p className="text-[11px] text-zinc-400 leading-relaxed">
-                {bi(
-                  '点击封面卡片即可在右侧属性面板调节片头停留时长（设为 0 秒时仅作为 MP4 文件缩略图封面）。',
-                  'Click the cover card to adjust intro duration in the Inspector (set 0s for MP4 thumbnail only).'
-                )}
-              </p>
-            </div>
-          ) : (
-            <div className="h-full flex flex-col items-center justify-center text-center px-4 text-zinc-500 gap-2">
-              <ImageIcon className="w-9 h-9 stroke-[1.3] text-zinc-600" />
-              <p className="text-xs leading-relaxed">
-                {bi(
-                  '设置专属封面图：支持作为片头开场展示 0.5~5 秒，同时自动写入 MP4 封面元数据。',
-                  'Set a cover image: show as a 0.5–5s intro and embed as MP4 thumbnail metadata.'
-                )}
-              </p>
             </div>
           ))}
       </div>

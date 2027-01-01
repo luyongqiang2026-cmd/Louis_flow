@@ -253,6 +253,7 @@ async fn cmd_import_image_data_url(data_url: String, label: Option<String>) -> A
             slide_text: None,
             slide_notes: None,
             source_deck_id: None,
+            html_meta: None,
         })
     })
     .await

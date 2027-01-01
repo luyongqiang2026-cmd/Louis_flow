@@ -1366,6 +1366,7 @@ fn run_ffmpeg_export(
             || cs.motion_blur
             || cs.tilt_x.abs() > 0.2
             || cs.tilt_y.abs() > 0.2
+            || cs.tilt_z.abs() > 0.2
     });
     let mut canvas_bg_is_wallpaper_img = false;
     let mut canvas_backdrop_idx: Option<usize> = None;
@@ -1378,12 +1379,17 @@ fn run_ffmpeg_export(
     let ripple_size: u32 = ((width as f32 * 0.055).round() as u32).clamp(48, 128) & !1;
     let mut cursor_keyframes: Vec<(f64, f64, f64)> = Vec::new();
     let mut cursor_sprite_idx: Option<usize> = None;
-    let cursor_sprite_size: u32 = ((width as f32 * 0.032).round() as u32).clamp(32, 68) & !1;
+    let cursor_scale: f32 = canvas_style_opt
+        .map(|cs| cs.cursor_size.clamp(0.7, 2.2))
+        .unwrap_or(1.0);
+    let cursor_sprite_size: u32 =
+        ((width as f32 * 0.032 * cursor_scale).round() as u32).clamp(28, 128) & !1;
 
     if let Some(cs) = canvas_style_opt {
         if cs.has_framing() {
             let rect = compute_canvas_frame_rect(width, height, cs);
-            let tilt_active = cs.tilt_x.abs() >= 0.2 || cs.tilt_y.abs() >= 0.2;
+            let tilt_active =
+                cs.tilt_x.abs() >= 0.2 || cs.tilt_y.abs() >= 0.2 || cs.tilt_z.abs() >= 0.2;
             let custom_wp = if cs.background_type == "wallpaper" {
                 cs.wallpaper_path
                     .as_deref()
@@ -1495,7 +1501,7 @@ fn run_ffmpeg_export(
                 24,
             );
             if !cursor_keyframes.is_empty() {
-                let cp = write_cursor_pam(cursor_sprite_size, cs.cursor_style == "highlight")?;
+                let cp = write_cursor_pam(cursor_sprite_size, &cs.cursor_style)?;
                 args.push("-loop".into());
                 args.push("1".into());
                 args.push("-framerate".into());
@@ -1518,8 +1524,8 @@ fn run_ffmpeg_export(
         args.push(asset.path.clone());
     }
 
-    // 2b. 收集页间翻页音效切点并注册为额外音频输入
-    let mut sfx_events: Vec<(usize, u64)> = Vec::new();
+    // 2b. 收集页间翻页音效、点击/键盘/缩放运镜音效切点与音量，并注册为额外音频输入
+    let mut sfx_events: Vec<(usize, u64, f32)> = Vec::new();
     let sfx_input_start_idx = audio_input_start_idx + audio_clips.len();
     let mut sfx_next_idx = sfx_input_start_idx;
     if video_segs.len() > 1 {
@@ -1531,7 +1537,7 @@ fn run_ffmpeg_export(
                     if let Ok(wav_path) = crate::audio_engine::generate_sfx_wav_file(sfx_name) {
                         args.push("-i".into());
                         args.push(wav_path.to_string_lossy().to_string());
-                        sfx_events.push((sfx_next_idx, elapsed_ms));
+                        sfx_events.push((sfx_next_idx, elapsed_ms, 0.35));
                         sfx_next_idx += 1;
                     }
                 }
@@ -1542,12 +1548,20 @@ fn run_ffmpeg_export(
         if cs.click_sfx {
             let clicks = collect_click_ripples(project, req.range_start_ms, req.range_end_ms, 25);
             if !clicks.is_empty() {
-                if let Ok(wav_path) = crate::audio_engine::generate_sfx_wav_file("click") {
-                    for (t_ms, _, _, _) in clicks {
-                        args.push("-i".into());
-                        args.push(wav_path.to_string_lossy().to_string());
-                        sfx_events.push((sfx_next_idx, t_ms));
-                        sfx_next_idx += 1;
+                let kind = match cs.click_sfx_variant.as_str() {
+                    "soft" => "click_soft",
+                    "mechanical" => "click_mechanical",
+                    _ => "click",
+                };
+                let vol = cs.click_sfx_volume.clamp(0.0, 1.0) * 0.75;
+                if vol > 0.01 {
+                    if let Ok(wav_path) = crate::audio_engine::generate_sfx_wav_file(kind) {
+                        for (t_ms, _, _, _) in clicks {
+                            args.push("-i".into());
+                            args.push(wav_path.to_string_lossy().to_string());
+                            sfx_events.push((sfx_next_idx, t_ms, vol));
+                            sfx_next_idx += 1;
+                        }
                     }
                 }
             }
@@ -1555,12 +1569,41 @@ fn run_ffmpeg_export(
         if cs.key_sfx {
             let keys = collect_key_hint_times(project, req.range_start_ms, req.range_end_ms, 25);
             if !keys.is_empty() {
-                if let Ok(wav_path) = crate::audio_engine::generate_sfx_wav_file("type") {
-                    for t_ms in keys {
-                        args.push("-i".into());
-                        args.push(wav_path.to_string_lossy().to_string());
-                        sfx_events.push((sfx_next_idx, t_ms));
-                        sfx_next_idx += 1;
+                let kind = match cs.key_sfx_variant.as_str() {
+                    "mechanical" => "type_mechanical",
+                    "typewriter" => "type_typewriter",
+                    "soft" => "type_soft",
+                    _ => "type",
+                };
+                let vol = cs.key_sfx_volume.clamp(0.0, 1.0) * 0.65;
+                if vol > 0.01 {
+                    if let Ok(wav_path) = crate::audio_engine::generate_sfx_wav_file(kind) {
+                        for t_ms in keys {
+                            args.push("-i".into());
+                            args.push(wav_path.to_string_lossy().to_string());
+                            sfx_events.push((sfx_next_idx, t_ms, vol));
+                            sfx_next_idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if cs.zoom_sfx {
+            let zooms = collect_zoom_start_times(project, req.range_start_ms, req.range_end_ms, 20);
+            if !zooms.is_empty() {
+                let kind = match cs.zoom_sfx_variant.as_str() {
+                    "air" => "whoosh_air",
+                    _ => "whoosh",
+                };
+                let vol = cs.zoom_sfx_volume.clamp(0.0, 1.0) * 0.55;
+                if vol > 0.01 {
+                    if let Ok(wav_path) = crate::audio_engine::generate_sfx_wav_file(kind) {
+                        for t_ms in zooms {
+                            args.push("-i".into());
+                            args.push(wav_path.to_string_lossy().to_string());
+                            sfx_events.push((sfx_next_idx, t_ms, vol));
+                            sfx_next_idx += 1;
+                        }
                     }
                 }
             }
@@ -1764,8 +1807,12 @@ fn run_ffmpeg_export(
 
     if let Some(c_idx) = cursor_sprite_idx {
         if !cursor_keyframes.is_empty() {
-            let x_expr = build_piecewise_axis_expr(&cursor_keyframes, false, width as f64, cursor_sprite_size as f64 * 0.25);
-            let y_expr = build_piecewise_axis_expr(&cursor_keyframes, true, height as f64, cursor_sprite_size as f64 * 0.22);
+            let (hx_frac, hy_frac) = match canvas_style_opt.map(|cs| cs.cursor_style.as_str()) {
+                Some("crosshair") | Some("ibeam") | Some("touch") => (0.5, 0.5),
+                _ => (0.25, 0.22),
+            };
+            let x_expr = build_piecewise_axis_expr(&cursor_keyframes, false, width as f64, cursor_sprite_size as f64 * hx_frac);
+            let y_expr = build_piecewise_axis_expr(&cursor_keyframes, true, height as f64, cursor_sprite_size as f64 * hy_frac);
             filters.push(format!(
                 "[{c_idx}:v]format=rgba[vc_cur];{main_stage_label}[vc_cur]overlay=x='{x_expr}':y='{y_expr}':shortest=1[vcur_out]"
             ));
@@ -1793,6 +1840,20 @@ fn run_ffmpeg_export(
                 fx_parts.join(",")
             ));
             main_stage_label = "[vfx_grade]".to_string();
+        }
+        if cs.depth_of_field > 0.02 {
+            let sigma = (2.0 + cs.depth_of_field.clamp(0.0, 1.0) * 14.0) * (width as f32 / 1920.0).max(0.5);
+            // 径向中心清晰、边缘柔和虚化（低分辨率生成 alpha 蒙版再双线性放大，性能极高）
+            filters.push(format!(
+                "{main_stage_label}split=2[vdof_base][vdof_blur_in];\
+                 [vdof_blur_in]gblur=sigma={sigma:.1},format=rgba[vdof_blur];\
+                 color=black:s=64x36:r={fps}:d={total_secs:.3},format=gray,\
+                 geq=lum='clip(255*(hypot((X-W/2)/(W*0.48),(Y-H/2)/(H*0.48))-0.48)/0.65,0,255)',\
+                 scale={width}:{height}:flags=bilinear[vdof_mask];\
+                 [vdof_blur][vdof_mask]alphamerge[vdof_masked];\
+                 [vdof_base][vdof_masked]overlay=0:0:shortest=1,format=yuv420p[vdof_out]"
+            ));
+            main_stage_label = "[vdof_out]".to_string();
         }
     }
 
@@ -1822,11 +1883,20 @@ fn run_ffmpeg_export(
         };
         let framed_lbl = "[vc_framed]".to_string();
         let persp_opt = canvas_style_opt.and_then(|cs| {
-            build_perspective_filter(rect.outer_w + 4, rect.outer_h + 4, cs.tilt_x, cs.tilt_y)
+            let breathing = cs.screen_3d_preset.as_deref() == Some("breath");
+            build_perspective_filter(
+                rect.outer_w + 4,
+                rect.outer_h + 4,
+                cs.tilt_x,
+                cs.tilt_y,
+                cs.tilt_z,
+                cs.perspective_depth,
+                breathing,
+            )
         });
         if let Some(ch_idx) = canvas_chrome_idx {
             if let Some(persp) = persp_opt {
-                // 整扇样机窗口（顶部栏 + 圆角视频）一起做 2.5D 倾斜，背景保持平直
+                // 整扇样机窗口（顶部栏 + 圆角视频）一起做 2.5D/3D 倾斜，背景保持平直
                 filters.push(format!(
                     "[{ch_idx}:v]format=rgba[vc_chrome];\
                      [vc_chrome]{fg_lbl}overlay=x=0:y={}:shortest=1,format=rgba,pad=iw+4:ih+4:2:2:color=black@0.0,{persp}[vc_win_tilted];\
@@ -1853,9 +1923,18 @@ fn run_ffmpeg_export(
             ));
         }
         main_stage_label = framed_lbl;
-    } else if let Some(persp) = canvas_style_opt
-        .and_then(|cs| build_perspective_filter(width, height, cs.tilt_x, cs.tilt_y))
-    {
+    } else if let Some(persp) = canvas_style_opt.and_then(|cs| {
+        let breathing = cs.screen_3d_preset.as_deref() == Some("breath");
+        build_perspective_filter(
+            width,
+            height,
+            cs.tilt_x,
+            cs.tilt_y,
+            cs.tilt_z,
+            cs.perspective_depth,
+            breathing,
+        )
+    }) {
         filters.push(format!(
             "{main_stage_label}format=rgba,pad=iw+4:ih+4:2:2:color=black@0.0,{persp},crop={width}:{height}:2:2,format=yuv420p,settb=AVTB[vpersp]"
         ));
@@ -1870,8 +1949,9 @@ fn run_ffmpeg_export(
         let ov_w = extra.ov_w;
         let ov_h = extra.ov_h;
         let alpha = oc.opacity.clamp(0.05, 1.0);
-        let start_s = oc.start_ms as f64 / 1000.0;
-        let end_s = (oc.start_ms + oc.duration_ms) as f64 / 1000.0;
+        let eff_start_ms = (oc.start_ms as i64 + oc.sync_offset_ms.clamp(-500, 500)).max(0) as u64;
+        let start_s = eff_start_ms as f64 / 1000.0;
+        let end_s = (eff_start_ms + oc.duration_ms) as f64 / 1000.0;
         let dur_s = oc.duration_ms as f64 / 1000.0;
 
         let ov_base_lbl = format!("[ovb{k}]");
@@ -2131,8 +2211,10 @@ fn run_ffmpeg_export(
                 let st = (clip_dur - fo).max(0.0);
                 chain.push_str(&format!(",afade=t=out:st={st:.3}:d={fo:.3}"));
             }
-            if clip.start_ms > 0 {
-                chain.push_str(&format!(",adelay={}|{}", clip.start_ms, clip.start_ms));
+            let eff_start_ms =
+                (clip.start_ms as i64 + clip.sync_offset_ms.clamp(-500, 500)).max(0) as u64;
+            if eff_start_ms > 0 {
+                chain.push_str(&format!(",adelay={eff_start_ms}|{eff_start_ms}"));
             }
             let lbl = format!("[a{idx}]");
             filters.push(format!("[{in_idx}:a]{chain}{lbl}"));
@@ -2185,11 +2267,12 @@ fn run_ffmpeg_export(
             final_mix_inputs.extend(bgm_normal_labels);
         }
 
-        // 混入页间翻页轻音效（按切点时间戳延迟定位，音量 0.35 避免喧宾夺主）
-        for (si, (in_idx, delay_ms)) in sfx_events.iter().enumerate() {
+        // 混入翻页/点击/键盘/运镜轻音效（按各自音量与时间戳延迟定位）
+        for (si, (in_idx, delay_ms, sfx_vol)) in sfx_events.iter().enumerate() {
             let lbl = format!("[asfx{si}]");
+            let vol = sfx_vol.clamp(0.01, 1.5);
             filters.push(format!(
-                "[{in_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=0.35,adelay={delay_ms}|{delay_ms}{lbl}"
+                "[{in_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={vol:.3},adelay={delay_ms}|{delay_ms}{lbl}"
             ));
             final_mix_inputs.push(lbl);
         }
@@ -3110,6 +3193,40 @@ fn collect_key_hint_times(
     out
 }
 
+/// 收集映射到成片时间轴上的局部放大聚焦起点（毫秒），用于合成运镜呼啸音效
+fn collect_zoom_start_times(
+    project: &Project,
+    range_start_ms: Option<u64>,
+    range_end_ms: Option<u64>,
+    max_zooms: usize,
+) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut cursor = if project.cover.asset_id.is_some() {
+        project.cover.intro_duration_ms
+    } else {
+        0
+    };
+    let r_start = range_start_ms.unwrap_or(0);
+    let r_end = range_end_ms.unwrap_or(u64::MAX);
+
+    for clip in &project.timeline.main_track {
+        let clip_end = cursor.saturating_add(clip.duration_ms);
+        if clip_end > r_start && cursor < r_end && !clip.zoom_keyframes.is_empty() {
+            for kf in &clip.zoom_keyframes {
+                let t_ms = cursor.saturating_add(kf.start_ms);
+                if t_ms >= r_start && t_ms <= r_end && t_ms < clip_end {
+                    out.push(t_ms - r_start);
+                    if out.len() >= max_zooms {
+                        return out;
+                    }
+                }
+            }
+        }
+        cursor = clip_end;
+    }
+    out
+}
+
 /// 采集平滑下采样的 (t_sec, norm_x, norm_y) 指针关键帧（点击位置锚定，避免拖尾）
 fn collect_smoothed_pointer_xy(
     project: &Project,
@@ -3211,8 +3328,8 @@ fn build_piecewise_axis_expr(
     expr
 }
 
-/// 生成高对比度抗锯齿矢量箭头光标 RGBA 精灵图（P7 PAM 格式，可选高亮黄色光圈）
-fn write_cursor_pam(size: u32, with_halo: bool) -> AppResult<tempfile::TempPath> {
+/// 生成高对比度抗锯齿矢量光标 RGBA 精灵图（P7 PAM 格式，支持 default/highlight/pointer/ibeam/crosshair/touch）
+fn write_cursor_pam(size: u32, style: &str) -> AppResult<tempfile::TempPath> {
     let file = tempfile::Builder::new()
         .suffix(".pam")
         .tempfile()
@@ -3222,11 +3339,13 @@ fn write_cursor_pam(size: u32, with_halo: bool) -> AppResult<tempfile::TempPath>
     let mut buf = Vec::with_capacity(header.len() + (size * size * 4) as usize);
     buf.extend_from_slice(header.as_bytes());
     let s = size as f32;
+    let cx = s * 0.5;
+    let cy = s * 0.5;
     let hx = s * 0.25;
     let hy = s * 0.22;
     let halo_r = s * 0.23;
+    let with_halo = style == "highlight";
 
-    // 简化箭头三角形（原点位于 hx, hy）
     let arrow_pts = [(0.0f32, 0.0f32), (0.0, s * 0.56), (s * 0.36, s * 0.38)];
     let edge = |ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32| {
         (px - ax) * (by - ay) - (py - ay) * (bx - ax)
@@ -3236,9 +3355,9 @@ fn write_cursor_pam(size: u32, with_halo: bool) -> AppResult<tempfile::TempPath>
         let vy = by - ay;
         let l2 = (vx * vx + vy * vy).max(1e-4);
         let t = (((px - ax) * vx + (py - ay) * vy) / l2).clamp(0.0, 1.0);
-        let cx = ax + t * vx;
-        let cy = ay + t * vy;
-        ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+        let qx = ax + t * vx;
+        let qy = ay + t * vy;
+        ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
     };
 
     for y in 0..size {
@@ -3250,42 +3369,126 @@ fn write_cursor_pam(size: u32, with_halo: bool) -> AppResult<tempfile::TempPath>
             let mut b = 0.0f32;
             let mut a = 0.0f32;
 
-            if with_halo {
-                let d_h = ((px - hx).powi(2) + (py - hy).powi(2)).sqrt() - halo_r;
-                if d_h < 1.2 {
-                    let cov = (0.5 - d_h / 1.5).clamp(0.0, 1.0);
-                    let ring = if d_h > -2.5 { 0.7 } else { 0.28 };
-                    r = 250.0;
-                    g = 204.0;
-                    b = 21.0;
-                    a = cov * ring;
+            match style {
+                "touch" => {
+                    let tr = s * 0.26;
+                    let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - tr;
+                    if d < 1.5 {
+                        let cov = (0.5 - d / 1.5).clamp(0.0, 1.0);
+                        let is_rim = d > -s * 0.065;
+                        r = 255.0;
+                        g = 255.0;
+                        b = 255.0;
+                        a = cov * if is_rim { 0.95 } else { 0.36 };
+                    }
                 }
-            }
+                "crosshair" => {
+                    let arm = s * 0.30;
+                    let d_h = pt_seg_dist(cx - arm, cy, cx + arm, cy, px, py);
+                    let d_v = pt_seg_dist(cx, cy - arm, cx, cy + arm, px, py);
+                    let d = d_h.min(d_v);
+                    if d < s * 0.04 {
+                        r = 255.0;
+                        g = 255.0;
+                        b = 255.0;
+                        a = 1.0;
+                    } else if d < s * 0.075 {
+                        let cov = (1.0 - (d - s * 0.04) / (s * 0.035)).clamp(0.0, 1.0);
+                        r = 15.0;
+                        g = 15.0;
+                        b = 20.0;
+                        a = cov;
+                    }
+                }
+                "ibeam" => {
+                    let hh = s * 0.30;
+                    let hw = s * 0.13;
+                    let d_v = pt_seg_dist(cx, cy - hh, cx, cy + hh, px, py);
+                    let d_t = pt_seg_dist(cx - hw, cy - hh, cx + hw, cy - hh, px, py);
+                    let d_b = pt_seg_dist(cx - hw, cy + hh, cx + hw, cy + hh, px, py);
+                    let d = d_v.min(d_t).min(d_b);
+                    if d < s * 0.036 {
+                        r = 255.0;
+                        g = 255.0;
+                        b = 255.0;
+                        a = 1.0;
+                    } else if d < s * 0.072 {
+                        let cov = (1.0 - (d - s * 0.036) / (s * 0.036)).clamp(0.0, 1.0);
+                        r = 15.0;
+                        g = 15.0;
+                        b = 20.0;
+                        a = cov;
+                    }
+                }
+                "pointer" => {
+                    // 简化高对比度手指点击轮廓（食指圆角柱 + 掌心圆角矩形）
+                    let lx = px - hx;
+                    let ly = py - hy;
+                    let fd = pt_seg_dist(0.0, s * 0.04, 0.0, s * 0.38, lx, ly) - s * 0.085;
+                    let pmx = (lx - s * 0.05).abs() - s * 0.16;
+                    let pmy = (ly - s * 0.42).abs() - s * 0.12;
+                    let pd = (pmx.max(0.0).powi(2) + pmy.max(0.0).powi(2)).sqrt()
+                        + pmx.max(pmy).min(0.0)
+                        - s * 0.08;
+                    let d = fd.min(pd);
+                    if d < 0.0 {
+                        let is_border = d > -2.4;
+                        let (cr, cg, cb) = if is_border {
+                            (15.0, 15.0, 20.0)
+                        } else {
+                            (255.0, 255.0, 255.0)
+                        };
+                        r = cr;
+                        g = cg;
+                        b = cb;
+                        a = 1.0;
+                    } else if d < 1.6 {
+                        let cov = (1.0 - d / 1.6).clamp(0.0, 1.0);
+                        r = 15.0;
+                        g = 15.0;
+                        b = 20.0;
+                        a = cov;
+                    }
+                }
+                _ => {
+                    if with_halo {
+                        let d_h = ((px - hx).powi(2) + (py - hy).powi(2)).sqrt() - halo_r;
+                        if d_h < 1.2 {
+                            let cov = (0.5 - d_h / 1.5).clamp(0.0, 1.0);
+                            let ring = if d_h > -2.5 { 0.7 } else { 0.28 };
+                            r = 250.0;
+                            g = 204.0;
+                            b = 21.0;
+                            a = cov * ring;
+                        }
+                    }
 
-            let lx = px - hx;
-            let ly = py - hy;
-            let e0 = edge(arrow_pts[0].0, arrow_pts[0].1, arrow_pts[1].0, arrow_pts[1].1, lx, ly);
-            let e1 = edge(arrow_pts[1].0, arrow_pts[1].1, arrow_pts[2].0, arrow_pts[2].1, lx, ly);
-            let e2 = edge(arrow_pts[2].0, arrow_pts[2].1, arrow_pts[0].0, arrow_pts[0].1, lx, ly);
-            let inside = (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0);
-            let d0 = pt_seg_dist(arrow_pts[0].0, arrow_pts[0].1, arrow_pts[1].0, arrow_pts[1].1, lx, ly);
-            let d1 = pt_seg_dist(arrow_pts[1].0, arrow_pts[1].1, arrow_pts[2].0, arrow_pts[2].1, lx, ly);
-            let d2 = pt_seg_dist(arrow_pts[2].0, arrow_pts[2].1, arrow_pts[0].0, arrow_pts[0].1, lx, ly);
-            let edge_d = d0.min(d1).min(d2);
+                    let lx = px - hx;
+                    let ly = py - hy;
+                    let e0 = edge(arrow_pts[0].0, arrow_pts[0].1, arrow_pts[1].0, arrow_pts[1].1, lx, ly);
+                    let e1 = edge(arrow_pts[1].0, arrow_pts[1].1, arrow_pts[2].0, arrow_pts[2].1, lx, ly);
+                    let e2 = edge(arrow_pts[2].0, arrow_pts[2].1, arrow_pts[0].0, arrow_pts[0].1, lx, ly);
+                    let inside = (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0);
+                    let d0 = pt_seg_dist(arrow_pts[0].0, arrow_pts[0].1, arrow_pts[1].0, arrow_pts[1].1, lx, ly);
+                    let d1 = pt_seg_dist(arrow_pts[1].0, arrow_pts[1].1, arrow_pts[2].0, arrow_pts[2].1, lx, ly);
+                    let d2 = pt_seg_dist(arrow_pts[2].0, arrow_pts[2].1, arrow_pts[0].0, arrow_pts[0].1, lx, ly);
+                    let edge_d = d0.min(d1).min(d2);
 
-            if inside {
-                let is_border = edge_d < 2.2;
-                let (cr, cg, cb) = if is_border { (15.0, 15.0, 20.0) } else { (255.0, 255.0, 255.0) };
-                r = cr;
-                g = cg;
-                b = cb;
-                a = 1.0;
-            } else if edge_d < 1.8 {
-                let cov = (1.0 - edge_d / 1.8).clamp(0.0, 1.0);
-                r = r * (1.0 - cov) + 15.0 * cov;
-                g = g * (1.0 - cov) + 15.0 * cov;
-                b = b * (1.0 - cov) + 20.0 * cov;
-                a = a.max(cov);
+                    if inside {
+                        let is_border = edge_d < 2.2;
+                        let (cr, cg, cb) = if is_border { (15.0, 15.0, 20.0) } else { (255.0, 255.0, 255.0) };
+                        r = cr;
+                        g = cg;
+                        b = cb;
+                        a = 1.0;
+                    } else if edge_d < 1.8 {
+                        let cov = (1.0 - edge_d / 1.8).clamp(0.0, 1.0);
+                        r = r * (1.0 - cov) + 15.0 * cov;
+                        g = g * (1.0 - cov) + 15.0 * cov;
+                        b = b * (1.0 - cov) + 20.0 * cov;
+                        a = a.max(cov);
+                    }
+                }
             }
 
             buf.push(r.round().clamp(0.0, 255.0) as u8);
@@ -3299,43 +3502,70 @@ fn write_cursor_pam(size: u32, with_halo: bool) -> AppResult<tempfile::TempPath>
     Ok(path)
 }
 
-/// 生成 FFmpeg `perspective` 2.5D 透视倾斜滤镜参数（`tilt_x`/`tilt_y` 范围 -12..12°；零倾斜返回 None）
-fn build_perspective_filter(w: u32, h: u32, tilt_x: f32, tilt_y: f32) -> Option<String> {
-    if tilt_x.abs() < 0.2 && tilt_y.abs() < 0.2 {
+/// 生成 FFmpeg `perspective` 3D 透视倾斜滤镜参数（支持 Rx/Ry/Rz 真实 3D 旋转投影、透视深度与呼吸动画）
+fn build_perspective_filter(
+    w: u32,
+    h: u32,
+    tilt_x: f32,
+    tilt_y: f32,
+    tilt_z: f32,
+    perspective_depth: f32,
+    breathing: bool,
+) -> Option<String> {
+    if !breathing && tilt_x.abs() < 0.2 && tilt_y.abs() < 0.2 && tilt_z.abs() < 0.2 {
         return None;
     }
     let wf = w.max(16) as f64;
     let hf = h.max(16) as f64;
-    let tx = tilt_x.clamp(-12.0, 12.0) as f64;
-    let ty = tilt_y.clamp(-12.0, 12.0) as f64;
+    let ry = (tilt_x.clamp(-12.0, 12.0) as f64).to_radians();
+    let rx = (-(tilt_y.clamp(-12.0, 12.0) as f64)).to_radians();
+    let rz = (tilt_z.clamp(-15.0, 15.0) as f64).to_radians();
+    let depth = (perspective_depth.clamp(600.0, 2000.0) as f64) * (wf / 1280.0).max(0.5);
 
-    let pad_x = wf * 0.02;
-    let pad_y = hf * 0.02;
-    let hx = (tx.abs() / 12.0) * (hf * 0.085);
-    let vy = (ty.abs() / 12.0) * (wf * 0.075);
+    let (srx, crx) = rx.sin_cos();
+    let (sry, cry) = ry.sin_cos();
+    let (srz, crz) = rz.sin_cos();
 
-    let mut x0 = pad_x;
-    let mut y0 = pad_y;
-    let mut x1 = wf - 1.0 - pad_x;
-    let mut y1 = pad_y;
-    let mut x2 = pad_x;
-    let mut y2 = hf - 1.0 - pad_y;
-    let mut x3 = wf - 1.0 - pad_x;
-    let mut y3 = hf - 1.0 - pad_y;
+    let hw = wf * 0.5 * 0.93;
+    let hh = hf * 0.5 * 0.93;
+    let corners = [(-hw, -hh), (hw, -hh), (-hw, hh), (hw, hh)];
+    let project = |cx: f64, cy: f64| -> (f64, f64) {
+        // 匹配 CSS transform 顺序: rotateY(ry) -> rotateX(rx) -> rotateZ(rz)
+        let x1 = cx * crz - cy * srz;
+        let y1 = cx * srz + cy * crz;
+        let y2 = y1 * crx;
+        let z2 = y1 * srx;
+        let x3 = x1 * cry + z2 * sry;
+        let z3 = -x1 * sry + z2 * cry;
+        let persp = depth / (depth - z3).max(depth * 0.25);
+        (
+            (wf * 0.5 + x3 * persp).clamp(1.0, wf - 2.0),
+            (hf * 0.5 + y2 * persp).clamp(1.0, hf - 2.0),
+        )
+    };
+    let (x0, y0) = project(corners[0].0, corners[0].1);
+    let (x1, y1) = project(corners[1].0, corners[1].1);
+    let (x2, y2) = project(corners[2].0, corners[2].1);
+    let (x3, y3) = project(corners[3].0, corners[3].1);
 
-    if tx > 0.0 {
-        y1 += hx;
-        y3 -= hx;
-    } else if tx < 0.0 {
-        y0 += hx;
-        y2 -= hx;
-    }
-    if ty > 0.0 {
-        x0 += vy;
-        x1 -= vy;
-    } else if ty < 0.0 {
-        x2 += vy;
-        x3 -= vy;
+    if breathing {
+        // 呼吸预设使用 eval=frame 在导出端产生平滑缓慢的 3D 微摆（使用 FFmpeg perspective 支持的 `in` 帧索引）
+        let ax = (wf * 0.012).clamp(4.0, 22.0);
+        let ay = (hf * 0.010).clamp(3.0, 14.0);
+        let mx = wf - 2.0;
+        let my = hf - 2.0;
+        return Some(format!(
+            "perspective=\
+             x0='clip({x0:.1}+{ax:.1}*sin(in*0.045),1,{mx:.1})':\
+             y0='clip({y0:.1}+{ay:.1}*cos(in*0.045),1,{my:.1})':\
+             x1='clip({x1:.1}-{ax:.1}*sin(in*0.045),1,{mx:.1})':\
+             y1='clip({y1:.1}-{ay:.1}*cos(in*0.045),1,{my:.1})':\
+             x2='clip({x2:.1}-{ax:.1}*sin(in*0.045),1,{mx:.1})':\
+             y2='clip({y2:.1}+{ay:.1}*cos(in*0.045),1,{my:.1})':\
+             x3='clip({x3:.1}+{ax:.1}*sin(in*0.045),1,{mx:.1})':\
+             y3='clip({y3:.1}-{ay:.1}*cos(in*0.045),1,{my:.1})':\
+             sense=destination:eval=frame:interpolation=linear"
+        ));
     }
 
     Some(format!(
@@ -3462,9 +3692,12 @@ mod tests {
         let rip_bytes = std::fs::read(&rip).unwrap();
         assert!(rip_bytes.starts_with(b"P7\n"));
 
-        let cur = write_cursor_pam(48, true).unwrap();
-        let cur_bytes = std::fs::read(&cur).unwrap();
-        assert!(cur_bytes.starts_with(b"P7\nWIDTH 48\nHEIGHT 48\n"));
+        for st in ["default", "highlight", "pointer", "ibeam", "crosshair", "touch"] {
+            let cur = write_cursor_pam(48, st).unwrap();
+            let cur_bytes = std::fs::read(&cur).unwrap();
+            assert!(cur_bytes.starts_with(b"P7\nWIDTH 48\nHEIGHT 48\n"), "bad header for {st}");
+            assert!(cur_bytes.iter().skip(cur_bytes.len() - 48 * 48 * 4).skip(3).step_by(4).any(|&a| a > 0), "empty alpha for {st}");
+        }
 
         let expr = build_piecewise_axis_expr(&[(0.0, 0.2, 0.3), (2.0, 0.8, 0.7)], false, 1920.0, 12.0);
         assert!(expr.contains("if(lt(t\\,2.00)"));
@@ -3472,13 +3705,18 @@ mod tests {
 
     #[test]
     fn test_build_perspective_filter_corners_and_noop() {
-        assert!(build_perspective_filter(1920, 1080, 0.0, 0.0).is_none());
-        let p = build_perspective_filter(1920, 1080, 8.0, 4.0).unwrap();
+        assert!(build_perspective_filter(1920, 1080, 0.0, 0.0, 0.0, 1200.0, false).is_none());
+        let p = build_perspective_filter(1920, 1080, 8.0, 4.0, 0.0, 1200.0, false).unwrap();
         assert!(p.starts_with("perspective=x0="));
         assert!(p.contains("sense=destination"));
         assert!(p.contains("interpolation=linear"));
-        let p_neg = build_perspective_filter(1920, 1080, -12.0, -12.0).unwrap();
+        let p_neg = build_perspective_filter(1920, 1080, -12.0, -12.0, 5.0, 900.0, false).unwrap();
         assert_ne!(p, p_neg);
+        let p_roll = build_perspective_filter(1920, 1080, 0.0, 0.0, 8.0, 1200.0, false).unwrap();
+        assert!(p_roll.starts_with("perspective=x0="));
+        let p_breath = build_perspective_filter(1920, 1080, 0.0, 0.0, 0.0, 1200.0, true).unwrap();
+        assert!(p_breath.contains("eval=frame"));
+        assert!(p_breath.contains("sin(in*"));
     }
 
     #[test]

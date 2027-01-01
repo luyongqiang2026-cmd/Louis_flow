@@ -193,6 +193,7 @@ pub async fn import_audio_files(paths: Vec<String>) -> AppResult<Vec<Asset>> {
             slide_text: None,
             slide_notes: None,
             source_deck_id: None,
+            html_meta: None,
         });
     }
     Ok(assets)
@@ -345,11 +346,17 @@ pub fn detect_audio_silences(
 pub fn generate_sfx_wav_file(sfx_kind: &str) -> AppResult<PathBuf> {
     let kind = match sfx_kind.to_ascii_lowercase().as_str() {
         "whoosh" => "whoosh",
+        "whoosh_air" => "whoosh_air",
         "flip" => "flip",
         "ding" => "ding",
         "pop" => "pop",
-        "click" => "click",
-        "type" => "type",
+        "click" | "click_crisp" => "click",
+        "click_soft" => "click_soft",
+        "click_mechanical" => "click_mechanical",
+        "type" | "type_laptop" => "type",
+        "type_mechanical" => "type_mechanical",
+        "type_typewriter" => "type_typewriter",
+        "type_soft" => "type_soft",
         "intro_tech" => "intro_tech",
         "intro_warm" => "intro_warm",
         "intro_cinematic" => "intro_cinematic",
@@ -364,7 +371,7 @@ pub fn generate_sfx_wav_file(sfx_kind: &str) -> AppResult<PathBuf> {
         .join("LouisFlow")
         .join("sfx");
     std::fs::create_dir_all(&sfx_dir)?;
-    let out_path = sfx_dir.join(format!("sfx_{kind}_v2.wav"));
+    let out_path = sfx_dir.join(format!("sfx_{kind}_v3.wav"));
     if out_path.is_file() {
         return Ok(out_path);
     }
@@ -372,11 +379,17 @@ pub fn generate_sfx_wav_file(sfx_kind: &str) -> AppResult<PathBuf> {
     let sample_rate: u32 = 44_100;
     let duration_s: f32 = match kind {
         "whoosh" => 0.36,
+        "whoosh_air" => 0.28,
         "flip" => 0.22,
         "ding" => 0.55,
         "pop" => 0.14,
         "click" => 0.08,
+        "click_soft" => 0.09,
+        "click_mechanical" => 0.075,
         "type" => 0.09,
+        "type_mechanical" => 0.085,
+        "type_typewriter" => 0.11,
+        "type_soft" => 0.095,
         "intro_tech" => 2.8,
         "intro_warm" => 3.0,
         "intro_cinematic" => 3.2,
@@ -448,6 +461,16 @@ pub fn generate_sfx_wav_file(sfx_kind: &str) -> AppResult<PathBuf> {
                 let s = (lp_state * 0.85 + tone) * env;
                 (s, s)
             }
+            "whoosh_air" => {
+                // 更轻盈的高频空气掠过感（适合快速缩放切镜）
+                let env = (u * std::f32::consts::PI).sin().powf(1.25) * 0.34;
+                let cutoff = 0.14 + 0.36 * (u * std::f32::consts::PI).sin();
+                let n = next_noise();
+                lp_state += cutoff * (n - lp_state);
+                let hp = n - lp_state * 0.55;
+                let s = hp * env * 0.65;
+                (s, s)
+            }
             "flip" => {
                 let env = (1.0 - u).powf(2.2) * (u * 12.0).min(1.0) * 0.48;
                 let n = next_noise();
@@ -475,6 +498,28 @@ pub fn generate_sfx_wav_file(sfx_kind: &str) -> AppResult<PathBuf> {
                 let s = (body + transient) * env;
                 (s, s)
             }
+            "click_soft" => {
+                // 静音微动柔和点击声（低频圆润、不刺耳）
+                let env = (1.0 - u).powf(5.0) * (u * 90.0).min(1.0) * 0.54;
+                let body = (tau * 760.0 * t).sin() * 0.65 + (tau * 1320.0 * t).sin() * 0.18;
+                let n = next_noise();
+                lp_state += 0.18 * (n - lp_state);
+                let s = (body + lp_state * (-t * 120.0).exp() * 0.25) * env;
+                (s, s)
+            }
+            "click_mechanical" => {
+                // 脆响微动机械点击声（双峰瞬态）
+                let env = (1.0 - u).powf(7.5) * (u * 150.0).min(1.0) * 0.64;
+                let body = (tau * 2450.0 * t).sin() * 0.50 + (tau * 4100.0 * t).sin() * 0.30;
+                let rebound = if t > 0.018 {
+                    (tau * 1900.0 * (t - 0.018)).sin() * (-(t - 0.018) * 240.0).exp() * 0.35
+                } else {
+                    0.0
+                };
+                let transient = next_noise() * (-t * 210.0).exp() * 0.52;
+                let s = (body + rebound + transient) * env;
+                (s, s)
+            }
             "type" => {
                 // 柔和键盘轻敲声（木质低频共鸣 + 微弱键帽噪声，类似 DogSC Laptop/Walnut）
                 let env = (1.0 - u).powf(4.8) * (u * 90.0).min(1.0) * 0.48;
@@ -483,6 +528,36 @@ pub fn generate_sfx_wav_file(sfx_kind: &str) -> AppResult<PathBuf> {
                 let thock = (tau * 420.0 * t).sin() * (-t * 75.0).exp() * 0.52;
                 let cap = (n - lp_state) * (-t * 140.0).exp() * 0.35;
                 let s = (thock + cap) * env;
+                (s, s)
+            }
+            "type_mechanical" => {
+                // 机械青/茶轴敲击声（中高频脆响 + 底部闷声）
+                let env = (1.0 - u).powf(5.5) * (u * 110.0).min(1.0) * 0.56;
+                let n = next_noise();
+                lp_state += 0.34 * (n - lp_state);
+                let click_leaf = (tau * 1680.0 * t).sin() * (-t * 165.0).exp() * 0.48;
+                let bottom = (tau * 310.0 * t).sin() * (-t * 65.0).exp() * 0.42;
+                let cap = (n - lp_state) * (-t * 150.0).exp() * 0.40;
+                let s = (click_leaf + bottom + cap) * env;
+                (s, s)
+            }
+            "type_typewriter" => {
+                // 复古打字机敲击声（清亮金属撞击质感）
+                let env = (1.0 - u).powf(4.2) * (u * 120.0).min(1.0) * 0.55;
+                let n = next_noise();
+                let ping = (tau * 1420.0 * t).sin() * (-t * 48.0).exp() * 0.42
+                    + (tau * 2760.0 * t).sin() * (-t * 95.0).exp() * 0.28;
+                let hammer = n * (-t * 190.0).exp() * 0.52;
+                let s = (ping + hammer) * env;
+                (s, s)
+            }
+            "type_soft" => {
+                // 轻柔静音薄膜/红轴敲击声
+                let env = (1.0 - u).powf(4.2) * (u * 80.0).min(1.0) * 0.42;
+                let n = next_noise();
+                lp_state += 0.14 * (n - lp_state);
+                let thock = (tau * 280.0 * t).sin() * (-t * 60.0).exp() * 0.58;
+                let s = (thock + lp_state * (-t * 90.0).exp() * 0.28) * env;
                 (s, s)
             }
             "intro_tech" => {
@@ -617,5 +692,30 @@ pub async fn generate_sfx_asset(sfx_kind: String) -> AppResult<Asset> {
         slide_text: None,
         slide_notes: None,
         source_deck_id: None,
+        html_meta: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::generate_sfx_wav_file;
+
+    #[test]
+    fn test_generate_all_sfx_variants() {
+        for kind in [
+            "click",
+            "click_soft",
+            "click_mechanical",
+            "type",
+            "type_mechanical",
+            "type_typewriter",
+            "type_soft",
+            "whoosh",
+            "whoosh_air",
+        ] {
+            let path = generate_sfx_wav_file(kind).expect("sfx should generate");
+            let meta = std::fs::metadata(&path).expect("wav file should exist");
+            assert!(meta.len() > 44, "wav for {kind} should contain PCM data");
+        }
+    }
 }

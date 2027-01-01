@@ -62,9 +62,15 @@ pub struct CanvasStyleConfig {
     /// 样机窗口标题（如 "LouisFlow Demo"）
     #[serde(default)]
     pub frame_title: Option<String>,
-    /// 光标显示模式："hidden" | "default" | "highlight"
+    /// 光标显示模式："hidden" | "default" | "highlight" | "pointer" | "ibeam" | "crosshair" | "touch"
     #[serde(default = "default_cursor_style")]
     pub cursor_style: String,
+    /// 光标缩放倍率（0.7 ~ 2.2，默认 1.0）
+    #[serde(default = "default_cursor_size")]
+    pub cursor_size: f32,
+    /// 光标轨迹平滑系数（0.08 ~ 0.85，越小越柔和，默认 0.32）
+    #[serde(default = "default_cursor_smoothing")]
+    pub cursor_smoothing: f32,
     /// 是否绘制点击波纹扩散动画
     #[serde(default)]
     pub click_ripple: bool,
@@ -74,21 +80,54 @@ pub struct CanvasStyleConfig {
     /// 胶片质感颗粒强度（0.0 ~ 1.0）
     #[serde(default)]
     pub grain: f32,
-    /// 导出时按点击时刻合成清脆鼠标点击音效
+    /// 导出时按点击时刻合成鼠标点击音效
     #[serde(default)]
     pub click_sfx: bool,
+    /// 点击音效音色："crisp" | "soft" | "mechanical"
+    #[serde(default = "default_click_sfx_variant")]
+    pub click_sfx_variant: String,
+    /// 点击音效音量（0.0 ~ 1.0）
+    #[serde(default = "default_click_sfx_volume")]
+    pub click_sfx_volume: f32,
     /// 导出时按按键提示时刻合成键盘敲击音效
     #[serde(default)]
     pub key_sfx: bool,
+    /// 键盘音效音色："laptop" | "mechanical" | "typewriter" | "soft"
+    #[serde(default = "default_key_sfx_variant")]
+    pub key_sfx_variant: String,
+    /// 键盘音效音量（0.0 ~ 1.0）
+    #[serde(default = "default_key_sfx_volume")]
+    pub key_sfx_volume: f32,
+    /// 导出时在局部聚焦放大开始时合成运镜音效
+    #[serde(default)]
+    pub zoom_sfx: bool,
+    /// 运镜音效音色："whoosh" | "air"
+    #[serde(default = "default_zoom_sfx_variant")]
+    pub zoom_sfx_variant: String,
+    /// 运镜音效音量（0.0 ~ 1.0）
+    #[serde(default = "default_zoom_sfx_volume")]
+    pub zoom_sfx_volume: f32,
+    /// 模拟景深（边缘轻虚化强度 0.0 ~ 1.0）
+    #[serde(default)]
+    pub depth_of_field: f32,
     /// 镜头缩放与过渡轻量运动模糊
     #[serde(default)]
     pub motion_blur: bool,
-    /// 2.5D 屏幕水平透视倾斜角度（-12.0 ~ 12.0 度）
+    /// 2.5D/3D 屏幕水平透视倾斜角度（-12.0 ~ 12.0 度）
     #[serde(default)]
     pub tilt_x: f32,
-    /// 2.5D 屏幕垂直透视倾斜角度（-12.0 ~ 12.0 度）
+    /// 2.5D/3D 屏幕垂直透视倾斜角度（-12.0 ~ 12.0 度）
     #[serde(default)]
     pub tilt_y: f32,
+    /// 3D 平面旋转角度（-15.0 ~ 15.0 度）
+    #[serde(default)]
+    pub tilt_z: f32,
+    /// 3D 透视深度（600.0 ~ 2000.0 px，默认 1200.0）
+    #[serde(default = "default_perspective_depth")]
+    pub perspective_depth: f32,
+    /// 3D 屏幕预设："none" | "leftFloat" | "rightFloat" | "topShowcase" | "cinema" | "breath"
+    #[serde(default)]
+    pub screen_3d_preset: Option<String>,
 }
 
 fn default_bg_type() -> String {
@@ -112,6 +151,33 @@ fn default_frame_style() -> String {
 fn default_cursor_style() -> String {
     "hidden".to_string()
 }
+fn default_cursor_size() -> f32 {
+    1.0
+}
+fn default_cursor_smoothing() -> f32 {
+    0.32
+}
+fn default_click_sfx_variant() -> String {
+    "crisp".to_string()
+}
+fn default_click_sfx_volume() -> f32 {
+    0.7
+}
+fn default_key_sfx_variant() -> String {
+    "laptop".to_string()
+}
+fn default_key_sfx_volume() -> f32 {
+    0.55
+}
+fn default_zoom_sfx_variant() -> String {
+    "whoosh".to_string()
+}
+fn default_zoom_sfx_volume() -> f32 {
+    0.45
+}
+fn default_perspective_depth() -> f32 {
+    1200.0
+}
 
 impl Default for CanvasStyleConfig {
     fn default() -> Self {
@@ -128,14 +194,27 @@ impl Default for CanvasStyleConfig {
             frame_style: default_frame_style(),
             frame_title: None,
             cursor_style: default_cursor_style(),
+            cursor_size: default_cursor_size(),
+            cursor_smoothing: default_cursor_smoothing(),
             click_ripple: false,
             vignette: 0.0,
             grain: 0.0,
             click_sfx: false,
+            click_sfx_variant: default_click_sfx_variant(),
+            click_sfx_volume: default_click_sfx_volume(),
             key_sfx: false,
+            key_sfx_variant: default_key_sfx_variant(),
+            key_sfx_volume: default_key_sfx_volume(),
+            zoom_sfx: false,
+            zoom_sfx_variant: default_zoom_sfx_variant(),
+            zoom_sfx_volume: default_zoom_sfx_volume(),
+            depth_of_field: 0.0,
             motion_blur: false,
             tilt_x: 0.0,
             tilt_y: 0.0,
+            tilt_z: 0.0,
+            perspective_depth: default_perspective_depth(),
+            screen_3d_preset: None,
         }
     }
 }
@@ -223,6 +302,22 @@ pub enum AssetKind {
     PptDeck,
 }
 
+/// HTML 素材卡片可二次编辑元数据
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HtmlCardMeta {
+    pub template_id: String,
+    pub title: String,
+    pub body: String,
+    pub accent: String,
+    #[serde(default)]
+    pub transparent_bg: bool,
+    #[serde(default)]
+    pub custom_html: String,
+    #[serde(default)]
+    pub edit_code: bool,
+}
+
 /// 工程素材定义
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,6 +338,9 @@ pub struct Asset {
     pub slide_text: Option<String>,
     pub slide_notes: Option<String>,
     pub source_deck_id: Option<String>,
+    /// 若该素材由 HTML 素材卡片工坊生成，保留源参数支持双击二次编辑并原位替换
+    #[serde(default)]
+    pub html_meta: Option<HtmlCardMeta>,
 }
 
 /// 静态画面运镜模式（Ken Burns 运镜与上下长图摇镜）
@@ -286,6 +384,26 @@ pub struct FocusZoomKeyframe {
     pub transition_ms: u64,
 }
 
+/// 单片段级 3D 屏幕倾斜覆盖参数
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipScreen3d {
+    #[serde(default)]
+    pub tilt_x: f32,
+    #[serde(default)]
+    pub tilt_y: f32,
+    #[serde(default)]
+    pub tilt_z: f32,
+    #[serde(default = "default_perspective_depth")]
+    pub perspective_depth: f32,
+    /// "none" | "leftFloat" | "rightFloat" | "topShowcase" | "cinema" | "breath"
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// "linear" | "easeOut" | "spring"
+    #[serde(default)]
+    pub easing: Option<String>,
+}
+
 /// 录屏指针轨迹与点击事件记录（归一化坐标 0.0~1.0，仅记录坐标与时刻，不采集键盘字符）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -296,6 +414,9 @@ pub struct PointerEventRecord {
     pub y: f32,
     /// 事件类型：move | leftClick | rightClick
     pub kind: String,
+    /// 可选真实系统光标形态："default" | "pointer" | "ibeam" | "crosshair"
+    #[serde(default)]
+    pub cursor_shape: Option<String>,
 }
 
 /// 录屏快捷键提示事件（仅记录组合快捷键标签如 "Ctrl+C"，绝不记录普通打字字符）
@@ -345,6 +466,9 @@ pub struct MainClip {
     /// 可选快捷键提示记录（仅组合快捷键，不含输入文本）
     #[serde(default)]
     pub key_hints: Vec<KeyHintRecord>,
+    /// 可选单片段级 3D 屏幕倾斜覆盖
+    #[serde(default)]
+    pub screen_3d: Option<ClipScreen3d>,
 }
 
 /// 音频轨道片段（配音轨 / BGM 轨）
@@ -376,6 +500,9 @@ pub struct AudioClip {
     /// 目标响度归一化 LUFS（如 -14.0 / -16.0，None 表示关闭）
     #[serde(default)]
     pub normalize_lufs: Option<f32>,
+    /// 音画同步偏移微调（-500 ~ 500 毫秒）
+    #[serde(default)]
+    pub sync_offset_ms: i64,
 }
 
 /// 覆盖轨画面形状（矩形 / 圆角矩形 / 圆形讲师头像）
@@ -420,6 +547,9 @@ pub struct OverlayClip {
     /// 入场/出场动画：none | fade | pop | slideUp | slideLeft
     #[serde(default)]
     pub animation: Option<String>,
+    /// 摄像头/覆盖层音画同步偏移微调（-500 ~ 500 毫秒）
+    #[serde(default)]
+    pub sync_offset_ms: i64,
 }
 
 /// 多路录制会话创建返回

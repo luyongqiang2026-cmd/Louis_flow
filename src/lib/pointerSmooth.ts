@@ -11,6 +11,7 @@ export interface SmoothedPointerSample {
   y: number;
   pressed: boolean;
   clickKind: 'leftClick' | 'rightClick' | null;
+  cursorShape?: 'default' | 'pointer' | 'ibeam' | 'crosshair' | null;
 }
 
 export interface ClickRippleState {
@@ -45,6 +46,7 @@ export function sampleSmoothedPointer(
   let sy = first.y;
   let lastEvt = first;
   let activeClick: PointerEventRecord | null = null;
+  let lastShape: SmoothedPointerSample['cursorShape'] = first.cursorShape ?? 'default';
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
@@ -62,6 +64,9 @@ export function sampleSmoothedPointer(
       break;
     }
 
+    if (ev.cursorShape) {
+      lastShape = ev.cursorShape;
+    }
     const isClick = ev.kind === 'leftClick' || ev.kind === 'rightClick';
     if (isClick) {
       // 点击锚定：点击时刻直接吸附到真实点击坐标，不拖尾
@@ -84,6 +89,7 @@ export function sampleSmoothedPointer(
     y: Math.max(0, Math.min(1, sy)),
     pressed: Boolean(activeClick),
     clickKind: activeClick ? (activeClick.kind as 'leftClick' | 'rightClick') : null,
+    cursorShape: lastShape,
   };
 }
 

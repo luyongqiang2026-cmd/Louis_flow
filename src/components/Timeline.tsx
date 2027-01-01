@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
+  Camera,
   Captions,
   Copy,
   EyeOff,
@@ -11,6 +12,7 @@ import {
   Link2,
   Magnet,
   Maximize2,
+  Merge,
   Mic,
   Music,
   PictureInPicture2,
@@ -25,13 +27,15 @@ import {
 } from 'lucide-react';
 
 import { TRANSITION_LABELS_I18N, useI18n } from '../lib/i18n';
+import { capturePreviewFrameDataUrl } from '../lib/previewCapture';
 import { playSfxPreview } from '../lib/sfxPreview';
-import { toMediaUrl } from '../lib/tauri';
+import { backend, toMediaUrl } from '../lib/tauri';
 import {
   audioClipDuration,
   buildMainSpans,
   formatRulerTick,
 } from '../lib/time';
+import { canMergeMainClips } from '../lib/timelineUtils';
 import { useProjectStore } from '../store/useProjectStore';
 import { TRANSITION_LABELS, type TransitionSfxType, type TransitionType } from '../types/project';
 import { VoiceoverPunchInButton } from './VoiceoverPunchInButton';
@@ -109,6 +113,24 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const deleteMarker = useProjectStore((s) => s.deleteMarker);
   const clearMarkers = useProjectStore((s) => s.clearMarkers);
   const alignMainTrackToMarkers = useProjectStore((s) => s.alignMainTrackToMarkers);
+  const mergeAdjacentMainClips = useProjectStore((s) => s.mergeAdjacentMainClips);
+  const insertFreezeFrameAtPlayhead = useProjectStore((s) => s.insertFreezeFrameAtPlayhead);
+  const showToast = useProjectStore((s) => s.showToast);
+
+  const handleInsertFreezeFrame = async () => {
+    const dataUrl = capturePreviewFrameDataUrl();
+    if (!dataUrl) {
+      showToast('info', bi('当前播放头没有可捕获的预览画面', 'No preview frame available at playhead'));
+      return;
+    }
+    try {
+      const asset = await backend.importImageDataUrl(dataUrl, `定格帧_${Math.round(playheadMs / 1000)}s`);
+      insertFreezeFrameAtPlayhead(asset, 2000);
+      showToast('success', bi('已在播放头处插入 2 秒定格帧', 'Inserted 2s freeze frame at playhead'));
+    } catch (err) {
+      showToast('error', bi(`插入定格帧失败：${String(err)}`, `Freeze frame failed: ${String(err)}`));
+    }
+  };
 
   const [editingMarkerId, setEditingMarkerId] = useState<string | null>(null);
   const [markerDraft, setMarkerDraft] = useState('');
@@ -734,6 +756,14 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             {bi('范围', 'Range')}
           </button>
           <VoiceoverPunchInButton />
+          <button
+            onClick={handleInsertFreezeFrame}
+            className="px-2 py-1 rounded-md text-[11px] font-medium text-sky-200 hover:bg-sky-500/15 border border-transparent hover:border-sky-500/35 flex items-center gap-1 transition"
+            title={bi('捕获当前画面在播放头处插入 2 秒定格帧', 'Capture current frame and insert 2s freeze frame at playhead')}
+          >
+            <Camera className="w-3 h-3 text-sky-400" />
+            <span className="hidden xl:inline">{bi('定格帧', 'Freeze')}</span>
+          </button>
           {(project.timeline.markers ?? []).length > 0 && (
             <>
               <button
@@ -1465,6 +1495,28 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                         )
                       )}
                     </div>
+
+                    {/* 相邻同源连续片段切口一键合并按钮 */}
+                    {hasNext &&
+                      span.kind === 'main' &&
+                      span.clip &&
+                      spans[spanIdx + 1]?.kind === 'main' &&
+                      spans[spanIdx + 1]?.clip &&
+                      canMergeMainClips(span.clip, spans[spanIdx + 1].clip!) && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (mergeAdjacentMainClips(span.clip!.id)) {
+                              showToast('success', bi('已无损合并相邻切口', 'Merged contiguous clips'));
+                            }
+                          }}
+                          style={{ left: seamPx - 9 }}
+                          title={bi('合并相邻连续同源切口（保留关键帧）', 'Merge contiguous clips from same source')}
+                          className="absolute top-1 z-25 w-[18px] h-[18px] rounded-full flex items-center justify-center bg-emerald-600 hover:bg-emerald-500 border border-emerald-200 text-white shadow-md transition hover:scale-110"
+                        >
+                          <Merge className="w-2.5 h-2.5" />
+                        </button>
+                      )}
 
                     {/* 页间转场快捷徽章按钮 */}
                     {hasNext && (

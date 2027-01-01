@@ -225,6 +225,20 @@ export function RecordStudioModal({
   }, [status]);
   const [countdownSec, setCountdownSec] = useState(3);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [stallWarning, setStallWarning] = useState(false);
+  const lastChunkAtRef = useRef<number>(0);
+  useEffect(() => {
+    if (status !== 'recording') {
+      setStallWarning(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (lastChunkAtRef.current > 0 && performance.now() - lastChunkAtRef.current > 4500) {
+        setStallWarning(true);
+      }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [status]);
   const accumulatedMsRef = useRef(0);
   const segmentStartMsRef = useRef(0);
   const hotkeyRegisteredRef = useRef({ pause: false, stop: false });
@@ -826,6 +840,8 @@ export function RecordStudioModal({
         mic: Promise.resolve(),
       };
       chunkCountsRef.current = { screen: 0, cam: 0, mic: 0 };
+      lastChunkAtRef.current = performance.now();
+      setStallWarning(false);
 
       const videoMime = pickSupportedMime('video');
       const audioMime = pickSupportedMime('audio');
@@ -851,6 +867,8 @@ export function RecordStudioModal({
           const sid = sessionIdRef.current;
           const blob = ev.data;
           chunkCountsRef.current[name] += 1;
+          lastChunkAtRef.current = performance.now();
+          setStallWarning(false);
           writeChainsRef.current[name] = writeChainsRef.current[name]
             .then(async () => {
               const buf = await blob.arrayBuffer();
@@ -1281,6 +1299,11 @@ export function RecordStudioModal({
                   <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[11px] font-medium tabular-nums">
                     <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                     REC {formatTimer(elapsedSec)}
+                  </span>
+                )}
+                {status === 'recording' && stallWarning && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-medium">
+                    {bi('疑似掉帧/卡顿', 'Frame drop / stall')}
                   </span>
                 )}
                 {status === 'paused' && (

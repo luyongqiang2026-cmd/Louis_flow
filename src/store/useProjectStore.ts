@@ -7,7 +7,12 @@ import {
   splitAudioClipAt,
 } from '../lib/alignment';
 import { planAutoZoomKeyframes } from '../lib/autoZoom';
+import {
+  getDefaultRecordPresetId,
+  resolveScenePresetStyleById,
+} from '../lib/canvasPresets';
 import { audioClipDuration, buildMainSpans, computeTotalDurationMs, uid } from '../lib/time';
+import { canMergeMainClips, mergeTwoMainClips } from '../lib/timelineUtils';
 import type {
   AnnotationClip,
   AnnotationKind,
@@ -309,6 +314,10 @@ interface EditorState {
 
   // 素材库单页原位热替换（保留引用该素材的所有主轨/覆盖轨/封面的时长、转场、放大关键帧与关联配音）
   replaceAssetInProject: (oldAssetId: string, newAsset: Asset) => void;
+  // 合并相邻连续同源主轨切口
+  mergeAdjacentMainClips: (leftClipId: string) => boolean;
+  // 在播放头处插入定格帧静态片段（若位于片段内部则自动切开并插入）
+  insertFreezeFrameAtPlayhead: (asset: Asset, durationMs?: number) => void;
 
   // 时间轴打点/范围标记（M 点标记 / Shift+M 范围标记 + 一键按标记对齐主轨翻页）
   addMarkerAtPlayhead: (label?: string) => void;
@@ -1683,8 +1692,16 @@ export const useProjectStore = create<EditorState>((set, get) => ({
           });
         }
 
+        const defaultPresetStyle =
+          !p.meta.canvasStyle && p.timeline.mainTrack.length === 0
+            ? resolveScenePresetStyleById(getDefaultRecordPresetId())
+            : null;
+
         return {
           ...p,
+          meta: defaultPresetStyle
+            ? { ...p.meta, canvasStyle: defaultPresetStyle }
+            : p.meta,
           assets: [...p.assets, ...newAssets],
           timeline: {
             ...p.timeline,
@@ -1822,11 +1839,105 @@ export const useProjectStore = create<EditorState>((set, get) => ({
                 slideText: a.slideText,
                 slideNotes: a.slideNotes,
                 sourceDeckId: a.sourceDeckId,
+                htmlMeta: newAsset.htmlMeta ?? a.htmlMeta,
               }
             : a
         ),
       }))
     ),
+
+  mergeAdjacentMainClips: (leftClipId) => {
+    const state = get();
+    const track = state.project.timeline.mainTrack;
+    const idx = track.findIndex((c) => c.id === leftClipId);
+    if (idx < 0 || idx >= track.length - 1) return false;
+    const left = track[idx];
+    const right = track[idx + 1];
+    if (!canMergeMainClips(left, right)) return false;
+    const merged = mergeTwoMainClips(left, right);
+    set((s) => ({
+      ...commitProject(s, (p) => {
+        const next = [...p.timeline.mainTrack];
+        const i = next.findIndex((c) => c.id === leftClipId);
+        if (i < 0 || i >= next.length - 1) return p;
+        next.splice(i, 2, merged);
+        return {
+          ...p,
+          timeline: { ...p.timeline, mainTrack: next },
+        };
+      }),
+      selection: { kind: 'main', id: merged.id },
+    }));
+    return true;
+  },
+
+  insertFreezeFrameAtPlayhead: (asset, durationMs = 2000) =>
+    set((s) => {
+      const dur = Math.max(400, Math.round(durationMs));
+      const spans = buildMainSpans(s.project.cover, s.project.timeline.mainTrack);
+      const freezeId = uid('freeze');
+      const freezeClip: MainClip = {
+        id: freezeId,
+        assetId: asset.id,
+        label: asset.name || '定格帧',
+        clipType: 'slide',
+        durationMs: dur,
+        trimInMs: 0,
+        trimOutMs: dur,
+        transitionOut: { type: 'none', durationMs: 0 },
+        motion: 'none',
+      };
+      const t = s.playheadMs;
+      const activeSpan = spans.find((sp) => sp.kind === 'main' && t > sp.startMs + 80 && t < sp.endMs - 80);
+
+      const updated = commitProject(s, (p) => {
+        const nextTrack = [...p.timeline.mainTrack];
+        if (activeSpan && activeSpan.clip) {
+          const i = nextTrack.findIndex((c) => c.id === activeSpan.clip!.id);
+          if (i >= 0) {
+            const orig = nextTrack[i];
+            const splitOffset = Math.round(t - activeSpan.startMs);
+            const speed = orig.speed ?? 1;
+            const srcSplit = Math.round(orig.trimInMs + splitOffset * speed);
+            const leftPart: MainClip = {
+              ...orig,
+              durationMs: splitOffset,
+              trimOutMs: Math.max(orig.trimInMs + 80, srcSplit),
+              transitionOut: { type: 'none', durationMs: 0 },
+            };
+            const rightPart: MainClip = {
+              ...orig,
+              id: uid('main'),
+              durationMs: Math.max(200, orig.durationMs - splitOffset),
+              trimInMs: Math.max(orig.trimInMs + 80, srcSplit),
+            };
+            nextTrack.splice(i, 1, leftPart, freezeClip, rightPart);
+          } else {
+            nextTrack.push(freezeClip);
+          }
+        } else {
+          // 在播放头所在缝隙处插入
+          let insertIdx = nextTrack.length;
+          for (const sp of spans) {
+            if (sp.kind === 'main' && t <= sp.startMs + 80) {
+              insertIdx = nextTrack.findIndex((c) => c.id === sp.clip?.id);
+              break;
+            }
+          }
+          if (insertIdx < 0) insertIdx = nextTrack.length;
+          nextTrack.splice(insertIdx, 0, freezeClip);
+        }
+        return {
+          ...p,
+          assets: [...p.assets, asset],
+          timeline: { ...p.timeline, mainTrack: nextTrack },
+        };
+      });
+      return {
+        ...updated,
+        selection: { kind: 'main', id: freezeId },
+      };
+    }),
 
   addMarkerAtPlayhead: (label) =>
     set((s) => {

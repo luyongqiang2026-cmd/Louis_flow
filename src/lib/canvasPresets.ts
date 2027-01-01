@@ -17,10 +17,25 @@ export const DEFAULT_CANVAS_STYLE: CanvasStyleConfig = {
   frameStyle: 'none',
   frameTitle: null,
   cursorStyle: 'hidden',
+  cursorSize: 1.0,
+  cursorSmoothing: 0.32,
   clickRipple: false,
+  clickSfx: false,
+  clickSfxVariant: 'crisp',
+  clickSfxVolume: 0.7,
+  keySfx: false,
+  keySfxVariant: 'laptop',
+  keySfxVolume: 0.55,
+  zoomSfx: false,
+  zoomSfxVariant: 'whoosh',
+  zoomSfxVolume: 0.45,
+  depthOfField: 0,
   motionBlur: false,
   tiltX: 0,
   tiltY: 0,
+  tiltZ: 0,
+  perspectiveDepth: 1200,
+  screen3dPreset: 'none',
 };
 
 export interface CanvasScenePreset {
@@ -163,6 +178,25 @@ export const CANVAS_SCENE_PRESETS: CanvasScenePreset[] = [
   },
 ];
 
+export interface Screen3dPresetItem {
+  id: NonNullable<CanvasStyleConfig['screen3dPreset']>;
+  zh: string;
+  en: string;
+  tiltX: number;
+  tiltY: number;
+  tiltZ: number;
+  perspectiveDepth: number;
+}
+
+export const SCREEN_3D_PRESETS: Screen3dPresetItem[] = [
+  { id: 'none', zh: '平直', en: 'Flat', tiltX: 0, tiltY: 0, tiltZ: 0, perspectiveDepth: 1200 },
+  { id: 'leftFloat', zh: '左倾', en: 'Left', tiltX: 8, tiltY: 3, tiltZ: -1.5, perspectiveDepth: 1150 },
+  { id: 'rightFloat', zh: '右倾', en: 'Right', tiltX: -8, tiltY: 3, tiltZ: 1.5, perspectiveDepth: 1150 },
+  { id: 'topShowcase', zh: '俯视', en: 'Top', tiltX: 0, tiltY: 9, tiltZ: 0, perspectiveDepth: 1000 },
+  { id: 'cinema', zh: '影院', en: 'Cinema', tiltX: 10, tiltY: -4, tiltZ: -2, perspectiveDepth: 920 },
+  { id: 'breath', zh: '呼吸', en: 'Breath', tiltX: 5, tiltY: 3, tiltZ: 0, perspectiveDepth: 1200 },
+];
+
 export function resolveCanvasStyle(style?: CanvasStyleConfig | null): CanvasStyleConfig {
   if (!style) return DEFAULT_CANVAS_STYLE;
   return {
@@ -171,10 +205,106 @@ export function resolveCanvasStyle(style?: CanvasStyleConfig | null): CanvasStyl
     padding: Math.max(0, Math.min(0.16, style.padding ?? 0)),
     cornerRadius: Math.max(0, Math.min(48, Math.round(style.cornerRadius ?? 0))),
     shadowOpacity: Math.max(0, Math.min(1, style.shadowOpacity ?? 0.45)),
+    cursorSize: Math.max(0.7, Math.min(2.2, style.cursorSize ?? 1.0)),
+    cursorSmoothing: Math.max(0.08, Math.min(0.85, style.cursorSmoothing ?? 0.32)),
+    clickSfxVariant: style.clickSfxVariant ?? 'crisp',
+    clickSfxVolume: Math.max(0, Math.min(1, style.clickSfxVolume ?? 0.7)),
+    keySfxVariant: style.keySfxVariant ?? 'laptop',
+    keySfxVolume: Math.max(0, Math.min(1, style.keySfxVolume ?? 0.55)),
+    zoomSfx: Boolean(style.zoomSfx),
+    zoomSfxVariant: style.zoomSfxVariant ?? 'whoosh',
+    zoomSfxVolume: Math.max(0, Math.min(1, style.zoomSfxVolume ?? 0.45)),
+    depthOfField: Math.max(0, Math.min(1, style.depthOfField ?? 0)),
     tiltX: Math.max(-12, Math.min(12, style.tiltX ?? 0)),
     tiltY: Math.max(-12, Math.min(12, style.tiltY ?? 0)),
+    tiltZ: Math.max(-15, Math.min(15, style.tiltZ ?? 0)),
+    perspectiveDepth: Math.max(600, Math.min(2000, style.perspectiveDepth ?? 1200)),
+    screen3dPreset: style.screen3dPreset ?? 'none',
     motionBlur: Boolean(style.motionBlur),
   };
+}
+
+export interface CustomScenePreset {
+  id: string;
+  name: string;
+  style: CanvasStyleConfig;
+  createdAt: string;
+}
+
+const CUSTOM_SCENE_PRESETS_KEY = 'louisflow.customScenePresets.v1';
+const DEFAULT_RECORD_PRESET_KEY = 'louisflow.defaultRecordScenePreset.v1';
+
+export function loadCustomScenePresets(): CustomScenePreset[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_SCENE_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is CustomScenePreset => Boolean(item && item.id && item.name && item.style))
+      .map((item) => ({ ...item, style: resolveCanvasStyle(item.style) }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomScenePreset(name: string, style: CanvasStyleConfig): CustomScenePreset[] {
+  const trimmed = name.trim().slice(0, 32) || '自定义预设';
+  const next: CustomScenePreset = {
+    id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: trimmed,
+    style: resolveCanvasStyle(style),
+    createdAt: new Date().toISOString(),
+  };
+  const list = [next, ...loadCustomScenePresets()].slice(0, 20);
+  try {
+    localStorage.setItem(CUSTOM_SCENE_PRESETS_KEY, JSON.stringify(list));
+  } catch {
+    // 忽略 storage 限制
+  }
+  return list;
+}
+
+export function deleteCustomScenePreset(id: string): CustomScenePreset[] {
+  const list = loadCustomScenePresets().filter((item) => item.id !== id);
+  try {
+    localStorage.setItem(CUSTOM_SCENE_PRESETS_KEY, JSON.stringify(list));
+    if (getDefaultRecordPresetId() === id) {
+      setDefaultRecordPresetId(null);
+    }
+  } catch {
+    // 忽略 storage 限制
+  }
+  return list;
+}
+
+export function getDefaultRecordPresetId(): string | null {
+  try {
+    return localStorage.getItem(DEFAULT_RECORD_PRESET_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setDefaultRecordPresetId(id: string | null): void {
+  try {
+    if (!id) {
+      localStorage.removeItem(DEFAULT_RECORD_PRESET_KEY);
+    } else {
+      localStorage.setItem(DEFAULT_RECORD_PRESET_KEY, id);
+    }
+  } catch {
+    // 忽略 storage 限制
+  }
+}
+
+export function resolveScenePresetStyleById(id: string | null): CanvasStyleConfig | null {
+  if (!id) return null;
+  const builtin = CANVAS_SCENE_PRESETS.find((p) => p.id === id);
+  if (builtin) return resolveCanvasStyle(builtin.style);
+  const custom = loadCustomScenePresets().find((p) => p.id === id);
+  if (custom) return resolveCanvasStyle(custom.style);
+  return null;
 }
 
 export function hasCanvasFraming(style?: CanvasStyleConfig | null): boolean {

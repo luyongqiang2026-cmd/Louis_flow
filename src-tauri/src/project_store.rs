@@ -127,6 +127,7 @@ pub fn import_image_files(paths: Vec<String>) -> AppResult<Vec<Asset>> {
             slide_text: None,
             slide_notes: None,
             source_deck_id: None,
+            html_meta: None,
         });
     }
     Ok(assets)
@@ -159,6 +160,7 @@ pub fn import_video_files(paths: Vec<String>) -> AppResult<Vec<Asset>> {
             slide_text: None,
             slide_notes: None,
             source_deck_id: None,
+            html_meta: None,
         });
     }
     Ok(assets)

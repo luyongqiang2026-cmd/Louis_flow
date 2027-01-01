@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Check,
   CircleDot,
+  Clock,
   Contrast,
   Download,
   FilePlus2,
@@ -36,6 +37,7 @@ import { useProjectStore } from '../store/useProjectStore';
 
 interface TopToolbarProps {
   onOpenProject: () => void;
+  onOpenRecent?: () => void;
   onSaveProject: () => void;
   onPackageProject: () => void;
   onOpenTemplates: () => void;
@@ -48,6 +50,7 @@ interface TopToolbarProps {
 
 export function TopToolbar({
   onOpenProject,
+  onOpenRecent,
   onSaveProject,
   onPackageProject,
   onOpenTemplates,
@@ -271,6 +274,16 @@ export function TopToolbar({
           <FolderOpen className="w-3.5 h-3.5" />
           <span className="hidden md:inline">{bi('打开', 'Open')}</span>
         </button>
+        {onOpenRecent && (
+          <button
+            onClick={onOpenRecent}
+            className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+            title={bi('最近打开的工程', 'Recent Projects')}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">{bi('最近', 'Recent')}</span>
+          </button>
+        )}
         <button
           onClick={onSaveProject}
           className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"

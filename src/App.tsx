@@ -44,9 +44,16 @@ const TemplateModal = lazy(() =>
 const TitleCardModal = lazy(() =>
   import('./components/TitleCardModal').then((m) => ({ default: m.TitleCardModal }))
 );
+const HtmlMotionModal = lazy(() =>
+  import('./components/HtmlMotionModal').then((m) => ({ default: m.HtmlMotionModal }))
+);
+const RecentProjectsModal = lazy(() =>
+  import('./components/RecentProjectsModal').then((m) => ({ default: m.RecentProjectsModal }))
+);
 const TtsStudioModal = lazy(() =>
   import('./components/TtsStudioModal').then((m) => ({ default: m.TtsStudioModal }))
 );
+import { recordRecentProject } from './components/RecentProjectsModal';
 import { useI18n } from './lib/i18n';
 import { loadCustomShortcuts, matchesShortcut } from './lib/shortcuts';
 import {
@@ -57,8 +64,9 @@ import {
   pickProjectOpenPath,
   pickProjectSavePath,
 } from './lib/tauri';
+import { buildMainSpans } from './lib/time';
 import { useProjectStore } from './store/useProjectStore';
-import type { Project } from './types/project';
+import type { Asset, Project } from './types/project';
 
 const AUTOSAVE_KEY = 'louisflow_autosave_v1';
 
@@ -84,6 +92,9 @@ export default function App() {
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [titleCardOpen, setTitleCardOpen] = useState(false);
+  const [htmlMotionOpen, setHtmlMotionOpen] = useState(false);
+  const [editingHtmlAsset, setEditingHtmlAsset] = useState<Asset | null>(null);
+  const [recentOpen, setRecentOpen] = useState(false);
   const [widgetsOpen, setWidgetsOpen] = useState(false);
   const [pasteAttributesOpen, setPasteAttributesOpen] = useState(false);
   const [aiCommandOpen, setAiCommandOpen] = useState(false);
@@ -284,6 +295,7 @@ export default function App() {
       }
       const proj = await backend.loadProject(path);
       loadProject(proj, path);
+      recordRecentProject(path, proj.meta.name);
       checkMissingAssets(proj);
       showToast('success', bi(`已打开工程「${proj.meta.name}」`, `Opened project: ${proj.meta.name}`));
     } catch (err) {
@@ -300,6 +312,7 @@ export default function App() {
       if (!targetPath) return;
       const saved = await backend.saveProject(state.project, targetPath);
       markSaved(saved);
+      recordRecentProject(saved, state.project.meta.name);
       // 正式保存成功后清理崩溃恢复快照（后端 JSON + 旧版 localStorage）
       backend.clearAutosave().catch(() => {});
       try { localStorage.removeItem(AUTOSAVE_KEY); } catch {}
@@ -471,6 +484,19 @@ export default function App() {
         e.preventDefault();
         s.addMarkerAtPlayhead();
         s.showToast('info', bi('已在当前指针处添加标记点', 'Timeline marker added'));
+      } else if (e.altKey && !mod && key === 'x') {
+        const sel = s.selection;
+        if (sel.kind === 'main') {
+          const spans = buildMainSpans(s.project.cover, s.project.timeline.mainTrack);
+          const sp = spans.find((item) => item.kind === 'main' && item.id === sel.id);
+          if (sp) {
+            e.preventDefault();
+            s.setExportRangeIn(sp.startMs);
+            s.setExportRangeOut(sp.endMs);
+            setExportOpen(true);
+            s.showToast('info', bi('已将导出区间锁定到选中片段', 'Export range locked to selected clip'));
+          }
+        }
       } else if (!mod && (e.key === '?' || (e.shiftKey && e.key === '/'))) {
         e.preventDefault();
         setShortcutsOpen((prev) => !prev);
@@ -608,6 +634,7 @@ export default function App() {
     <div className="h-screen w-screen flex flex-col bg-[#111113] text-zinc-200 overflow-hidden">
       <TopToolbar
         onOpenProject={handleOpenProject}
+        onOpenRecent={() => setRecentOpen(true)}
         onSaveProject={handleSaveProject}
         onPackageProject={handlePackageProject}
         onOpenTemplates={() => setTemplatesOpen(true)}
@@ -689,6 +716,14 @@ export default function App() {
           onOpenCueStudio={() => setCueStudioOpen(true)}
           onOpenTtsStudio={() => setTtsOpen(true)}
           onOpenTitleCard={() => setTitleCardOpen(true)}
+          onOpenHtmlMotion={() => {
+            setEditingHtmlAsset(null);
+            setHtmlMotionOpen(true);
+          }}
+          onEditHtmlAsset={(asset) => {
+            setEditingHtmlAsset(asset);
+            setHtmlMotionOpen(true);
+          }}
           onOpenWidgets={() => setWidgetsOpen(true)}
         />
         <PreviewCanvas />
@@ -696,6 +731,10 @@ export default function App() {
           onOpenFaceSwapSettings={() => {
             setSettingsTab('faceswap');
             setSettingsOpen(true);
+          }}
+          onEditHtmlAsset={(asset) => {
+            setEditingHtmlAsset(asset);
+            setHtmlMotionOpen(true);
           }}
         />
       </main>
@@ -772,6 +811,22 @@ export default function App() {
           <TitleCardModal
             open={titleCardOpen}
             onClose={() => setTitleCardOpen(false)}
+          />
+        )}
+        {htmlMotionOpen && (
+          <HtmlMotionModal
+            open={htmlMotionOpen}
+            editingAsset={editingHtmlAsset}
+            onClose={() => {
+              setHtmlMotionOpen(false);
+              setEditingHtmlAsset(null);
+            }}
+          />
+        )}
+        {recentOpen && (
+          <RecentProjectsModal
+            open={recentOpen}
+            onClose={() => setRecentOpen(false)}
           />
         )}
         {widgetsOpen && (

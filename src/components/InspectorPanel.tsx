@@ -5,7 +5,6 @@ import {
   FileUp,
   Focus,
   Gauge,
-  Image as ImageIcon,
   Layers,
   Link2,
   Loader2,
@@ -19,8 +18,19 @@ import {
   VolumeX,
 } from 'lucide-react';
 
-import { CANVAS_SCENE_PRESETS, resolveCanvasStyle } from '../lib/canvasPresets';
+import {
+  CANVAS_SCENE_PRESETS,
+  SCREEN_3D_PRESETS,
+  deleteCustomScenePreset,
+  getDefaultRecordPresetId,
+  loadCustomScenePresets,
+  resolveCanvasStyle,
+  saveCustomScenePreset,
+  setDefaultRecordPresetId,
+  type CustomScenePreset,
+} from '../lib/canvasPresets';
 import { MOTION_LABELS_I18N, TRANSITION_LABELS_I18N, useI18n } from '../lib/i18n';
+import { playSfxPreview } from '../lib/sfxPreview';
 import {
   backend,
   isTauriRuntime,
@@ -36,6 +46,7 @@ import {
   MOTION_LABELS,
   TRANSITION_LABELS,
   type AspectRatio,
+  type Asset,
   type FaceSwapHardwareReport,
   type FocusZoomKeyframe,
   type MotionPreset,
@@ -50,27 +61,35 @@ const AutoChapterCoverModal = lazy(() =>
 
 interface InspectorPanelProps {
   onOpenFaceSwapSettings?: () => void;
+  onEditHtmlAsset?: (asset: Asset) => void;
 }
 
 /**
  * 右侧上下文属性检查器面板
- * 根据当前选中的对象（主轨片段 / 音频片段 / 标注打码 / 字幕 / 封面片头 / 全局工程规格）动态展示对应的精细编辑参数，
+ * 根据当前选中的对象（主轨片段 / 音频片段 / 标注打码 / 字幕 / 全局工程规格）动态展示对应的精细编辑参数，
  * 支持片段倍速、录屏局部放大聚焦关键帧、人声降噪与响度标准化、一键剪气口、双语字幕与离线照片换脸。
  *
  * @author luyongqiang
  * @date 2026-12-20
  */
-export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps = {}) {
+export function InspectorPanel({
+  onOpenFaceSwapSettings,
+  onEditHtmlAsset,
+}: InspectorPanelProps = {}) {
   const { bi, locale } = useI18n();
   const [autoChapterOpen, setAutoChapterOpen] = useState(false);
+  const [ripplePreviewId, setRipplePreviewId] = useState(0);
+  const [customPresets, setCustomPresets] = useState<CustomScenePreset[]>(() =>
+    loadCustomScenePresets()
+  );
+  const [defaultPresetId, setDefaultPresetId] = useState<string | null>(() =>
+    getDefaultRecordPresetId()
+  );
   const project = useProjectStore((s) => s.project);
   const selection = useProjectStore((s) => s.selection);
   const playheadMs = useProjectStore((s) => s.playheadMs);
   const updateMeta = useProjectStore((s) => s.updateMeta);
   const setAspectRatioPreset = useProjectStore((s) => s.setAspectRatioPreset);
-  const setCoverAsset = useProjectStore((s) => s.setCoverAsset);
-  const updateCover = useProjectStore((s) => s.updateCover);
-  const removeCover = useProjectStore((s) => s.removeCover);
   const updateMainClip = useProjectStore((s) => s.updateMainClip);
   const applyTransitionToAllMainClips = useProjectStore((s) => s.applyTransitionToAllMainClips);
   const deleteMainClip = useProjectStore((s) => s.deleteMainClip);
@@ -146,10 +165,6 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
     : undefined;
   const selectedOverlayAsset = selectedOverlay
     ? project.assets.find((a) => a.id === selectedOverlay.assetId)
-    : undefined;
-
-  const coverAsset = project.cover.assetId
-    ? project.assets.find((a) => a.id === project.cover.assetId)
     : undefined;
 
   const handleRunOfflineFaceSwap = async (kind: 'main' | 'overlay', clipId: string, videoPath: string) => {
@@ -264,20 +279,6 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
         </div>
       </div>
     );
-  };
-
-  const handlePickCoverImage = async () => {
-    try {
-      const paths = await pickImageFiles(false);
-      if (paths.length === 0) return;
-      const [asset] = await backend.importImages(paths);
-      if (asset) {
-        setCoverAsset(asset);
-        showToast('success', bi('已更新首页封面图片', 'Cover image updated'));
-      }
-    } catch (err) {
-      showToast('error', bi(`设置封面失败：${String(err)}`, `Failed to set cover: ${String(err)}`));
-    }
   };
 
   return (
@@ -489,6 +490,201 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   );
                 })}
               </div>
+            </div>
+
+            {/* HTML 卡片二次编辑入口 */}
+            {(() => {
+              const mainAsset = project.assets.find((a) => a.id === selectedMain.assetId);
+              if (!mainAsset?.htmlMeta || !onEditHtmlAsset) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => onEditHtmlAsset(mainAsset)}
+                  className="w-full py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 text-[11px] font-medium transition"
+                >
+                  {bi('重新编辑此 HTML 素材卡片', 'Re-edit HTML Card')}
+                </button>
+              );
+            })()}
+
+            {/* 单片段级 3D 屏幕倾斜覆盖 */}
+            <div className="p-2.5 rounded-lg bg-[#131315] border border-[#252529] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-zinc-200">
+                  {bi('片段 3D 覆盖', 'Clip 3D Override')}
+                </span>
+                {selectedMain.screen3d ? (
+                  <button
+                    type="button"
+                    onClick={() => updateMainClip(selectedMain.id, { screen3d: null })}
+                    className="text-[10px] text-zinc-400 hover:text-rose-300"
+                  >
+                    {bi('跟随全局', 'Use Global')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateMainClip(selectedMain.id, {
+                        screen3d: {
+                          tiltX: 6,
+                          tiltY: 3,
+                          tiltZ: 0,
+                          perspectiveDepth: 1150,
+                          preset: 'leftFloat',
+                          easing: 'easeOut',
+                        },
+                      })
+                    }
+                    className="text-[10px] text-indigo-300 hover:text-indigo-200"
+                  >
+                    {bi('启用覆盖', 'Override')}
+                  </button>
+                )}
+              </div>
+              {selectedMain.screen3d && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-1">
+                    {SCREEN_3D_PRESETS.map((p) => {
+                      const active = (selectedMain.screen3d?.preset ?? 'none') === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            updateMainClip(selectedMain.id, {
+                              screen3d: {
+                                ...selectedMain.screen3d!,
+                                preset: p.id,
+                                tiltX: p.tiltX,
+                                tiltY: p.tiltY,
+                                tiltZ: p.tiltZ,
+                                perspectiveDepth: p.perspectiveDepth,
+                              },
+                            })
+                          }
+                          className={`py-0.5 rounded border text-[10px] ${
+                            active
+                              ? 'bg-indigo-500/20 border-indigo-400/70 text-indigo-100'
+                              : 'bg-[#111113] border-[#292930] text-zinc-400'
+                          }`}
+                        >
+                          {bi(p.zh, p.en)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400">
+                    <span>{bi('缓动曲线', 'Easing')}</span>
+                    <select
+                      value={selectedMain.screen3d.easing ?? 'easeOut'}
+                      onChange={(e) =>
+                        updateMainClip(selectedMain.id, {
+                          screen3d: {
+                            ...selectedMain.screen3d!,
+                            easing: e.target.value as 'linear' | 'easeOut' | 'spring',
+                          },
+                        })
+                      }
+                      className="bg-[#111113] border border-[#2e2e34] rounded px-1.5 py-0.5 text-[10px] text-zinc-200 outline-none"
+                    >
+                      <option value="easeOut">{bi('柔和减速', 'Ease Out')}</option>
+                      <option value="spring">{bi('弹性弹簧', 'Spring')}</option>
+                      <option value="linear">{bi('匀速线性', 'Linear')}</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[10px] text-zinc-400">
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>X</span>
+                        <span className="tabular-nums">{selectedMain.screen3d.tiltX}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-12}
+                        max={12}
+                        step={0.5}
+                        value={selectedMain.screen3d.tiltX}
+                        onChange={(e) =>
+                          updateMainClip(selectedMain.id, {
+                            screen3d: {
+                              ...selectedMain.screen3d!,
+                              tiltX: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="w-full accent-indigo-400"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>Y</span>
+                        <span className="tabular-nums">{selectedMain.screen3d.tiltY}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-12}
+                        max={12}
+                        step={0.5}
+                        value={selectedMain.screen3d.tiltY}
+                        onChange={(e) =>
+                          updateMainClip(selectedMain.id, {
+                            screen3d: {
+                              ...selectedMain.screen3d!,
+                              tiltY: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="w-full accent-indigo-400"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>Z</span>
+                        <span className="tabular-nums">{selectedMain.screen3d.tiltZ}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-15}
+                        max={15}
+                        step={0.5}
+                        value={selectedMain.screen3d.tiltZ}
+                        onChange={(e) =>
+                          updateMainClip(selectedMain.id, {
+                            screen3d: {
+                              ...selectedMain.screen3d!,
+                              tiltZ: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="w-full accent-indigo-400"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>{bi('透视', 'Depth')}</span>
+                        <span className="tabular-nums">{selectedMain.screen3d.perspectiveDepth}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={600}
+                        max={2000}
+                        step={50}
+                        value={selectedMain.screen3d.perspectiveDepth}
+                        onChange={(e) =>
+                          updateMainClip(selectedMain.id, {
+                            screen3d: {
+                              ...selectedMain.screen3d!,
+                              perspectiveDepth: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="w-full accent-indigo-400"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 录屏局部放大聚焦关键帧 */}
@@ -919,6 +1115,54 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   <option value={-16}>{bi('-16 LUFS（播客 / B站 / 课程推荐）', '-16 LUFS (Podcast / Course)')}</option>
                   <option value={-14}>{bi('-14 LUFS（抖音 / YouTube 推荐）', '-14 LUFS (YouTube / Shorts)')}</option>
                 </select>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                  <span>{bi('音画同步微调', 'A/V Sync Offset')}</span>
+                  <span className="tabular-nums text-zinc-200">
+                    {(selectedAudio.syncOffsetMs ?? 0) > 0
+                      ? `+${selectedAudio.syncOffsetMs}ms`
+                      : `${selectedAudio.syncOffsetMs ?? 0}ms`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateAudioClip(selectedAudioTrack, selectedAudio.id, {
+                        syncOffsetMs: Math.max(-500, (selectedAudio.syncOffsetMs ?? 0) - 33),
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded bg-[#1a1a1f] border border-[#2c2c34] text-[10px] text-zinc-300 hover:text-white"
+                  >
+                    -33ms
+                  </button>
+                  <input
+                    type="range"
+                    min={-500}
+                    max={500}
+                    step={5}
+                    value={selectedAudio.syncOffsetMs ?? 0}
+                    onChange={(e) =>
+                      updateAudioClip(selectedAudioTrack, selectedAudio.id, {
+                        syncOffsetMs: Number(e.target.value),
+                      })
+                    }
+                    className="flex-1 accent-indigo-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateAudioClip(selectedAudioTrack, selectedAudio.id, {
+                        syncOffsetMs: Math.min(500, (selectedAudio.syncOffsetMs ?? 0) + 33),
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded bg-[#1a1a1f] border border-[#2c2c34] text-[10px] text-zinc-300 hover:text-white"
+                  >
+                    +33ms
+                  </button>
+                </div>
               </div>
 
               {selectedAudioTrack === 'voice' && selectedAudioAsset && (
@@ -1795,6 +2039,64 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
               </div>
             </div>
 
+            {selectedOverlayAsset?.htmlMeta && onEditHtmlAsset && (
+              <button
+                type="button"
+                onClick={() => onEditHtmlAsset(selectedOverlayAsset)}
+                className="w-full py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/40 text-sky-200 text-[11px] font-medium transition"
+              >
+                {bi('重新编辑此 HTML 素材卡片', 'Re-edit HTML Card')}
+              </button>
+            )}
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                <span>{bi('音画同步微调', 'A/V Sync Offset')}</span>
+                <span className="tabular-nums text-zinc-200">
+                  {(selectedOverlay.syncOffsetMs ?? 0) > 0
+                    ? `+${selectedOverlay.syncOffsetMs}ms`
+                    : `${selectedOverlay.syncOffsetMs ?? 0}ms`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateOverlayClip(selectedOverlay.id, {
+                      syncOffsetMs: Math.max(-500, (selectedOverlay.syncOffsetMs ?? 0) - 33),
+                    })
+                  }
+                  className="px-1.5 py-0.5 rounded bg-[#1a1a1f] border border-[#2c2c34] text-[10px] text-zinc-300 hover:text-white"
+                >
+                  -33ms
+                </button>
+                <input
+                  type="range"
+                  min={-500}
+                  max={500}
+                  step={5}
+                  value={selectedOverlay.syncOffsetMs ?? 0}
+                  onChange={(e) =>
+                    updateOverlayClip(selectedOverlay.id, {
+                      syncOffsetMs: Number(e.target.value),
+                    })
+                  }
+                  className="flex-1 accent-indigo-400"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateOverlayClip(selectedOverlay.id, {
+                      syncOffsetMs: Math.min(500, (selectedOverlay.syncOffsetMs ?? 0) + 33),
+                    })
+                  }
+                  className="px-1.5 py-0.5 rounded bg-[#1a1a1f] border border-[#2c2c34] text-[10px] text-zinc-300 hover:text-white"
+                >
+                  +33ms
+                </button>
+              </div>
+            </div>
+
             {selectedOverlayAsset?.kind === 'video' &&
               renderOfflineFaceSwapCard('overlay', selectedOverlay.id, selectedOverlayAsset.path)}
 
@@ -1815,113 +2117,9 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
           </>
         )}
 
-        {/* 选中封面或未选中片段 -> 展示封面与工程规格 */}
+        {/* 未选中片段 -> 展示工程规格 */}
         {!selectedMain && !selectedAudio && !selectedSubtitle && !selectedOverlay && (
           <>
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="text-[11px] font-semibold text-zinc-300">
-                  {bi('首页封面与片头', 'Cover & Intro')}
-                </div>
-                <button
-                  onClick={handlePickCoverImage}
-                  className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 transition"
-                >
-                  {coverAsset ? bi('更换封面', 'Replace') : bi('选择图片', 'Select')}
-                </button>
-              </div>
-              {coverAsset ? (
-                <>
-                  <div className="rounded-lg overflow-hidden border border-amber-500/35 bg-[#09090b]">
-                    <img
-                      src={toMediaUrl(coverAsset.path)}
-                      alt={bi('首页封面预览', 'Cover Preview')}
-                      className="w-full aspect-video object-contain bg-[#090b10]"
-                    />
-                    <div className="px-2 py-1 text-[10px] text-zinc-400 truncate border-t border-[#222733] bg-[#131315]">
-                      {coverAsset.name}
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-[11px] text-zinc-400">
-                      <span>{bi('片头停留时长', 'Intro Duration')}</span>
-                      <span className="tabular-nums text-zinc-300">
-                        {project.cover.introDurationMs === 0
-                          ? bi('0s（仅缩略图）', '0s (Thumbnail only)')
-                          : `${(project.cover.introDurationMs / 1000).toFixed(1)}s`}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={5000}
-                      step={250}
-                      value={project.cover.introDurationMs}
-                      onChange={(e) =>
-                        updateCover({ introDurationMs: Number(e.target.value) })
-                      }
-                      className="w-full"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[11px] text-zinc-400">
-                      {bi('封面进入正片转场', 'Intro Transition')}
-                    </label>
-                    <select
-                      value={project.cover.transition.type}
-                      onChange={(e) =>
-                        updateCover({
-                          transition: {
-                            ...project.cover.transition,
-                            type: e.target.value as TransitionType,
-                          },
-                        })
-                      }
-                      className="w-full bg-[#111113] border border-[#2e2e34] rounded-md px-2.5 py-1.5 text-xs outline-none"
-                    >
-                      {(Object.keys(TRANSITION_LABELS) as TransitionType[]).map((k) => (
-                        <option key={k} value={k}>
-                          {TRANSITION_LABELS_I18N[locale][k]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={project.cover.embedAsThumbnail}
-                      onChange={(e) =>
-                        updateCover({ embedAsThumbnail: e.target.checked })
-                      }
-                      className="rounded accent-zinc-200"
-                    />
-                    <span>{bi('同时嵌入 MP4 封面元数据', 'Embed as MP4 Thumbnail')}</span>
-                  </label>
-                  <button
-                    onClick={removeCover}
-                    className="w-full py-1.5 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-[11px] transition"
-                  >
-                    {bi('清除封面图片', 'Remove Cover')}
-                  </button>
-                </>
-              ) : (
-                <button
-                  onClick={handlePickCoverImage}
-                  className="w-full py-4 px-3 rounded-lg border border-dashed border-[#35353c] hover:border-amber-400/50 bg-[#0e1117] hover:bg-amber-500/5 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:text-amber-200 transition"
-                >
-                  <ImageIcon className="w-5 h-5 text-amber-300/80" />
-                  <span className="text-[11px] font-medium">
-                    {bi('点击设置首页封面图片', 'Set Cover Image')}
-                  </span>
-                  <span className="text-[10px] text-zinc-500">
-                    {bi('可作片头展示并嵌入 MP4 缩略图', 'Used as intro & MP4 thumbnail')}
-                  </span>
-                </button>
-              )}
-            </div>
-
-            <div className="h-px bg-[#252529]" />
-
             <div className="space-y-2.5">
               <div className="text-[11px] font-semibold text-zinc-300">
                 {bi('视频画幅规格', 'Video Canvas')}
@@ -2042,7 +2240,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                   className="w-full py-1.5 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/30 text-[11px] text-indigo-200 flex items-center justify-center gap-1.5 transition"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>{bi('AI 自动章节与智能封面', 'AI Auto Chapters & Cover')}</span>
+                  <span>{bi('AI 自动章节标记', 'AI Auto Chapters')}</span>
                 </button>
                 {autoChapterOpen && (
                   <Suspense fallback={null}>
@@ -2115,6 +2313,85 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                           </button>
                         );
                       })}
+                    </div>
+
+                    {/* 自定义场景预设与默认录制预设 */}
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-zinc-400">
+                          {bi('自定义预设 / 新录制默认', 'Custom & Default Preset')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const name = window.prompt(
+                              bi('输入自定义场景预设名称', 'Enter custom scene preset name'),
+                              bi('我的录屏风格', 'My Studio Preset')
+                            );
+                            if (!name) return;
+                            setCustomPresets(saveCustomScenePreset(name, cs));
+                            showToast('success', bi(`已保存预设「${name}」`, `Saved preset "${name}"`));
+                          }}
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-200 transition"
+                        >
+                          {bi('保存当前', 'Save Current')}
+                        </button>
+                      </div>
+                      {customPresets.length > 0 && (
+                        <div className="space-y-1">
+                          {customPresets.map((cp) => {
+                            const isPinned = defaultPresetId === cp.id;
+                            return (
+                              <div
+                                key={cp.id}
+                                className="flex items-center gap-1 px-2 py-1 rounded bg-[#131316] border border-[#2a2a31]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => updateMeta({ canvasStyle: { ...cp.style } })}
+                                  className="flex-1 text-left text-[10px] text-zinc-200 hover:text-white truncate"
+                                >
+                                  {cp.name}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextId = isPinned ? null : cp.id;
+                                    setDefaultRecordPresetId(nextId);
+                                    setDefaultPresetId(nextId);
+                                    showToast(
+                                      'info',
+                                      nextId
+                                        ? bi(`已设为新录制默认预设`, `Pinned as default for new recordings`)
+                                        : bi('已取消默认预设', 'Unpinned default preset')
+                                    );
+                                  }}
+                                  className={`px-1 py-0.5 rounded text-[9px] border ${
+                                    isPinned
+                                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                                      : 'border-[#2e2e36] text-zinc-400 hover:text-zinc-200'
+                                  }`}
+                                  title={bi('新录制完成后自动套用此预设', 'Auto-apply on new recordings')}
+                                >
+                                  {isPinned ? bi('默认', 'Def') : bi('设为默认', 'Pin')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = deleteCustomScenePreset(cp.id);
+                                    setCustomPresets(next);
+                                    if (defaultPresetId === cp.id) setDefaultPresetId(null);
+                                  }}
+                                  className="p-0.5 rounded text-zinc-500 hover:text-rose-300"
+                                  title={bi('删除预设', 'Delete preset')}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
@@ -2247,7 +2524,7 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                     <div className="h-px bg-[#252529]" />
 
                     <label className="space-y-1 block">
-                      <span className="text-[10px] text-zinc-400">{bi('平滑光标重绘（需录屏轨迹）', 'Smoothed Cursor Overlay')}</span>
+                      <span className="text-[10px] text-zinc-400">{bi('平滑光标样式（需录屏轨迹）', 'Cursor Style (recorded track)')}</span>
                       <select
                         value={cs.cursorStyle}
                         onChange={(e) =>
@@ -2256,10 +2533,52 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                         className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-[11px] outline-none"
                       >
                         <option value="hidden">{bi('隐藏（保留原录屏光标）', 'Off (keep raw cursor)')}</option>
-                        <option value="default">{bi('矢量平滑光标', 'Smooth Vector Cursor')}</option>
-                        <option value="highlight">{bi('高亮光圈光标', 'Spotlight Halo Cursor')}</option>
+                        <option value="auto">{bi('自动跟随录屏光标形态（Windows）', 'Auto (captured shape)')}</option>
+                        <option value="default">{bi('矢量箭头', 'Vector Arrow')}</option>
+                        <option value="highlight">{bi('高亮光圈箭头', 'Spotlight Halo Arrow')}</option>
+                        <option value="pointer">{bi('点击手势', 'Pointer Hand')}</option>
+                        <option value="ibeam">{bi('文本 I 型', 'Text I-Beam')}</option>
+                        <option value="crosshair">{bi('十字准星', 'Crosshair')}</option>
+                        <option value="touch">{bi('触控圆点', 'Touch Dot')}</option>
                       </select>
                     </label>
+
+                    {cs.cursorStyle !== 'hidden' && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-1">
+                          <div className="flex justify-between text-[10px] text-zinc-400">
+                            <span>{bi('光标大小', 'Cursor Size')}</span>
+                            <span className="tabular-nums">{(cs.cursorSize ?? 1).toFixed(1)}×</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.7}
+                            max={2.2}
+                            step={0.1}
+                            value={cs.cursorSize ?? 1}
+                            onChange={(e) => patchStyle({ cursorSize: Number(e.target.value) })}
+                            className="w-full accent-indigo-400"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <div className="flex justify-between text-[10px] text-zinc-400">
+                            <span>{bi('平滑度', 'Smoothing')}</span>
+                            <span className="tabular-nums">{Math.round((1 - (cs.cursorSmoothing ?? 0.32)) * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.08}
+                            max={0.85}
+                            step={0.02}
+                            value={0.93 - (cs.cursorSmoothing ?? 0.32)}
+                            onChange={(e) =>
+                              patchStyle({ cursorSmoothing: Number((0.93 - Number(e.target.value)).toFixed(2)) })
+                            }
+                            className="w-full accent-indigo-400"
+                          />
+                        </label>
+                      </div>
+                    )}
 
                     <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer select-none">
                       <span>{bi('点击波纹扩散动画', 'Click Ripple Feedback')}</span>
@@ -2270,6 +2589,27 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                         className="accent-indigo-400 w-3.5 h-3.5"
                       />
                     </label>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRipplePreviewId((v) => v + 1);
+                        if (cs.clickSfx) {
+                          playSfxPreview('click', cs.clickSfxVariant ?? 'crisp', cs.clickSfxVolume ?? 0.7);
+                        }
+                      }}
+                      className="relative w-full h-11 rounded-md bg-[#111113] hover:bg-[#16161c] border border-[#2a2a33] flex items-center justify-center gap-2 overflow-hidden text-[10px] text-zinc-400 hover:text-zinc-200 transition"
+                    >
+                      {ripplePreviewId > 0 && (
+                        <span
+                          key={ripplePreviewId}
+                          className="pointer-events-none absolute w-8 h-8 rounded-full border-2 border-sky-400 bg-sky-400/20 animate-ping"
+                        />
+                      )}
+                      <span className="relative z-10">
+                        {bi('点击此处预览光标与波纹反馈', 'Click to preview cursor & ripple')}
+                      </span>
+                    </button>
 
                     <div className="h-px bg-[#252529]" />
 
@@ -2305,25 +2645,170 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                       />
                     </label>
 
-                    <div className="grid grid-cols-2 gap-2 pt-0.5">
-                      <label className="flex items-center justify-between gap-1 text-[10px] text-zinc-300 cursor-pointer select-none">
-                        <span>{bi('点击音效', 'Click SFX')}</span>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(cs.clickSfx)}
-                          onChange={(e) => patchStyle({ clickSfx: e.target.checked })}
-                          className="accent-indigo-400 w-3.5 h-3.5"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between gap-1 text-[10px] text-zinc-300 cursor-pointer select-none">
-                        <span>{bi('敲击音效', 'Key SFX')}</span>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(cs.keySfx)}
-                          onChange={(e) => patchStyle({ keySfx: e.target.checked })}
-                          className="accent-indigo-400 w-3.5 h-3.5"
-                        />
-                      </label>
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>{bi('模拟景深（边缘柔化）', 'Depth of Field (Edge Blur)')}</span>
+                        <span className="tabular-nums">{Math.round((cs.depthOfField ?? 0) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        value={Math.round((cs.depthOfField ?? 0) * 100)}
+                        onChange={(e) => patchStyle({ depthOfField: Number(e.target.value) / 100 })}
+                        className="w-full accent-indigo-400"
+                      />
+                    </label>
+
+                    {/* 多音色音效库 + 独立音量 */}
+                    <div className="space-y-2 pt-0.5 p-2 rounded-md bg-[#111114] border border-[#25252b]">
+                      <div className="text-[10px] font-medium text-zinc-300">
+                        {bi('交互音效库（导出自动混音）', 'Interactive SFX Library')}
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-300">
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(cs.clickSfx)}
+                              onChange={(e) => patchStyle({ clickSfx: e.target.checked })}
+                              className="accent-indigo-400 w-3.5 h-3.5"
+                            />
+                            <span>{bi('点击音效', 'Click SFX')}</span>
+                          </label>
+                          <div className="flex items-center gap-1">
+                            <select
+                              value={cs.clickSfxVariant ?? 'crisp'}
+                              onChange={(e) =>
+                                patchStyle({ clickSfxVariant: e.target.value as 'crisp' | 'soft' | 'mechanical' })
+                              }
+                              className="bg-[#18181d] border border-[#2c2c34] rounded px-1 py-0.5 text-[10px] text-zinc-200 outline-none"
+                            >
+                              <option value="crisp">{bi('清脆', 'Crisp')}</option>
+                              <option value="soft">{bi('柔和', 'Soft')}</option>
+                              <option value="mechanical">{bi('微动机械', 'Mech')}</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                playSfxPreview('click', cs.clickSfxVariant ?? 'crisp', cs.clickSfxVolume ?? 0.7)
+                              }
+                              className="px-1.5 py-0.5 rounded bg-[#1d1d24] hover:bg-[#272731] text-[9px] text-zinc-300"
+                            >
+                              {bi('试听', 'Test')}
+                            </button>
+                          </div>
+                        </div>
+                        {cs.clickSfx && (
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={Math.round((cs.clickSfxVolume ?? 0.7) * 100)}
+                            onChange={(e) => patchStyle({ clickSfxVolume: Number(e.target.value) / 100 })}
+                            className="w-full accent-indigo-400"
+                          />
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-300">
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(cs.keySfx)}
+                              onChange={(e) => patchStyle({ keySfx: e.target.checked })}
+                              className="accent-indigo-400 w-3.5 h-3.5"
+                            />
+                            <span>{bi('敲击音效', 'Key SFX')}</span>
+                          </label>
+                          <div className="flex items-center gap-1">
+                            <select
+                              value={cs.keySfxVariant ?? 'laptop'}
+                              onChange={(e) =>
+                                patchStyle({
+                                  keySfxVariant: e.target.value as 'laptop' | 'mechanical' | 'typewriter' | 'soft',
+                                })
+                              }
+                              className="bg-[#18181d] border border-[#2c2c34] rounded px-1 py-0.5 text-[10px] text-zinc-200 outline-none"
+                            >
+                              <option value="laptop">{bi('轻薄本', 'Laptop')}</option>
+                              <option value="mechanical">{bi('机械轴', 'Mech')}</option>
+                              <option value="typewriter">{bi('打字机', 'Typewriter')}</option>
+                              <option value="soft">{bi('静音', 'Soft')}</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                playSfxPreview('key', cs.keySfxVariant ?? 'laptop', cs.keySfxVolume ?? 0.55)
+                              }
+                              className="px-1.5 py-0.5 rounded bg-[#1d1d24] hover:bg-[#272731] text-[9px] text-zinc-300"
+                            >
+                              {bi('试听', 'Test')}
+                            </button>
+                          </div>
+                        </div>
+                        {cs.keySfx && (
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={Math.round((cs.keySfxVolume ?? 0.55) * 100)}
+                            onChange={(e) => patchStyle({ keySfxVolume: Number(e.target.value) / 100 })}
+                            className="w-full accent-indigo-400"
+                          />
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-300">
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(cs.zoomSfx)}
+                              onChange={(e) => patchStyle({ zoomSfx: e.target.checked })}
+                              className="accent-indigo-400 w-3.5 h-3.5"
+                            />
+                            <span>{bi('运镜音效', 'Zoom SFX')}</span>
+                          </label>
+                          <div className="flex items-center gap-1">
+                            <select
+                              value={cs.zoomSfxVariant ?? 'whoosh'}
+                              onChange={(e) =>
+                                patchStyle({ zoomSfxVariant: e.target.value as 'whoosh' | 'air' })
+                              }
+                              className="bg-[#18181d] border border-[#2c2c34] rounded px-1 py-0.5 text-[10px] text-zinc-200 outline-none"
+                            >
+                              <option value="whoosh">{bi('呼啸', 'Whoosh')}</option>
+                              <option value="air">{bi('轻风', 'Air')}</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                playSfxPreview('zoom', cs.zoomSfxVariant ?? 'whoosh', cs.zoomSfxVolume ?? 0.45)
+                              }
+                              className="px-1.5 py-0.5 rounded bg-[#1d1d24] hover:bg-[#272731] text-[9px] text-zinc-300"
+                            >
+                              {bi('试听', 'Test')}
+                            </button>
+                          </div>
+                        </div>
+                        {cs.zoomSfx && (
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={Math.round((cs.zoomSfxVolume ?? 0.45) * 100)}
+                            onChange={(e) => patchStyle({ zoomSfxVolume: Number(e.target.value) / 100 })}
+                            className="w-full accent-indigo-400"
+                          />
+                        )}
+                      </div>
                     </div>
 
                     <div className="h-px bg-[#252529]" />
@@ -2338,10 +2823,41 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                       />
                     </label>
 
+                    <div className="space-y-1.5">
+                      <div className="text-[10px] text-zinc-400">{bi('屏幕 3D 透视预设', 'Screen 3D Presets')}</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {SCREEN_3D_PRESETS.map((p) => {
+                          const active = (cs.screen3dPreset ?? 'none') === p.id;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() =>
+                                patchStyle({
+                                  screen3dPreset: p.id,
+                                  tiltX: p.tiltX,
+                                  tiltY: p.tiltY,
+                                  tiltZ: p.tiltZ,
+                                  perspectiveDepth: p.perspectiveDepth,
+                                })
+                              }
+                              className={`py-1 rounded border text-[10px] transition ${
+                                active
+                                  ? 'bg-indigo-500/20 border-indigo-400/70 text-indigo-100 font-medium'
+                                  : 'bg-[#111113] border-[#292930] text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              {bi(p.zh, p.en)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-2 gap-2">
                       <label className="block space-y-1">
                         <div className="flex justify-between text-[10px] text-zinc-400">
-                          <span>{bi('水平倾斜', 'Tilt X')}</span>
+                          <span>{bi('水平倾斜 X', 'Tilt X')}</span>
                           <span className="tabular-nums">{(cs.tiltX ?? 0).toFixed(0)}°</span>
                         </div>
                         <input
@@ -2350,13 +2866,18 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                           max={12}
                           step={1}
                           value={cs.tiltX ?? 0}
-                          onChange={(e) => patchStyle({ tiltX: Number(e.target.value) })}
+                          onChange={(e) =>
+                            patchStyle({
+                              tiltX: Number(e.target.value),
+                              screen3dPreset: cs.screen3dPreset === 'breath' ? 'breath' : 'none',
+                            })
+                          }
                           className="w-full accent-indigo-400"
                         />
                       </label>
                       <label className="block space-y-1">
                         <div className="flex justify-between text-[10px] text-zinc-400">
-                          <span>{bi('垂直倾斜', 'Tilt Y')}</span>
+                          <span>{bi('垂直倾斜 Y', 'Tilt Y')}</span>
                           <span className="tabular-nums">{(cs.tiltY ?? 0).toFixed(0)}°</span>
                         </div>
                         <input
@@ -2365,7 +2886,47 @@ export function InspectorPanel({ onOpenFaceSwapSettings }: InspectorPanelProps =
                           max={12}
                           step={1}
                           value={cs.tiltY ?? 0}
-                          onChange={(e) => patchStyle({ tiltY: Number(e.target.value) })}
+                          onChange={(e) =>
+                            patchStyle({
+                              tiltY: Number(e.target.value),
+                              screen3dPreset: cs.screen3dPreset === 'breath' ? 'breath' : 'none',
+                            })
+                          }
+                          className="w-full accent-indigo-400"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[10px] text-zinc-400">
+                          <span>{bi('平面旋转 Z', 'Roll Z')}</span>
+                          <span className="tabular-nums">{(cs.tiltZ ?? 0).toFixed(0)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-15}
+                          max={15}
+                          step={0.5}
+                          value={cs.tiltZ ?? 0}
+                          onChange={(e) =>
+                            patchStyle({
+                              tiltZ: Number(e.target.value),
+                              screen3dPreset: cs.screen3dPreset === 'breath' ? 'breath' : 'none',
+                            })
+                          }
+                          className="w-full accent-indigo-400"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[10px] text-zinc-400">
+                          <span>{bi('透视深度', 'Perspective')}</span>
+                          <span className="tabular-nums">{Math.round(cs.perspectiveDepth ?? 1200)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={600}
+                          max={2000}
+                          step={50}
+                          value={cs.perspectiveDepth ?? 1200}
+                          onChange={(e) => patchStyle({ perspectiveDepth: Number(e.target.value) })}
                           className="w-full accent-indigo-400"
                         />
                       </label>

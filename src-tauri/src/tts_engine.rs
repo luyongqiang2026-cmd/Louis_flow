@@ -854,6 +854,7 @@ async fn synthesize_slides_openai_api(
                 slide_text: None,
                 slide_notes: None,
                 source_deck_id: None,
+                html_meta: None,
             },
             duration_ms: dur_ms,
         });
@@ -890,6 +891,7 @@ fn build_audio_asset(label: &str, path: &Path) -> AppResult<(crate::models::Asse
         slide_text: None,
         slide_notes: None,
         source_deck_id: None,
+        html_meta: None,
     };
     Ok((asset, dur_ms))
 }
