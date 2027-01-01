@@ -10,7 +10,7 @@ hero:
     alt: LouisFlow 梅花鹿图标
   actions:
     - theme: brand
-      text: 下载最新版本 v0.5.5（Win / Mac / Linux）
+      text: 下载最新版本 v0.5.6（Win / Mac / Linux）
       link: https://github.com/luyongqiang2026-cmd/Louis_flow/releases/latest
     - theme: alt
       text: 界面逐项操作手册
