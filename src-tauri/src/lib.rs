@@ -260,6 +260,119 @@ async fn cmd_import_image_data_url(data_url: String, label: Option<String>) -> A
     .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
 }
 
+/// 将前端生成的 Data URL（如独立封面 PNG）原生另存为本地文件
+#[tauri::command]
+async fn cmd_save_data_url_file(data_url: String, target_path: String) -> AppResult<String> {
+    use base64::Engine as _;
+    tokio::task::spawn_blocking(move || {
+        let (_, b64) = data_url
+            .split_once(',')
+            .ok_or_else(|| error::AppError::Io(std::io::Error::other("无效的数据 URL")))?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| error::AppError::Io(std::io::Error::other(format!("Base64 解码失败：{e}"))))?;
+        let out = std::path::PathBuf::from(&target_path);
+        if let Some(parent) = out.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(&out, &bytes)?;
+        Ok(out.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+/// 将 Canvas2D 逐帧 PNG 序列通过 FFmpeg 编码为本地 MP4 动态视频素材（用于动态 HTML 卡片）
+#[tauri::command]
+async fn cmd_encode_png_frames_to_mp4(
+    frames: Vec<String>,
+    fps: u32,
+    label: Option<String>,
+) -> AppResult<Asset> {
+    use base64::Engine as _;
+    tokio::task::spawn_blocking(move || {
+        if frames.is_empty() {
+            return Err(error::AppError::InvalidInput("动画帧序列为空".to_string()));
+        }
+        let safe_fps = fps.clamp(12, 60);
+        let temp_dir = tempfile::tempdir()?;
+        for (idx, data_url) in frames.iter().enumerate() {
+            let (_, b64) = data_url
+                .split_once(',')
+                .ok_or_else(|| error::AppError::InvalidInput(format!("第 {idx} 帧 Data URL 无效")))?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .map_err(|e| error::AppError::InvalidInput(format!("帧解码失败：{e}")))?;
+            let frame_path = temp_dir.path().join(format!("f_{idx:05}.png"));
+            std::fs::write(&frame_path, &bytes)?;
+        }
+
+        let dir = dirs::data_local_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("LouisFlow")
+            .join("generated_assets");
+        std::fs::create_dir_all(&dir)?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let out_path = dir.join(format!("motion_{id}.mp4"));
+        let ffmpeg = deps_manager::resolve_ffmpeg()?;
+        let pattern = temp_dir.path().join("f_%05d.png");
+
+        let status = std::process::Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-framerate",
+                &safe_fps.to_string(),
+                "-i",
+                &pattern.to_string_lossy(),
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-vf",
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-movflags",
+                "+faststart",
+                &out_path.to_string_lossy(),
+            ])
+            .status()
+            .map_err(|e| error::AppError::Io(std::io::Error::other(format!("调用 FFmpeg 失败：{e}"))))?;
+
+        if !status.success() {
+            return Err(error::AppError::Io(std::io::Error::other("FFmpeg 编码动态卡片 MP4 失败")));
+        }
+
+        let dur_ms = ((frames.len() as f64 / safe_fps as f64) * 1000.0).round() as u64;
+        let safe_name = label
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("动态卡片")
+            .to_string();
+
+        Ok(Asset {
+            id: format!("vid_{id}"),
+            name: format!("{safe_name}.mp4"),
+            kind: models::AssetKind::Video,
+            path: out_path.to_string_lossy().to_string(),
+            duration_ms: Some(dur_ms.max(400)),
+            width: None,
+            height: None,
+            waveform: None,
+            slide_index: None,
+            slide_text: None,
+            slide_notes: None,
+            source_deck_id: None,
+            html_meta: None,
+        })
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
 /// 生成内置离线轻音效 WAV 素材（whoosh / flip / ding / pop）
 #[tauri::command]
 async fn cmd_generate_sfx_asset(sfx_kind: String) -> AppResult<Asset> {
@@ -955,6 +1068,8 @@ pub fn run() {
             cmd_import_videos,
             cmd_import_audio,
             cmd_import_image_data_url,
+            cmd_save_data_url_file,
+            cmd_encode_png_frames_to_mp4,
             cmd_generate_sfx_asset,
             cmd_list_builtin_videos,
             cmd_add_builtin_videos,

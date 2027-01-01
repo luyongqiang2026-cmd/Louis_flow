@@ -13,7 +13,7 @@ use crate::job_manager;
 use crate::models::{
     AnnotationClip, AnnotationKind, Asset, AssetKind, AudioClip, CanvasStyleConfig, ExportRequest,
     FocusZoomKeyframe, MotionPreset, OverlayClip, OverlayShape, ProgressEvent, Project,
-    SubtitleItem, TransitionType,
+    SubtitleItem, TransitionType, VolumeKeyframe,
 };
 
 /**
@@ -37,6 +37,8 @@ struct RenderVideoSegment {
     motion: MotionPreset,
     /// 播放倍速（0.25 ~ 4.0）
     speed: f32,
+    /// 可选变速曲线预设："none" | "montage" | "hero" | "flash" | "bullet"
+    speed_ramp_preset: Option<String>,
     /// 局部放大聚焦关键帧
     zoom_keyframes: Vec<FocusZoomKeyframe>,
     /// 逻辑持续时长（毫秒）
@@ -65,6 +67,9 @@ fn map_xfade_name(kind: &TransitionType) -> Option<&'static str> {
         TransitionType::CircleOpen => Some("circleopen"),
         TransitionType::Pixelize => Some("pixelize"),
         TransitionType::ZoomIn => Some("zoomin"),
+        TransitionType::WhipPan => Some("smoothright"),
+        TransitionType::FlashWhite => Some("fadewhite"),
+        TransitionType::Glitch => Some("pixelize"),
     }
 }
 
@@ -86,6 +91,7 @@ fn build_video_segments(
                         trim_in_ms: 0,
                         motion: MotionPreset::None,
                         speed: 1.0,
+                        speed_ramp_preset: None,
                         zoom_keyframes: Vec::new(),
                         duration_ms: project.cover.intro_duration_ms.max(200),
                         transition_type: project.cover.transition.kind.clone(),
@@ -114,6 +120,7 @@ fn build_video_segments(
             trim_in_ms: clip.trim_in_ms,
             motion: clip.motion.clone(),
             speed: clip.speed.clamp(0.25, 4.0),
+            speed_ramp_preset: clip.speed_ramp_preset.clone(),
             zoom_keyframes: clip.zoom_keyframes.clone(),
             duration_ms: clip.duration_ms.max(200),
             transition_type: clip.transition_out.kind.clone(),
@@ -203,6 +210,66 @@ fn build_atempo_chain(speed: f32) -> String {
     parts.join(",")
 }
 
+/// 构造严格单调递增的 FFmpeg 变速曲线 setpts 滤镜（不改变总时长、不产生回退帧）
+fn build_speed_ramp_setpts(preset: Option<&str>, base_speed: f32, target_dur_s: f64) -> Option<String> {
+    let p = preset.unwrap_or("none");
+    if p.is_empty() || p == "none" {
+        return None;
+    }
+    let dur = target_dur_s.max(0.2);
+    let spd = base_speed.clamp(0.25, 4.0);
+    // 归一化输入进度 u = clip(T / src_dur, 0, 1)，保证导数恒正避免乱序帧
+    let src_dur = (dur * spd as f64).max(0.2);
+    let curve_expr = match p {
+        // 快 -> 慢 -> 快
+        "montage" => "p-0.11*sin(2*PI*p)",
+        // 慢 -> 快（高燃收尾）
+        "hero" => "p+0.18*sin(PI*p)",
+        // 快 -> 慢（聚焦结尾）
+        "flash" => "p-0.18*sin(PI*p)",
+        // 子弹时间（中段强慢放）
+        "bullet" => "p-0.13*sin(2*PI*p)",
+        _ => return None,
+    };
+    let expr = curve_expr.replace('p', &format!("clip((PTS-STARTPTS)*TB/{src_dur:.4},0,1)"));
+    Some(format!("setpts='({expr})*{dur:.4}/TB'"))
+}
+
+/// 构造基于关键帧的 FFmpeg 分段线性音量包络表达式（适用于 volume='...':eval=frame）
+fn build_volume_envelope_expr(kfs: &[VolumeKeyframe], base_vol: f32) -> Option<String> {
+    if kfs.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<(f64, f64)> = kfs
+        .iter()
+        .map(|k| (k.time_ms as f64 / 1000.0, (k.volume.clamp(0.0, 2.5) * base_vol.clamp(0.0, 2.5)) as f64))
+        .collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sorted.dedup_by(|a, b| (a.0 - b.0).abs() < 0.005);
+    if sorted.len() == 1 {
+        return Some(format!("{:.3}", sorted[0].1.clamp(0.0, 2.5)));
+    }
+    // 从右向左嵌套 if(lt(t, t_next), lerp, ...)
+    let last_v = sorted.last().unwrap().1.clamp(0.0, 2.5);
+    let mut expr = format!("{last_v:.3}");
+    for w in sorted.windows(2).rev() {
+        let (t0, v0) = w[0];
+        let (t1, v1) = w[1];
+        let dt = (t1 - t0).max(0.001);
+        let dv = v1 - v0;
+        let seg_expr = if dv.abs() < 0.001 {
+            format!("{v0:.3}")
+        } else {
+            format!("{v0:.3}+({dv:.3})*(t-{t0:.3})/{dt:.3}")
+        };
+        expr = format!("if(lt(t,{t1:.3}),{seg_expr},{expr})");
+    }
+    let (first_t, first_v) = sorted[0];
+    expr = format!("if(lt(t,{first_t:.3}),{first_v:.3},{expr})");
+    Some(expr)
+}
+
+
 /// 构造局部放大聚焦关键帧滤镜链（使用 FFmpeg 帧级 scale + crop 平滑聚焦）
 /// 修复：此前只渲染第一个关键帧，同一片段内添加多个聚焦点时其余全部丢失；
 /// 现按顺序串联全部关键帧（各关键帧时间区间互不重叠时逐段生效，与预览一致）。
@@ -281,24 +348,61 @@ fn generate_ass_content(
         let start = format_ass_time(item.start_ms);
         let end = format_ass_time(item.end_ms);
         let primary = hex_to_ass_color(&item.color, 0.0);
+        let hl_hex = item.highlight_color.as_deref().unwrap_or("#facc15");
+        let highlight = hex_to_ass_color(hl_hex, 0.0);
         let bg_trans = 1.0 - item.background_opacity.clamp(0.0, 1.0);
         let bg_color = hex_to_ass_color("#000000", bg_trans);
         let font_sz = item.font_size.clamp(18, 96);
-        let escaped_text = item
-            .text
-            .replace('\\', "\\\\")
-            .replace('{', "\\{")
-            .replace('}', "\\}")
-            .replace('\n', "\\N");
+        let preset = item.style_preset.as_deref().unwrap_or("classic");
+
+        let esc = |s: &str| {
+            s.replace('\\', "\\\\")
+                .replace('{', "\\{")
+                .replace('}', "\\}")
+                .replace('\n', "\\N")
+        };
+
+        let main_body = if preset == "karaoke" {
+            let dur_cs = ((item.end_ms - item.start_ms) / 10).max(10);
+            let tokens: Vec<String> = if item.text.contains(' ') {
+                item.text
+                    .split_inclusive(' ')
+                    .map(|t| esc(t))
+                    .collect()
+            } else {
+                item.text.chars().map(|ch| esc(&ch.to_string())).collect()
+            };
+            let n = tokens.len().max(1) as u64;
+            let base_cs = (dur_cs / n).max(4);
+            tokens
+                .into_iter()
+                .map(|t| format!("{{\\kf{base_cs}}}{t}"))
+                .collect::<String>()
+        } else {
+            esc(&item.text)
+        };
+
+        let style_tags = match preset {
+            "karaoke" => format!(
+                "{{\\fs{font_sz}\\c{highlight}\\2c{primary}\\bord3\\shad1\\3c&H00000000&}}"
+            ),
+            "pill" => format!(
+                "{{\\fs{font_sz}\\c{primary}\\bord14\\3c{bg_color}\\4c{bg_color}\\shad0}}"
+            ),
+            "neon" => format!(
+                "{{\\fs{font_sz}\\c{primary}\\bord4\\shad3\\3c{highlight}\\4c{highlight}}}"
+            ),
+            "outline" => format!(
+                "{{\\fs{font_sz}\\c{primary}\\bord4\\shad2\\3c&H00000000&\\4c&H60000000&}}"
+            ),
+            _ => format!("{{\\fs{font_sz}\\c{primary}\\3c{bg_color}\\4c{bg_color}}}"),
+        };
+
         let sec_part = if let Some(sec) = &item.secondary_text {
             let trimmed = sec.trim();
             if !trimmed.is_empty() {
                 let sub_sz = ((font_sz as f32 * 0.74).round() as u32).max(16);
-                let esc_sec = trimmed
-                    .replace('\\', "\\\\")
-                    .replace('{', "\\{")
-                    .replace('}', "\\}")
-                    .replace('\n', "\\N");
+                let esc_sec = esc(trimmed);
                 format!("\\N{{\\fs{sub_sz}\\c&H00E4E4E7&}}{esc_sec}")
             } else {
                 String::new()
@@ -307,7 +411,7 @@ fn generate_ass_content(
             String::new()
         };
         ass.push_str(&format!(
-            "Dialogue: 0,{start},{end},Default,,0,0,0,,{{\\fs{font_sz}\\c{primary}\\3c{bg_color}\\4c{bg_color}}}{escaped_text}{sec_part}\n"
+            "Dialogue: 0,{start},{end},Default,,0,0,0,,{style_tags}{main_body}{sec_part}\n"
         ));
     }
 
@@ -1214,6 +1318,7 @@ fn run_ffmpeg_export(
                     trim_in_ms: 0,
                     motion: MotionPreset::None,
                     speed: 1.0,
+                    speed_ramp_preset: None,
                     zoom_keyframes: Vec::new(),
                     duration_ms: seg.duration_ms,
                     transition_type: seg.transition_type,
@@ -1377,8 +1482,10 @@ fn run_ffmpeg_export(
     let mut ripple_left_idx: Option<usize> = None;
     let mut ripple_right_idx: Option<usize> = None;
     let ripple_size: u32 = ((width as f32 * 0.055).round() as u32).clamp(48, 128) & !1;
+    let has_clip_3d = project.timeline.main_track.iter().any(|c| c.screen_3d.is_some());
     let mut cursor_keyframes: Vec<(f64, f64, f64)> = Vec::new();
     let mut cursor_sprite_idx: Option<usize> = None;
+    let mut cursor_auto_sprites: Vec<(String, usize, Vec<(f64, f64)>)> = Vec::new();
     let cursor_scale: f32 = canvas_style_opt
         .map(|cs| cs.cursor_size.clamp(0.7, 2.2))
         .unwrap_or(1.0);
@@ -1388,8 +1495,11 @@ fn run_ffmpeg_export(
     if let Some(cs) = canvas_style_opt {
         if cs.has_framing() {
             let rect = compute_canvas_frame_rect(width, height, cs);
-            let tilt_active =
-                cs.tilt_x.abs() >= 0.2 || cs.tilt_y.abs() >= 0.2 || cs.tilt_z.abs() >= 0.2;
+            let tilt_active = has_clip_3d
+                || cs.tilt_x.abs() >= 0.2
+                || cs.tilt_y.abs() >= 0.2
+                || cs.tilt_z.abs() >= 0.2
+                || cs.screen_3d_preset.as_deref() == Some("breath");
             let custom_wp = if cs.background_type == "wallpaper" {
                 cs.wallpaper_path
                     .as_deref()
@@ -1501,18 +1611,60 @@ fn run_ffmpeg_export(
                 24,
             );
             if !cursor_keyframes.is_empty() {
-                let cp = write_cursor_pam(cursor_sprite_size, &cs.cursor_style)?;
-                args.push("-loop".into());
-                args.push("1".into());
-                args.push("-framerate".into());
-                args.push(fps.to_string());
-                args.push("-t".into());
-                args.push(format!("{total_secs:.3}"));
-                args.push("-i".into());
-                args.push(cp.to_string_lossy().to_string());
-                _overlay_temp_paths.push(cp);
-                cursor_sprite_idx = Some(next_input_idx);
-                next_input_idx += 1;
+                if cs.cursor_style == "auto" {
+                    let shape_groups = collect_pointer_shape_intervals(
+                        project,
+                        req.range_start_ms,
+                        req.range_end_ms,
+                        total_secs,
+                    );
+                    if shape_groups.len() <= 1 {
+                        let shape = shape_groups
+                            .first()
+                            .map(|(s, _)| s.as_str())
+                            .unwrap_or("default");
+                        let cp = write_cursor_pam(cursor_sprite_size, shape)?;
+                        args.push("-loop".into());
+                        args.push("1".into());
+                        args.push("-framerate".into());
+                        args.push(fps.to_string());
+                        args.push("-t".into());
+                        args.push(format!("{total_secs:.3}"));
+                        args.push("-i".into());
+                        args.push(cp.to_string_lossy().to_string());
+                        _overlay_temp_paths.push(cp);
+                        cursor_sprite_idx = Some(next_input_idx);
+                        next_input_idx += 1;
+                    } else {
+                        for (shape, intervals) in shape_groups {
+                            let cp = write_cursor_pam(cursor_sprite_size, &shape)?;
+                            args.push("-loop".into());
+                            args.push("1".into());
+                            args.push("-framerate".into());
+                            args.push(fps.to_string());
+                            args.push("-t".into());
+                            args.push(format!("{total_secs:.3}"));
+                            args.push("-i".into());
+                            args.push(cp.to_string_lossy().to_string());
+                            _overlay_temp_paths.push(cp);
+                            cursor_auto_sprites.push((shape, next_input_idx, intervals));
+                            next_input_idx += 1;
+                        }
+                    }
+                } else {
+                    let cp = write_cursor_pam(cursor_sprite_size, &cs.cursor_style)?;
+                    args.push("-loop".into());
+                    args.push("1".into());
+                    args.push("-framerate".into());
+                    args.push(fps.to_string());
+                    args.push("-t".into());
+                    args.push(format!("{total_secs:.3}"));
+                    args.push("-i".into());
+                    args.push(cp.to_string_lossy().to_string());
+                    _overlay_temp_paths.push(cp);
+                    cursor_sprite_idx = Some(next_input_idx);
+                    next_input_idx += 1;
+                }
             }
         }
     }
@@ -1653,7 +1805,13 @@ fn run_ffmpeg_export(
             } else {
                 String::new()
             };
-            let speed_filter = if (seg.speed - 1.0).abs() >= 0.01 {
+            let speed_filter = if let Some(ramp) = build_speed_ramp_setpts(
+                seg.speed_ramp_preset.as_deref(),
+                seg.speed,
+                target_dur_s,
+            ) {
+                format!("{ramp},fps={fps},")
+            } else if (seg.speed - 1.0).abs() >= 0.01 {
                 // 变速后必须重新归一帧率：setpts 拉伸时间戳会改变有效帧率，
                 // 若不补 fps 滤镜，xfade/concat 会因前后段帧率不一致而直接报错
                 format!("setpts=PTS/{:.4},fps={fps},", seg.speed.clamp(0.25, 4.0))
@@ -1805,7 +1963,37 @@ fn run_ffmpeg_export(
         }
     }
 
-    if let Some(c_idx) = cursor_sprite_idx {
+    if !cursor_auto_sprites.is_empty() && !cursor_keyframes.is_empty() {
+        for (si, (shape, c_idx, intervals)) in cursor_auto_sprites.iter().enumerate() {
+            let (hx_frac, hy_frac) = match shape.as_str() {
+                "crosshair" | "ibeam" | "touch" => (0.5, 0.5),
+                _ => (0.25, 0.22),
+            };
+            let x_expr = build_piecewise_axis_expr(
+                &cursor_keyframes,
+                false,
+                width as f64,
+                cursor_sprite_size as f64 * hx_frac,
+            );
+            let y_expr = build_piecewise_axis_expr(
+                &cursor_keyframes,
+                true,
+                height as f64,
+                cursor_sprite_size as f64 * hy_frac,
+            );
+            let enable_expr = intervals
+                .iter()
+                .map(|(s, e)| format!("between(t,{s:.3},{e:.3})"))
+                .collect::<Vec<_>>()
+                .join("+");
+            let in_lbl = format!("[vc_cur_{si}]");
+            let out_lbl = format!("[vcur_out_{si}]");
+            filters.push(format!(
+                "[{c_idx}:v]format=rgba{in_lbl};{main_stage_label}{in_lbl}overlay=x='{x_expr}':y='{y_expr}':shortest=1:enable='{enable_expr}'{out_lbl}"
+            ));
+            main_stage_label = out_lbl;
+        }
+    } else if let Some(c_idx) = cursor_sprite_idx {
         if !cursor_keyframes.is_empty() {
             let (hx_frac, hy_frac) = match canvas_style_opt.map(|cs| cs.cursor_style.as_str()) {
                 Some("crosshair") | Some("ibeam") | Some("touch") => (0.5, 0.5),
@@ -1883,15 +2071,14 @@ fn run_ffmpeg_export(
         };
         let framed_lbl = "[vc_framed]".to_string();
         let persp_opt = canvas_style_opt.and_then(|cs| {
-            let breathing = cs.screen_3d_preset.as_deref() == Some("breath");
-            build_perspective_filter(
+            build_clip_perspective_chain(
+                project,
                 rect.outer_w + 4,
                 rect.outer_h + 4,
-                cs.tilt_x,
-                cs.tilt_y,
-                cs.tilt_z,
-                cs.perspective_depth,
-                breathing,
+                cs,
+                req.range_start_ms,
+                req.range_end_ms,
+                fps,
             )
         });
         if let Some(ch_idx) = canvas_chrome_idx {
@@ -1924,15 +2111,14 @@ fn run_ffmpeg_export(
         }
         main_stage_label = framed_lbl;
     } else if let Some(persp) = canvas_style_opt.and_then(|cs| {
-        let breathing = cs.screen_3d_preset.as_deref() == Some("breath");
-        build_perspective_filter(
+        build_clip_perspective_chain(
+            project,
             width,
             height,
-            cs.tilt_x,
-            cs.tilt_y,
-            cs.tilt_z,
-            cs.perspective_depth,
-            breathing,
+            cs,
+            req.range_start_ms,
+            req.range_end_ms,
+            fps,
         )
     }) {
         filters.push(format!(
@@ -2201,7 +2387,11 @@ fn run_ffmpeg_export(
                 chain.push(',');
                 chain.push_str(&atempo);
             }
-            chain.push_str(&format!(",volume={vol:.3}"));
+            if let Some(env_expr) = build_volume_envelope_expr(&clip.volume_keyframes, vol) {
+                chain.push_str(&format!(",volume='{env_expr}':eval=frame"));
+            } else {
+                chain.push_str(&format!(",volume={vol:.3}"));
+            }
             if clip.fade_in_ms > 0 {
                 let fi = (clip.fade_in_ms as f64 / 1000.0).min(clip_dur / 2.0);
                 chain.push_str(&format!(",afade=t=in:st=0:d={fi:.3}"));
@@ -3302,6 +3492,83 @@ fn collect_smoothed_pointer_xy(
     out
 }
 
+/// 统计录制期间各系统光标形态（default / pointer / ibeam / crosshair）在成片时间轴上的合并区间
+fn collect_pointer_shape_intervals(
+    project: &Project,
+    range_start_ms: Option<u64>,
+    range_end_ms: Option<u64>,
+    total_secs: f64,
+) -> Vec<(String, Vec<(f64, f64)>)> {
+    let mut events: Vec<(f64, String)> = Vec::new();
+    let mut cursor = if project.cover.asset_id.is_some() {
+        project.cover.intro_duration_ms
+    } else {
+        0
+    };
+    let r_start = range_start_ms.unwrap_or(0);
+    let r_end = range_end_ms.unwrap_or(u64::MAX);
+
+    for clip in &project.timeline.main_track {
+        let speed = clip.speed.clamp(0.25, 4.0) as f64;
+        let clip_end = cursor.saturating_add(clip.duration_ms);
+        if clip_end > r_start && cursor < r_end {
+            for ev in &clip.pointer_events {
+                if ev.time_ms < clip.trim_in_ms {
+                    continue;
+                }
+                let local_ms = ((ev.time_ms - clip.trim_in_ms) as f64 / speed).round() as u64;
+                if local_ms > clip.duration_ms {
+                    continue;
+                }
+                let t_ms = cursor.saturating_add(local_ms);
+                if t_ms >= r_start && t_ms <= r_end {
+                    let shape = match ev.cursor_shape.as_deref() {
+                        Some("pointer") => "pointer",
+                        Some("ibeam") => "ibeam",
+                        Some("crosshair") => "crosshair",
+                        _ => "default",
+                    };
+                    events.push(((t_ms - r_start) as f64 / 1000.0, shape.to_string()));
+                }
+            }
+        }
+        cursor = clip_end;
+    }
+
+    if events.is_empty() {
+        return vec![("default".to_string(), vec![(0.0, total_secs.max(0.1))])];
+    }
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut runs: Vec<(String, f64, f64)> = Vec::new();
+    for (t, shape) in events {
+        if let Some(last) = runs.last_mut() {
+            if last.0 == shape {
+                continue;
+            }
+            last.2 = t;
+        }
+        runs.push((shape, t, total_secs.max(t + 0.05)));
+    }
+    if let Some(first) = runs.first_mut() {
+        first.1 = 0.0;
+    }
+
+    let mut by_shape: std::collections::BTreeMap<String, Vec<(f64, f64)>> =
+        std::collections::BTreeMap::new();
+    for (shape, s, e) in runs {
+        if e - s < 0.03 {
+            continue;
+        }
+        by_shape.entry(shape).or_default().push((s, e));
+    }
+    if by_shape.is_empty() {
+        vec![("default".to_string(), vec![(0.0, total_secs.max(0.1))])]
+    } else {
+        by_shape.into_iter().collect()
+    }
+}
+
 /// 将平滑 (t, x, y) 关键帧编译为 FFmpeg `overlay` 滤镜的分段线性 `x` / `y` 表达式
 fn build_piecewise_axis_expr(
     kfs: &[(f64, f64, f64)],
@@ -3573,6 +3840,130 @@ fn build_perspective_filter(
     ))
 }
 
+/// 生成支持单片段 `screen_3d` 覆盖的 FFmpeg `perspective` 滤镜链（无覆盖时退回零额外开销的单滤镜）
+fn build_clip_perspective_chain(
+    project: &Project,
+    w: u32,
+    h: u32,
+    global_cs: &CanvasStyleConfig,
+    range_start_ms: Option<u64>,
+    range_end_ms: Option<u64>,
+    fps: u32,
+) -> Option<String> {
+    let any_override = project.timeline.main_track.iter().any(|c| c.screen_3d.is_some());
+    if !any_override {
+        let breathing = global_cs.screen_3d_preset.as_deref() == Some("breath");
+        return build_perspective_filter(
+            w,
+            h,
+            global_cs.tilt_x,
+            global_cs.tilt_y,
+            global_cs.tilt_z,
+            global_cs.perspective_depth,
+            breathing,
+        );
+    }
+
+    let r_start = range_start_ms.unwrap_or(0);
+    let r_end = range_end_ms.unwrap_or(u64::MAX);
+    let mut cursor = if project.cover.asset_id.is_some() {
+        project.cover.intro_duration_ms
+    } else {
+        0
+    };
+    let fps_f = (fps.max(1)) as f64;
+    let wf = w.max(16) as f64;
+    let hf = h.max(16) as f64;
+    let ease_frames = (0.35 * fps_f).max(1.0);
+    let mut parts: Vec<String> = Vec::new();
+    for clip in &project.timeline.main_track {
+        let clip_end = cursor.saturating_add(clip.duration_ms);
+        if clip_end > r_start && cursor < r_end {
+            let s_ms = cursor.max(r_start) - r_start;
+            let e_ms = clip_end.min(r_end) - r_start;
+            if e_ms > s_ms {
+                let (tx, ty, tz, depth, breath, has_ov) = if let Some(ov) = &clip.screen_3d {
+                    (
+                        ov.tilt_x,
+                        ov.tilt_y,
+                        ov.tilt_z,
+                        ov.perspective_depth,
+                        ov.preset.as_deref() == Some("breath"),
+                        true,
+                    )
+                } else {
+                    (
+                        global_cs.tilt_x,
+                        global_cs.tilt_y,
+                        global_cs.tilt_z,
+                        global_cs.perspective_depth,
+                        global_cs.screen_3d_preset.as_deref() == Some("breath"),
+                        false,
+                    )
+                };
+                if let Some(p) = build_perspective_filter(w, h, tx, ty, tz, depth, breath) {
+                    let s = s_ms as f64 / 1000.0;
+                    let e = e_ms as f64 / 1000.0;
+                    if has_ov && !breath && e_ms.saturating_sub(s_ms) >= 450 {
+                        // 对单片段非呼吸 3D 覆盖在入场 0.35s 做平滑淡入透视（eval=frame 使用 `in` 帧索引）
+                        let ry = (tx.clamp(-12.0, 12.0) as f64).to_radians();
+                        let rx = (-(ty.clamp(-12.0, 12.0) as f64)).to_radians();
+                        let rz = (tz.clamp(-15.0, 15.0) as f64).to_radians();
+                        let d = (depth.clamp(600.0, 2000.0) as f64) * (wf / 1280.0).max(0.5);
+                        let (srx, crx) = rx.sin_cos();
+                        let (sry, cry) = ry.sin_cos();
+                        let (srz, crz) = rz.sin_cos();
+                        let hw = wf * 0.5 * 0.93;
+                        let hh = hf * 0.5 * 0.93;
+                        let proj = |cx: f64, cy: f64| -> (f64, f64) {
+                            let x1 = cx * crz - cy * srz;
+                            let y1 = cx * srz + cy * crz;
+                            let y2 = y1 * crx;
+                            let z2 = y1 * srx;
+                            let x3 = x1 * cry + z2 * sry;
+                            let z3 = -x1 * sry + z2 * cry;
+                            let persp = d / (d - z3).max(d * 0.25);
+                            (
+                                (wf * 0.5 + x3 * persp).clamp(1.0, wf - 2.0),
+                                (hf * 0.5 + y2 * persp).clamp(1.0, hf - 2.0),
+                            )
+                        };
+                        let (tx0, ty0) = proj(-hw, -hh);
+                        let (tx1, ty1) = proj(hw, -hh);
+                        let (tx2, ty2) = proj(-hw, hh);
+                        let (tx3, ty3) = proj(hw, hh);
+                        let s_f = s * fps_f;
+                        let mx = wf - 2.0;
+                        let my = hf - 2.0;
+                        let k = format!("clip((in-{s_f:.1})/{ease_frames:.1},0,1)");
+                        parts.push(format!(
+                            "perspective=\
+                             x0='clip(1+({tx0:.1}-1)*{k},1,{mx:.1})':\
+                             y0='clip(1+({ty0:.1}-1)*{k},1,{my:.1})':\
+                             x1='clip({mx:.1}+({tx1:.1}-{mx:.1})*{k},1,{mx:.1})':\
+                             y1='clip(1+({ty1:.1}-1)*{k},1,{my:.1})':\
+                             x2='clip(1+({tx2:.1}-1)*{k},1,{mx:.1})':\
+                             y2='clip({my:.1}+({ty2:.1}-{my:.1})*{k},1,{my:.1})':\
+                             x3='clip({mx:.1}+({tx3:.1}-{mx:.1})*{k},1,{mx:.1})':\
+                             y3='clip({my:.1}+({ty3:.1}-{my:.1})*{k},1,{my:.1})':\
+                             sense=destination:eval=frame:interpolation=linear:enable='between(t,{s:.3},{e:.3})'"
+                        ));
+                    } else {
+                        parts.push(format!("{p}:enable='between(t,{s:.3},{e:.3})'"));
+                    }
+                }
+            }
+        }
+        cursor = clip_end;
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(","))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3605,6 +3996,34 @@ mod tests {
             Some("circleopen")
         );
         assert_eq!(map_xfade_name(&TransitionType::Pixelize), Some("pixelize"));
+        assert_eq!(map_xfade_name(&TransitionType::WhipPan), Some("smoothright"));
+        assert_eq!(map_xfade_name(&TransitionType::FlashWhite), Some("fadewhite"));
+        assert_eq!(map_xfade_name(&TransitionType::Glitch), Some("pixelize"));
+    }
+
+    #[test]
+    fn test_speed_ramp_and_volume_envelope_helpers() {
+        assert!(build_speed_ramp_setpts(None, 1.0, 4.0).is_none());
+        assert!(build_speed_ramp_setpts(Some("none"), 1.0, 4.0).is_none());
+        let montage = build_speed_ramp_setpts(Some("montage"), 1.0, 5.0).unwrap();
+        assert!(montage.starts_with("setpts='("));
+        assert!(montage.contains("sin(2*PI*"));
+        let hero = build_speed_ramp_setpts(Some("hero"), 1.0, 4.0).unwrap();
+        assert!(hero.contains("sin(PI*"));
+
+        assert!(build_volume_envelope_expr(&[], 1.0).is_none());
+        let env = build_volume_envelope_expr(
+            &[
+                VolumeKeyframe { time_ms: 0, volume: 1.0 },
+                VolumeKeyframe { time_ms: 2000, volume: 0.2 },
+                VolumeKeyframe { time_ms: 4000, volume: 0.8 },
+            ],
+            1.0,
+        )
+        .unwrap();
+        assert!(env.contains("if(lt(t,"));
+        assert!(env.contains("0.200"));
+        assert!(env.contains("0.800"));
     }
 
     #[test]
@@ -3615,6 +4034,7 @@ mod tests {
             trim_in_ms: 1500,
             motion: MotionPreset::None,
             speed: 1.5,
+            speed_ramp_preset: None,
             zoom_keyframes: Vec::new(),
             duration_ms: 4000,
             transition_type: TransitionType::None,
@@ -3717,6 +4137,39 @@ mod tests {
         let p_breath = build_perspective_filter(1920, 1080, 0.0, 0.0, 0.0, 1200.0, true).unwrap();
         assert!(p_breath.contains("eval=frame"));
         assert!(p_breath.contains("sin(in*"));
+    }
+
+    #[test]
+    fn test_generate_ass_styled_subtitles() {
+        let subs = vec![
+            SubtitleItem {
+                id: "s1".into(),
+                start_ms: 0,
+                end_ms: 2000,
+                text: "你好世界".into(),
+                secondary_text: None,
+                font_size: 42,
+                color: "#ffffff".into(),
+                background_opacity: 0.6,
+                style_preset: Some("karaoke".into()),
+                highlight_color: Some("#facc15".into()),
+            },
+            SubtitleItem {
+                id: "s2".into(),
+                start_ms: 2000,
+                end_ms: 4000,
+                text: "Pill style".into(),
+                secondary_text: None,
+                font_size: 40,
+                color: "#ffffff".into(),
+                background_opacity: 0.7,
+                style_preset: Some("pill".into()),
+                highlight_color: None,
+            },
+        ];
+        let ass = generate_ass_content(&subs, &[], 1920, 1080);
+        assert!(ass.contains("\\kf"));
+        assert!(ass.contains("\\bord14"));
     }
 
     #[test]

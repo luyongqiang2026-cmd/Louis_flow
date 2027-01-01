@@ -73,6 +73,8 @@ export interface CanvasStyleConfig {
   perspectiveDepth?: number;
   /** 3D 屏幕预设 */
   screen3dPreset?: 'none' | 'leftFloat' | 'rightFloat' | 'topShowcase' | 'cinema' | 'breath' | null;
+  /** 是否启用光标动态拖尾 */
+  cursorTrail?: boolean;
 }
 
 export interface ProjectMeta {
@@ -102,7 +104,10 @@ export type TransitionType =
   | 'smoothLeft'
   | 'circleOpen'
   | 'pixelize'
-  | 'zoomIn';
+  | 'zoomIn'
+  | 'whipPan'
+  | 'flashWhite'
+  | 'glitch';
 
 export type TransitionSfxType = 'none' | 'whoosh' | 'flip' | 'pop';
 
@@ -165,6 +170,7 @@ export interface FocusZoomKeyframe {
   centerY: number;
   zoom: number;
   transitionMs: number;
+  bezier?: [number, number, number, number] | null;
 }
 
 export interface ClipScreen3d {
@@ -174,6 +180,7 @@ export interface ClipScreen3d {
   perspectiveDepth: number;
   preset?: 'none' | 'leftFloat' | 'rightFloat' | 'topShowcase' | 'cinema' | 'breath' | null;
   easing?: 'linear' | 'easeOut' | 'spring' | null;
+  bezier?: [number, number, number, number] | null;
 }
 
 export interface PointerEventRecord {
@@ -205,6 +212,8 @@ export interface AgentBridgeStatus {
   protocol: string;
 }
 
+export type SpeedRampPreset = 'none' | 'montage' | 'hero' | 'flash' | 'bullet';
+
 export interface MainClip {
   id: string;
   assetId: string;
@@ -223,6 +232,13 @@ export interface MainClip {
   keyHints?: KeyHintRecord[];
   /** 可选单片段级 3D 屏幕倾斜覆盖 */
   screen3d?: ClipScreen3d | null;
+  /** 可选变速曲线预设 */
+  speedRampPreset?: SpeedRampPreset | null;
+}
+
+export interface VolumeKeyframe {
+  timeMs: number;
+  volume: number;
 }
 
 export interface AudioClip {
@@ -243,6 +259,8 @@ export interface AudioClip {
   normalizeLufs?: number | null;
   /** 音画同步偏移微调（-500 ~ 500 毫秒） */
   syncOffsetMs?: number;
+  /** 音量包络线关键帧（时间相对片段起点） */
+  volumeKeyframes?: VolumeKeyframe[];
 }
 
 export type OverlayShape = 'rect' | 'rounded' | 'circle';
@@ -300,6 +318,8 @@ export interface FinalizeRecordingResult {
   keyHints?: KeyHintRecord[];
 }
 
+export type SubtitleStylePreset = 'classic' | 'karaoke' | 'pill' | 'neon' | 'outline';
+
 export interface SubtitleItem {
   id: string;
   startMs: number;
@@ -309,6 +329,8 @@ export interface SubtitleItem {
   fontSize: number;
   color: string;
   backgroundOpacity: number;
+  stylePreset?: SubtitleStylePreset | null;
+  highlightColor?: string | null;
 }
 
 export type AnnotationKind = 'blur' | 'box' | 'arrow' | 'text' | 'spotlight' | 'highlight';
@@ -661,6 +683,9 @@ export const TRANSITION_LABELS: Record<TransitionType, string> = {
   circleOpen: '圆形展开',
   pixelize: '像素溶解',
   zoomIn: '缩放切入',
+  whipPan: '甩镜横移',
+  flashWhite: '闪白过渡',
+  glitch: '故障风',
 };
 
 /** 运镜预设中文显示名称映射 */

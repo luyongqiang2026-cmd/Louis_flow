@@ -189,6 +189,16 @@ export async function pickExportVideoPath(defaultName: string): Promise<string |
   return typeof result === 'string' ? result : null;
 }
 
+/** 选择导出独立封面 PNG 路径 */
+export async function pickImageSavePath(defaultName: string): Promise<string | null> {
+  const result = await save({
+    title: '导出封面 PNG 图片',
+    defaultPath: `${defaultName}.png`,
+    filters: [{ name: 'PNG 图片 (*.png)', extensions: ['png'] }],
+  });
+  return typeof result === 'string' ? result : null;
+}
+
 /** 选择本机 Google Cloud Service Account JSON 密钥文件 */
 export async function pickServiceAccountJsonFile(): Promise<string | null> {
   const result = await open({
@@ -275,6 +285,10 @@ export const backend = {
   importAudio: (paths: string[]) => invoke<Asset[]>('cmd_import_audio', { paths }),
   importImageDataUrl: (dataUrl: string, label?: string | null) =>
     invoke<Asset>('cmd_import_image_data_url', { dataUrl, label: label ?? null }),
+  saveDataUrlFile: (dataUrl: string, targetPath: string) =>
+    invoke<string>('cmd_save_data_url_file', { dataUrl, targetPath }),
+  encodePngFramesToMp4: (frames: string[], fps: number, label?: string | null) =>
+    invoke<Asset>('cmd_encode_png_frames_to_mp4', { frames, fps, label: label ?? null }),
   listBuiltinVideos: () => invoke<Asset[]>('cmd_list_builtin_videos'),
   addBuiltinVideos: (paths: string[]) => invoke<Asset[]>('cmd_add_builtin_videos', { paths }),
   generateSfxAsset: (

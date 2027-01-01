@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   EyeOff,
   Focus,
+  Grid3X3,
   Highlighter,
   Monitor,
   Pause,
@@ -49,6 +50,10 @@ import { KeyHintHud } from './KeyHintHud';
 
 export function PreviewCanvas() {
   const { bi } = useI18n();
+  const [safeGuide, setSafeGuide] = useState<'off' | 'grid' | 'bilibili' | 'douyin' | 'youtube'>('off');
+  const [canvasZoom, setCanvasZoom] = useState<'fit' | 1 | 2>('fit');
+  const [canvasPan, setCanvasPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const panDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const project = useProjectStore((s) => s.project);
   const actualPlayheadMs = useProjectStore((s) => s.playheadMs);
   const hoverPreviewMs = useProjectStore((s) => s.hoverPreviewMs);
@@ -558,6 +563,33 @@ export function PreviewCanvas() {
               ctx.globalAlpha = transProgress;
               drawNext(0.85 + 0.15 * transProgress);
               break;
+            case 'whipPan': {
+              const easeP = 1 - Math.pow(1 - transProgress, 3);
+              ctx.globalAlpha = Math.min(1, 0.3 + transProgress * 0.7);
+              drawNext(1.04, -cw * (1 - easeP), 0);
+              break;
+            }
+            case 'flashWhite': {
+              if (transProgress >= 0.5) drawNext();
+              const flashAlpha = 1 - Math.abs(transProgress * 2 - 1);
+              ctx.fillStyle = `rgba(255,255,255,${Math.pow(flashAlpha, 1.3).toFixed(3)})`;
+              ctx.fillRect(0, 0, cw, ch);
+              break;
+            }
+            case 'glitch': {
+              ctx.globalAlpha = transProgress;
+              drawNext();
+              const shift = Math.sin(transProgress * Math.PI * 12) * 14 * (1 - Math.abs(transProgress - 0.5) * 2);
+              ctx.save();
+              ctx.globalAlpha = 0.28;
+              ctx.globalCompositeOperation = 'screen';
+              ctx.fillStyle = '#06b6d4';
+              ctx.fillRect(shift, ch * 0.25, cw, ch * 0.12);
+              ctx.fillStyle = '#ec4899';
+              ctx.fillRect(-shift, ch * 0.62, cw, ch * 0.1);
+              ctx.restore();
+              break;
+            }
             default:
               break;
           }
@@ -635,6 +667,27 @@ export function PreviewCanvas() {
             const [px, py] = mapPoint(ptr.x, ptr.y);
             const sizeMul = Math.max(0.7, Math.min(2.2, canvasStyle.cursorSize ?? 1.0));
             const s = (cw / 1920) * sizeMul * (ptr.pressed ? 0.88 : 1);
+            // 可选光标动态拖尾（采样过去 4 个时间点形成平滑残影）
+            if (canvasStyle.cursorTrail) {
+              const trailOffsets = [110, 75, 45, 22];
+              trailOffsets.forEach((dt, idx) => {
+                const tp = sampleSmoothedPointer(pointerEvents, Math.max(0, rawTimeMs - dt), {
+                  smoothing: canvasStyle.cursorSmoothing ?? 0.32,
+                });
+                if (!tp) return;
+                const [tx, ty] = mapPoint(tp.x, tp.y);
+                const dist = Math.hypot(px - tx, py - ty);
+                if (dist < 2) return;
+                const frac = (idx + 1) / trailOffsets.length;
+                ctx.save();
+                ctx.globalAlpha = frac * 0.28;
+                ctx.fillStyle = effectiveStyle === 'highlight' ? '#facc15' : '#38bdf8';
+                ctx.beginPath();
+                ctx.arc(tx, ty, Math.max(2, (5 + frac * 6) * (cw / 1920) * sizeMul), 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+              });
+            }
             ctx.save();
             if (effectiveStyle === 'highlight') {
               ctx.beginPath();
@@ -913,7 +966,11 @@ export function PreviewCanvas() {
 
       // 实时叠加覆盖轨（Logo 水印 / 图片叠加 / 外部视频画中画 / 圆形讲师头像）
       for (const oc of project.timeline.overlayTrack) {
-        if (playheadMs < oc.startMs || playheadMs > oc.startMs + oc.durationMs) continue;
+        const effStartMs = Math.max(
+          0,
+          oc.startMs + Math.max(-500, Math.min(500, oc.syncOffsetMs ?? 0))
+        );
+        if (playheadMs < effStartMs || playheadMs > effStartMs + oc.durationMs) continue;
         const ovAsset = assetMap.get(oc.assetId);
         if (!ovAsset) continue;
 
@@ -924,8 +981,8 @@ export function PreviewCanvas() {
         let animDy = 0;
         if (anim !== 'none') {
           const rampMs = Math.min(260, Math.max(60, oc.durationMs / 2.2));
-          const tIn = Math.min(1, Math.max(0, (playheadMs - oc.startMs) / rampMs));
-          const tOut = Math.min(1, Math.max(0, (oc.startMs + oc.durationMs - playheadMs) / rampMs));
+          const tIn = Math.min(1, Math.max(0, (playheadMs - effStartMs) / rampMs));
+          const tOut = Math.min(1, Math.max(0, (effStartMs + oc.durationMs - playheadMs) / rampMs));
           const p = Math.min(tIn, tOut);
           const ease = p * p * (3 - 2 * p);
           animAlpha = ease;
@@ -1136,12 +1193,17 @@ export function PreviewCanvas() {
           ctx.fill();
           ctx.restore();
         } else {
-          // 文字/箭头标注与导出一致以 (x, y) 为中心锚点绘制胶囊
+          // 文字/箭头标注与导出一致以 (x, y) 为中心锚点绘制胶囊；箭头支持入场 350ms 描绘揭示动画
           const label =
             ann.kind === 'arrow'
               ? `➜ ${ann.text || ''}`.trim()
               : ann.text || '标注';
           const fontSize = Math.max(13, Math.round(34 * (cw / Math.max(1, project.meta.width))));
+          const drawOnP =
+            ann.kind === 'arrow'
+              ? Math.max(0, Math.min(1, (playheadMs - ann.startMs) / 350))
+              : 1;
+          const easeDraw = 1 - Math.pow(1 - drawOnP, 3);
           ctx.save();
           ctx.globalAlpha = annAlpha;
           ctx.font = `600 ${fontSize}px "Microsoft YaHei UI", "PingFang SC", sans-serif`;
@@ -1152,6 +1214,12 @@ export function PreviewCanvas() {
           const pillH = fontSize + padY * 2;
           const pillLeft = Math.max(0, Math.min(cw - pillW, annCenterX - pillW / 2));
           const pillTop = Math.max(0, Math.min(ch - pillH, annCenterY - pillH / 2));
+          if (ann.kind === 'arrow' && easeDraw < 0.999) {
+            ctx.beginPath();
+            ctx.rect(pillLeft - 4, pillTop - 4, (pillW + 8) * easeDraw, pillH + 8);
+            ctx.clip();
+            ctx.translate(-(1 - easeDraw) * 18, 0);
+          }
           ctx.fillStyle = 'rgba(9, 9, 11, 0.78)';
           ctx.strokeStyle = color;
           ctx.lineWidth = Math.max(1.5, strokeW * 0.6);
@@ -1230,17 +1298,82 @@ export function PreviewCanvas() {
         const bottomMargin = ch > cw ? ch * 0.14 : ch * 0.065;
         let curY = ch - bottomMargin - totalH + lineH / 2;
 
-        ctx.font = `600 ${fontSize}px "Microsoft YaHei UI", "PingFang SC", sans-serif`;
+        const preset = activeSub.stylePreset ?? 'classic';
+        const hlColor = activeSub.highlightColor || '#facc15';
+        const subProgress = Math.max(
+          0,
+          Math.min(1, (playheadMs - activeSub.startMs) / Math.max(1, activeSub.endMs - activeSub.startMs))
+        );
+        const totalChars = Math.max(
+          1,
+          primaryLines.reduce((sum, l) => sum + l.length, 0)
+        );
+        let charCursor = 0;
+
+        ctx.font = `700 ${fontSize}px "Microsoft YaHei UI", "PingFang SC", sans-serif`;
         primaryLines.forEach((line) => {
           const lw = ctx.measureText(line).width;
-          if (activeSub.backgroundOpacity > 0.01) {
-            ctx.fillStyle = `rgba(0, 0, 0, ${activeSub.backgroundOpacity.toFixed(2)})`;
+          if (preset === 'pill') {
+            ctx.fillStyle = `rgba(0, 0, 0, ${Math.max(0.55, activeSub.backgroundOpacity).toFixed(2)})`;
             ctx.beginPath();
-            ctx.roundRect(cw / 2 - lw / 2 - 12, curY - lineH / 2 + 1, lw + 24, lineH - 2, 5);
+            ctx.roundRect(cw / 2 - lw / 2 - 18, curY - lineH / 2, lw + 36, lineH, lineH / 2);
             ctx.fill();
+            ctx.fillStyle = activeSub.color || '#ffffff';
+            ctx.fillText(line, cw / 2, curY);
+          } else if (preset === 'neon') {
+            ctx.save();
+            ctx.shadowColor = hlColor;
+            ctx.shadowBlur = Math.max(8, fontSize * 0.4);
+            ctx.lineWidth = Math.max(2, fontSize * 0.08);
+            ctx.strokeStyle = hlColor;
+            ctx.strokeText(line, cw / 2, curY);
+            ctx.fillStyle = activeSub.color || '#ffffff';
+            ctx.fillText(line, cw / 2, curY);
+            ctx.restore();
+          } else if (preset === 'outline') {
+            ctx.save();
+            ctx.lineWidth = Math.max(3, fontSize * 0.14);
+            ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+            ctx.lineJoin = 'round';
+            ctx.strokeText(line, cw / 2, curY);
+            ctx.fillStyle = activeSub.color || '#ffffff';
+            ctx.fillText(line, cw / 2, curY);
+            ctx.restore();
+          } else if (preset === 'karaoke') {
+            if (activeSub.backgroundOpacity > 0.01) {
+              ctx.fillStyle = `rgba(0, 0, 0, ${activeSub.backgroundOpacity.toFixed(2)})`;
+              ctx.beginPath();
+              ctx.roundRect(cw / 2 - lw / 2 - 14, curY - lineH / 2 + 1, lw + 28, lineH - 2, 8);
+              ctx.fill();
+            }
+            const activeChars = Math.round(totalChars * subProgress);
+            const startX = cw / 2 - lw / 2;
+            const prevAlign = ctx.textAlign;
+            ctx.textAlign = 'left';
+            let x = startX;
+            for (const ch of line) {
+              const chW = ctx.measureText(ch).width;
+              const lit = charCursor < activeChars;
+              ctx.lineWidth = Math.max(2, fontSize * 0.09);
+              ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+              ctx.lineJoin = 'round';
+              ctx.strokeText(ch, x, curY);
+              ctx.fillStyle = lit ? hlColor : activeSub.color || '#ffffff';
+              ctx.fillText(ch, x, curY);
+              x += chW;
+              charCursor += 1;
+            }
+            ctx.textAlign = prevAlign;
+          } else {
+            if (activeSub.backgroundOpacity > 0.01) {
+              ctx.fillStyle = `rgba(0, 0, 0, ${activeSub.backgroundOpacity.toFixed(2)})`;
+              ctx.beginPath();
+              ctx.roundRect(cw / 2 - lw / 2 - 12, curY - lineH / 2 + 1, lw + 24, lineH - 2, 5);
+              ctx.fill();
+            }
+            ctx.fillStyle = activeSub.color || '#ffffff';
+            ctx.fillText(line, cw / 2, curY);
           }
-          ctx.fillStyle = activeSub.color || '#ffffff';
-          ctx.fillText(line, cw / 2, curY);
           curY += lineH;
         });
 
@@ -1402,18 +1535,19 @@ export function PreviewCanvas() {
             Math.min(2000, clip3d ? clip3d.perspectiveDepth : cs?.perspectiveDepth ?? 1200)
           );
           const phase = playheadMs / 1000;
-          const tx = isBreath ? rawTx * Math.cos(phase * 0.9) + Math.sin(phase * 0.6) * 1.5 : rawTx;
-          const ty = isBreath ? rawTy + Math.sin(phase * 0.7) * 2.0 : rawTy;
-          const tz = isBreath ? rawTz + Math.sin(phase * 0.5) * 0.8 : rawTz;
+          const tx = isBreath ? rawTx + Math.sin(phase * 1.35) * 1.8 : rawTx;
+          const ty = isBreath ? rawTy + Math.cos(phase * 1.35) * 1.4 : rawTy;
+          const tz = isBreath ? rawTz + Math.sin(phase * 1.35) * 0.5 : rawTz;
           const tiltActive =
             !compareOriginal &&
             (Math.abs(rawTx) > 0.2 || Math.abs(rawTy) > 0.2 || Math.abs(rawTz) > 0.2 || isBreath);
-          const easingCss =
-            clip3d?.easing === 'spring'
-              ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
-              : clip3d?.easing === 'linear'
-              ? 'linear'
-              : 'cubic-bezier(0.22, 1, 0.36, 1)';
+          const easingCss = clip3d?.bezier
+            ? `cubic-bezier(${clip3d.bezier[0]}, ${clip3d.bezier[1]}, ${clip3d.bezier[2]}, ${clip3d.bezier[3]})`
+            : clip3d?.easing === 'spring'
+            ? 'cubic-bezier(0.34, 1.56, 0.64, 1)'
+            : clip3d?.easing === 'linear'
+            ? 'linear'
+            : 'cubic-bezier(0.22, 1, 0.36, 1)';
           const dofStrength = !compareOriginal ? Math.max(0, Math.min(1, cs?.depthOfField ?? 0)) : 0;
           const tiltWithFraming = tiltActive && !!cs && hasCanvasFraming(cs);
           const flatBackdropStyle = tiltWithFraming
@@ -1425,13 +1559,37 @@ export function PreviewCanvas() {
               ? `radial-gradient(circle at 20% 25%, rgba(56,189,248,0.42), transparent 58%), radial-gradient(circle at 82% 72%, rgba(192,132,252,0.38), transparent 62%), radial-gradient(circle at 52% 12%, rgba(251,146,60,0.22), transparent 48%), linear-gradient(${(cs.backgroundAngle ?? 135) + 90}deg, ${cs.backgroundStart || '#0f172a'}, ${cs.backgroundEnd || '#1e1b4b'})`
               : '#0b0d11'
             : undefined;
+          const zoomScale = canvasZoom === 'fit' ? 1 : canvasZoom === 1 ? 1.25 : 2;
           return (
             <div
               className={`relative rounded-lg overflow-hidden flex items-center justify-center ${
+                canvasZoom !== 'fit' ? 'cursor-grab active:cursor-grabbing' : ''
+              } ${
                 spans.length === 0
                   ? 'bg-[#161618] border border-[#2e2e34] shadow-sm'
                   : 'bg-black shadow-xl shadow-black/25 ring-1 ring-black/15'
               }`}
+              onPointerDown={(e) => {
+                if (canvasZoom === 'fit') return;
+                (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+                panDragRef.current = {
+                  sx: e.clientX,
+                  sy: e.clientY,
+                  ox: canvasPan.x,
+                  oy: canvasPan.y,
+                };
+              }}
+              onPointerMove={(e) => {
+                if (!panDragRef.current || canvasZoom === 'fit') return;
+                const d = panDragRef.current;
+                setCanvasPan({
+                  x: d.ox + (e.clientX - d.sx),
+                  y: d.oy + (e.clientY - d.sy),
+                });
+              }}
+              onPointerUp={() => {
+                panDragRef.current = null;
+              }}
               style={{
                 aspectRatio: `${metaW} / ${metaH}`,
                 height: isTallCanvas ? '100%' : undefined,
@@ -1441,6 +1599,17 @@ export function PreviewCanvas() {
                 background: flatBackdropStyle,
               }}
             >
+              <div
+                className="relative w-full h-full flex items-center justify-center"
+                style={
+                  canvasZoom !== 'fit'
+                    ? {
+                        transform: `translate(${canvasPan.x}px, ${canvasPan.y}px) scale(${zoomScale})`,
+                        transformOrigin: 'center center',
+                      }
+                    : undefined
+                }
+              >
               {tiltWithFraming && cs.backgroundType === 'wallpaper' && cs.wallpaperPath && (
                 <img
                   src={toMediaUrl(cs.wallpaperPath)}
@@ -1476,6 +1645,48 @@ export function PreviewCanvas() {
                       'radial-gradient(ellipse 62% 62% at 50% 50%, transparent 48%, rgba(0,0,0,0.92) 100%)',
                   }}
                 />
+              )}
+
+              {/* 构图九宫格 / 平台安全框参考线 */}
+              {safeGuide !== 'off' && (
+                <div className="pointer-events-none absolute inset-0 z-30">
+                  {safeGuide === 'grid' && (
+                    <div className="w-full h-full grid grid-cols-3 grid-rows-3">
+                      {Array.from({ length: 9 }).map((_, idx) => (
+                        <div key={idx} className="border border-white/25" />
+                      ))}
+                    </div>
+                  )}
+                  {safeGuide === 'bilibili' && (
+                    <>
+                      <div className="absolute inset-x-0 top-0 h-[8%] bg-rose-500/18 border-b border-dashed border-rose-300/70 flex items-center justify-center text-[10px] text-rose-100">
+                        {bi('顶栏/弹幕区', 'Top / Danmaku')}
+                      </div>
+                      <div className="absolute inset-x-0 bottom-0 h-[12%] bg-rose-500/18 border-t border-dashed border-rose-300/70 flex items-center justify-center text-[10px] text-rose-100">
+                        {bi('B站进度条遮挡区', 'Bilibili Control Bar')}
+                      </div>
+                    </>
+                  )}
+                  {safeGuide === 'douyin' && (
+                    <>
+                      <div className="absolute inset-x-0 top-0 h-[11%] bg-amber-500/18 border-b border-dashed border-amber-300/70" />
+                      <div className="absolute right-0 top-[28%] bottom-[16%] w-[18%] bg-amber-500/20 border-l border-dashed border-amber-300/70 flex items-center justify-center text-[9px] text-amber-100">
+                        {bi('右侧图标', 'Icons')}
+                      </div>
+                      <div className="absolute inset-x-0 bottom-0 h-[18%] bg-amber-500/20 border-t border-dashed border-amber-300/70 flex items-center justify-center text-[10px] text-amber-100">
+                        {bi('抖音标题与底栏安全区', 'Douyin Caption Area')}
+                      </div>
+                    </>
+                  )}
+                  {safeGuide === 'youtube' && (
+                    <>
+                      <div className="absolute inset-[5%] border border-dashed border-sky-300/70 rounded" />
+                      <div className="absolute inset-x-0 bottom-0 h-[10%] bg-sky-500/15 border-t border-dashed border-sky-300/70 flex items-center justify-center text-[10px] text-sky-100">
+                        {bi('YouTube 进度条与字幕安全区', 'YouTube Controls / CC')}
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
 
           {compareOriginal && (
@@ -1518,6 +1729,7 @@ export function PreviewCanvas() {
               </p>
             </div>
           )}
+              </div>
             </div>
           );
         })()}
@@ -1556,6 +1768,47 @@ export function PreviewCanvas() {
             title={bi('跳到结尾', 'Go to End')}
           >
             <SkipForward className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => {
+              const order: Array<typeof safeGuide> = ['off', 'grid', 'bilibili', 'douyin', 'youtube'];
+              setSafeGuide(order[(order.indexOf(safeGuide) + 1) % order.length]);
+            }}
+            className={`ml-1 px-1.5 py-1 rounded text-[10px] flex items-center gap-1 border transition ${
+              safeGuide !== 'off'
+                ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                : 'border-transparent text-zinc-400 hover:text-zinc-100 hover:bg-[#222226]'
+            }`}
+            title={bi('切换九宫格与 B站/抖音/YouTube 安全框参考线', 'Toggle grid & platform safe zone guides')}
+          >
+            <Grid3X3 className="w-3 h-3" />
+            <span className="hidden md:inline">
+              {safeGuide === 'off'
+                ? bi('参考线', 'Guides')
+                : safeGuide === 'grid'
+                ? bi('九宫格', 'Grid')
+                : safeGuide === 'bilibili'
+                ? 'B站'
+                : safeGuide === 'douyin'
+                ? bi('抖音', 'Douyin')
+                : 'YT'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next: 'fit' | 1 | 2 = canvasZoom === 'fit' ? 1 : canvasZoom === 1 ? 2 : 'fit';
+              setCanvasZoom(next);
+              if (next === 'fit') setCanvasPan({ x: 0, y: 0 });
+            }}
+            className={`px-1.5 py-1 rounded text-[10px] border transition tabular-nums ${
+              canvasZoom !== 'fit'
+                ? 'bg-indigo-500/20 border-indigo-400/50 text-indigo-200'
+                : 'border-transparent text-zinc-400 hover:text-zinc-100 hover:bg-[#222226]'
+            }`}
+            title={bi('切换画布缩放（适配 / 100% / 200%，放大后可拖拽平移）', 'Toggle canvas zoom (Fit / 100% / 200%)')}
+          >
+            {canvasZoom === 'fit' ? bi('适配', 'Fit') : `${canvasZoom * 100}%`}
           </button>
         </div>
 

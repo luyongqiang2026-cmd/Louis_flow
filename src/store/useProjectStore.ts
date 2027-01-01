@@ -33,6 +33,7 @@ import type {
   SubtitleItem,
   TimelineMarker,
   TransitionConfig,
+  VolumeKeyframe,
 } from '../types/project';
 
 /**
@@ -164,9 +165,17 @@ interface EditorState {
   setCompareOriginal: (v: boolean) => void;
   isPlaying: boolean;
   mutePreviewAudio: boolean;
+  trackSolo: 'none' | 'voice' | 'bgm';
+  setTrackSolo: (track: 'none' | 'voice' | 'bgm') => void;
   /** 时间轴缩放（每秒像素数） */
   pxPerSecond: number;
   selection: Selection;
+  /** 主轨道多选片段 ID 集合（Ctrl/Shift+Click） */
+  selectedMainIds: string[];
+  toggleMainMultiSelect: (id: string, range?: boolean) => void;
+  clearMainMultiSelect: () => void;
+  batchDeleteMainClips: (ids: string[]) => void;
+  batchUpdateMainClips: (ids: string[], patch: Partial<MainClip>) => void;
   /** 时间轴磁吸对齐开关（默认开启，拖拽时按住 Alt 可临时关闭） */
   snapEnabled: boolean;
   /** 跨轨波纹联动开关（删除片段或剪气口时自动前移后续字幕与标注） */
@@ -245,6 +254,11 @@ interface EditorState {
     patch: Partial<AudioClip>,
     recordHistory?: boolean
   ) => void;
+  updateAudioVolumeKeyframes: (
+    track: 'voice' | 'bgm',
+    id: string,
+    keyframes: VolumeKeyframe[]
+  ) => void;
   splitSelectedAudioAtPlayhead: () => void;
   deleteAudioClip: (track: 'voice' | 'bgm', id: string) => void;
   syncSlideDurationToLinkedAudio: (slideId: string) => void;
@@ -261,6 +275,8 @@ interface EditorState {
     fontSize: number;
     color: string;
     backgroundOpacity: number;
+    stylePreset?: SubtitleItem['stylePreset'];
+    highlightColor?: string | null;
   }) => void;
   deleteSubtitle: (id: string) => void;
   clearSubtitles: () => void;
@@ -391,14 +407,81 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   compareOriginal: false,
   isPlaying: false,
   mutePreviewAudio: false,
+  trackSolo: 'none',
   pxPerSecond: 48,
   selection: { kind: 'none' },
+  selectedMainIds: [],
   snapEnabled: true,
   rippleEnabled: false,
   exportRangeInMs: null,
   exportRangeOutMs: null,
   depsStatus: null,
   toast: null,
+
+  toggleMainMultiSelect: (id, range = false) =>
+    set((s) => {
+      const ids = s.project.timeline.mainTrack.map((c) => c.id);
+      if (!ids.includes(id)) return s;
+      if (range && s.selection.kind === 'main') {
+        const anchorIdx = ids.indexOf(s.selection.id);
+        const targetIdx = ids.indexOf(id);
+        if (anchorIdx >= 0 && targetIdx >= 0) {
+          const [lo, hi] = anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+          return {
+            selectedMainIds: ids.slice(lo, hi + 1),
+            selection: { kind: 'main', id },
+          };
+        }
+      }
+      const current = s.selectedMainIds.length > 0
+        ? s.selectedMainIds
+        : s.selection.kind === 'main'
+        ? [s.selection.id]
+        : [];
+      const exists = current.includes(id);
+      const next = exists ? current.filter((x) => x !== id) : [...current, id];
+      return {
+        selectedMainIds: next,
+        selection: next.length > 0 ? { kind: 'main', id: next[next.length - 1] } : { kind: 'none' },
+      };
+    }),
+
+  clearMainMultiSelect: () => set({ selectedMainIds: [] }),
+
+  batchDeleteMainClips: (ids) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    set((s) => ({
+      ...commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          mainTrack: p.timeline.mainTrack.filter((c) => !idSet.has(c.id)),
+        },
+      })),
+      selectedMainIds: [],
+      selection:
+        s.selection.kind === 'main' && idSet.has(s.selection.id)
+          ? { kind: 'none' }
+          : s.selection,
+    }));
+  },
+
+  batchUpdateMainClips: (ids, patch) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    set((s) =>
+      commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          mainTrack: p.timeline.mainTrack.map((c) =>
+            idSet.has(c.id) ? { ...c, ...patch } : c
+          ),
+        },
+      }))
+    );
+  },
 
   setDepsStatus: (status) => set({ depsStatus: status }),
   showToast: (type, text) => set({ toast: { type, text } }),
@@ -559,6 +642,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   setCompareOriginal: (v) => set({ compareOriginal: v }),
   setIsPlaying: (playing) => set({ isPlaying: playing }),
   setMutePreviewAudio: (muted) => set({ mutePreviewAudio: muted }),
+  setTrackSolo: (track) => set({ trackSolo: track }),
   setPxPerSecond: (px) => set({ pxPerSecond: Math.max(8, Math.min(240, Math.round(px))) }),
   setSelection: (sel) => set({ selection: sel }),
 
@@ -1104,6 +1188,26 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       return commitProject(s, updater);
     }),
 
+  updateAudioVolumeKeyframes: (track, id, keyframes) =>
+    set((s) => {
+      const key = track === 'bgm' ? 'bgmTrack' : 'voiceTrack';
+      const sorted = [...keyframes]
+        .map((k) => ({
+          timeMs: Math.max(0, Math.round(k.timeMs)),
+          volume: Math.max(0, Math.min(2.5, k.volume)),
+        }))
+        .sort((a, b) => a.timeMs - b.timeMs);
+      return commitProject(s, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          [key]: p.timeline[key].map((c) =>
+            c.id === id ? { ...c, volumeKeyframes: sorted } : c
+          ),
+        },
+      }));
+    }),
+
   splitSelectedAtPlayhead: () => {
     const s = get();
     const { selection, playheadMs, project } = s;
@@ -1384,6 +1488,8 @@ export const useProjectStore = create<EditorState>((set, get) => ({
             fontSize: style.fontSize,
             color: style.color,
             backgroundOpacity: style.backgroundOpacity,
+            ...(style.stylePreset !== undefined ? { stylePreset: style.stylePreset } : {}),
+            ...(style.highlightColor !== undefined ? { highlightColor: style.highlightColor } : {}),
           })),
         },
       }))

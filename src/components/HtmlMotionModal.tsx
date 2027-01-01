@@ -1,16 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Code2, Eye, Loader2, Plus, Layers, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Code2, Eye, Film, Loader2, Play, Plus, Layers, Square, X } from 'lucide-react';
 
 import { useI18n } from '../lib/i18n';
-import { backend } from '../lib/tauri';
+import {
+  drawAnimatedMotionCard,
+  renderMotionCardToDataUrl,
+  type MotionCardKind,
+} from '../lib/htmlCardAnimator';
+import { backend, isTauriRuntime } from '../lib/tauri';
 import { useProjectStore } from '../store/useProjectStore';
 import type { Asset, HtmlCardMeta } from '../types/project';
 
 /**
  * HTML 素材与可编辑动效卡片生成器
  * 内置 5 套 HTML/CSS 模板（代码终端 / KPI 指标 / 步骤清单 / 金句引用 / 自定义 HTML），
- * 支持可视化编辑、直接修改 HTML 源码、沙盒 iframe 实时预览，
- * 并通过 SVG <foreignObject> 一键栅格化为高清 PNG 插入主轨或覆盖轨，同时保留 htmlMeta 支持二次编辑原位替换。
+ * 支持可视化编辑、直接修改 HTML 源码、实时 Canvas2D 动效预览（播放动画）与沙盒预览，
+ * 支持一键导出高清 PNG 或 24fps 动态 MP4 插入主轨/覆盖轨，同时保留 htmlMeta 支持二次编辑原位替换。
  */
 
 interface HtmlMotionModalProps {
@@ -90,7 +95,6 @@ function buildTemplateMarkup(
 </div>`;
   }
 
-  // quote
   const quoteBody = escapeXml(lines.join(' ') || '用清晰的结构讲透每一个复杂问题。');
   return `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;${bg}font-family:'PingFang SC','Microsoft YaHei UI',system-ui,sans-serif;box-sizing:border-box;padding:64px;">
   <div style="max-width:78%;padding:56px 68px;border-radius:28px;background:rgba(15,23,42,0.88);border:2px solid rgba(255,255,255,0.14);box-shadow:0 28px 80px rgba(0,0,0,0.5);">
@@ -161,6 +165,9 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
     buildTemplateMarkup('code', TEMPLATE_DEFAULTS.code.title, TEMPLATE_DEFAULTS.code.body, TEMPLATE_DEFAULTS.code.accent, false)
   );
   const [busy, setBusy] = useState(false);
+  const [animPlaying, setAnimPlaying] = useState(false);
+  const animCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open || !editingAsset?.htmlMeta) return;
@@ -182,6 +189,49 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
 
   const w = project.meta.width || 1920;
   const h = project.meta.height || 1080;
+  const isBuiltin = !editCode && templateId !== 'custom';
+
+  // Canvas2D 动态预览循环（内置模板支持播放 0→1 揭示动画）
+  useEffect(() => {
+    if (!open || !isBuiltin) return;
+    const canvas = animCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const previewW = 640;
+    const previewH = Math.round((640 * h) / Math.max(1, w));
+    canvas.width = previewW;
+    canvas.height = previewH;
+
+    const card = {
+      kind: templateId as MotionCardKind,
+      title,
+      body,
+      accent,
+      transparentBg,
+    };
+
+    if (!animPlaying) {
+      drawAnimatedMotionCard(ctx, previewW, previewH, card, 1);
+      return;
+    }
+
+    const start = performance.now();
+    const cycleMs = 2600;
+    const tick = (now: number) => {
+      const elapsed = (now - start) % cycleMs;
+      // 前 1.8s 执行动画揭示，后 0.8s 停留在完整态
+      const p = Math.min(1, elapsed / 1800);
+      drawAnimatedMotionCard(ctx, previewW, previewH, card, p);
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    };
+  }, [open, isBuiltin, animPlaying, templateId, title, body, accent, transparentBg, w, h]);
 
   const activeMarkup = useMemo(() => {
     if (editCode || templateId === 'custom') return customHtml;
@@ -200,6 +250,7 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
     setTemplateId(id);
     if (id === 'custom') {
       setEditCode(true);
+      setAnimPlaying(false);
       return;
     }
     const d = TEMPLATE_DEFAULTS[id];
@@ -211,6 +262,20 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
   };
 
   const rasterizeToPngDataUrl = async (): Promise<string> => {
+    if (isBuiltin) {
+      return renderMotionCardToDataUrl(
+        w,
+        h,
+        {
+          kind: templateId as MotionCardKind,
+          title,
+          body,
+          accent,
+          transparentBg,
+        },
+        1
+      );
+    }
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
       <foreignObject width="100%" height="100%">
         <div xmlns="http://www.w3.org/1999/xhtml" style="width:${w}px;height:${h}px;margin:0;padding:0;overflow:hidden;">
@@ -224,7 +289,8 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
         const el = new Image();
         el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error(bi('HTML 渲染失败，请检查标签是否正确闭合', 'HTML render failed; ensure XHTML tags are properly closed')));
+        el.onerror = () =>
+          reject(new Error(bi('HTML 渲染失败，请检查标签是否正确闭合', 'HTML render failed; ensure XHTML tags are properly closed')));
         el.src = url;
       });
       const canvas = document.createElement('canvas');
@@ -234,8 +300,64 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
       if (!ctx) throw new Error('Canvas unavailable');
       ctx.drawImage(img, 0, 0, w, h);
       return canvas.toDataURL('image/png');
+    } catch (err) {
+      if (templateId !== 'custom') {
+        return renderMotionCardToDataUrl(
+          w,
+          h,
+          { kind: templateId as MotionCardKind, title, body, accent, transparentBg },
+          1
+        );
+      }
+      throw err;
     } finally {
       URL.revokeObjectURL(url);
+    }
+  };
+
+  const handleExportVideo = async () => {
+    if (!isBuiltin) {
+      showToast('info', bi('动态视频导出目前支持内置 4 套动效模板', 'MP4 animation export supports the 4 built-in templates'));
+      return;
+    }
+    if (!isTauriRuntime()) {
+      showToast('info', bi('动态 MP4 编码需要桌面端 FFmpeg 环境', 'MP4 encoding requires the desktop Tauri runtime'));
+      return;
+    }
+    setBusy(true);
+    try {
+      const fps = 24;
+      const totalFrames = 60; // 2.5s
+      const encW = Math.min(1280, w);
+      const encH = Math.round((encW * h) / Math.max(1, w));
+      const frames: string[] = [];
+      for (let i = 0; i < totalFrames; i++) {
+        // 前 42 帧执行动画，后 18 帧定格收尾
+        const p = Math.min(1, i / 42);
+        frames.push(
+          renderMotionCardToDataUrl(
+            encW,
+            encH,
+            {
+              kind: templateId as MotionCardKind,
+              title,
+              body,
+              accent,
+              transparentBg: false,
+            },
+            p
+          )
+        );
+      }
+      const label = (title.trim() || '动效卡片').slice(0, 24);
+      const asset = await backend.encodePngFramesToMp4(frames, fps, label);
+      addAssetsAndSlides([asset], true);
+      showToast('success', bi(`已导出动态视频「${label}.mp4」并插入主轨道`, `Exported animated "${label}.mp4" to Main track`));
+      onClose();
+    } catch (err) {
+      showToast('error', `${bi('导出动态视频失败：', 'MP4 export failed: ')}${String(err)}`);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -288,18 +410,29 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl max-h-[88vh] bg-[#161618] border border-[#2e2e34] rounded-xl shadow-2xl overflow-hidden flex flex-col">
-        <div className="px-5 py-3.5 border-b border-[#252529] flex items-center justify-between">
+      <div
+        className="w-full max-w-3xl max-h-[88vh] border rounded-xl shadow-2xl overflow-hidden flex flex-col"
+        style={{
+          backgroundColor: 'var(--bg-panel)',
+          borderColor: 'var(--border-medium)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        <div
+          className="px-5 py-3.5 border-b flex items-center justify-between"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-bar)' }}
+        >
           <div className="flex items-center gap-2">
             <Code2 className="w-4 h-4 text-sky-400" />
-            <h2 className="text-sm font-semibold text-white">
-              {bi('HTML 素材卡片工坊', 'HTML Motion Cards')}
+            <h2 className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>
+              {bi('HTML 动效卡片工坊', 'HTML Motion Cards')}
             </h2>
           </div>
           <button
             onClick={onClose}
             aria-label={bi('关闭', 'Close')}
-            className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10"
+            className="p-1 rounded hover:opacity-80"
+            style={{ color: 'var(--text-muted)' }}
           >
             <X className="w-4 h-4" />
           </button>
@@ -315,11 +448,12 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
                 <button
                   key={id}
                   onClick={() => selectTemplate(id)}
-                  className={`py-1.5 px-2 rounded-md border text-[11px] transition ${
-                    active
-                      ? 'bg-[#26262e] border-sky-400/70 text-white font-medium'
-                      : 'bg-[#121215] border-[#282830] text-zinc-400 hover:text-zinc-200'
-                  }`}
+                  className="py-1.5 px-2 rounded-md border text-[11px] transition font-medium"
+                  style={{
+                    backgroundColor: active ? 'rgba(56, 189, 248, 0.16)' : 'var(--bg-well)',
+                    borderColor: active ? 'rgba(56, 189, 248, 0.65)' : 'var(--border-subtle)',
+                    color: active ? '#38bdf8' : 'var(--text-secondary)',
+                  }}
                 >
                   {bi(t.zh, t.en)}
                 </button>
@@ -327,31 +461,55 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
             })}
           </div>
 
-          {/* 实时沙盒预览 */}
-          <div className="relative rounded-lg overflow-hidden border border-[#2e2e34] bg-[#0a0c12] flex items-center justify-center p-2">
-            <div
-              className="relative overflow-hidden rounded"
-              style={{ width: 512, height: Math.round((512 * h) / Math.max(1, w)) }}
-            >
-              <iframe
-                title="HTML Motion Preview"
-                sandbox=""
-                srcDoc={previewDoc}
-                style={{
-                  width: w,
-                  height: h,
-                  transform: `scale(${512 / Math.max(1, w)})`,
-                  transformOrigin: 'top left',
-                  border: 'none',
-                  pointerEvents: 'none',
-                  background: 'transparent',
-                }}
-              />
-            </div>
+          {/* 实时预览区：内置模板优先用 Canvas2D 动效预览，自定义 HTML 使用沙盒 iframe */}
+          <div
+            className="relative rounded-lg overflow-hidden border flex items-center justify-center p-2"
+            style={{ borderColor: 'var(--border-medium)', backgroundColor: 'var(--bg-stage)' }}
+          >
+            {isBuiltin ? (
+              <>
+                <canvas
+                  ref={animCanvasRef}
+                  className="max-w-full rounded shadow-lg"
+                  style={{ maxHeight: 288 }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setAnimPlaying((v) => !v)}
+                  className="absolute bottom-3 right-3 px-2.5 py-1 rounded-md bg-black/70 hover:bg-black/85 text-white border border-white/20 text-[10px] font-medium flex items-center gap-1"
+                >
+                  {animPlaying ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  <span>{animPlaying ? bi('停止预览', 'Stop') : bi('播放动画', 'Play Animation')}</span>
+                </button>
+              </>
+            ) : (
+              <div
+                className="relative overflow-hidden rounded"
+                style={{ width: 512, height: Math.round((512 * h) / Math.max(1, w)) }}
+              >
+                <iframe
+                  title="HTML Motion Preview"
+                  sandbox=""
+                  srcDoc={previewDoc}
+                  style={{
+                    width: w,
+                    height: h,
+                    transform: `scale(${512 / Math.max(1, w)})`,
+                    transformOrigin: 'top left',
+                    border: 'none',
+                    pointerEvents: 'none',
+                    background: 'transparent',
+                  }}
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer select-none">
+            <label
+              className="flex items-center gap-2 text-[11px] cursor-pointer select-none"
+              style={{ color: 'var(--text-secondary)' }}
+            >
               <input
                 type="checkbox"
                 checked={transparentBg}
@@ -363,10 +521,18 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
             <button
               type="button"
               onClick={() => {
-                if (!editCode) setCustomHtml(activeMarkup);
+                if (!editCode) {
+                  setCustomHtml(activeMarkup);
+                  setAnimPlaying(false);
+                }
                 setEditCode((v) => !v);
               }}
-              className="px-2.5 py-1 rounded bg-[#222228] hover:bg-[#2c2c34] border border-[#32323c] text-[10px] text-zinc-200 flex items-center gap-1"
+              className="px-2.5 py-1 rounded border text-[10px] flex items-center gap-1"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-medium)',
+                color: 'var(--text-secondary)',
+              }}
             >
               {editCode ? <Eye className="w-3 h-3" /> : <Code2 className="w-3 h-3" />}
               <span>{editCode ? bi('返回表单编辑', 'Visual Form') : bi('编辑 HTML 源码', 'Edit HTML')}</span>
@@ -379,31 +545,46 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
               onChange={(e) => setCustomHtml(e.target.value)}
               rows={8}
               spellCheck={false}
-              className="w-full bg-[#0e0e12] border border-[#2e2e34] rounded-lg p-3 font-mono text-[11px] text-zinc-100 outline-none focus:border-sky-400/60"
+              className="w-full border rounded-lg p-3 font-mono text-[11px] outline-none focus:border-sky-400/60"
+              style={{
+                backgroundColor: 'var(--bg-well)',
+                borderColor: 'var(--border-medium)',
+                color: 'var(--text-primary)',
+              }}
             />
           ) : (
             <div className="space-y-3">
               <div className="grid grid-cols-[1fr_auto] gap-2">
                 <label className="space-y-1">
-                  <span className="text-[10px] text-zinc-400">{bi('标题 / 文件名 / 署名', 'Title / File / Author')}</span>
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    {bi('标题 / 文件名 / 署名', 'Title / File / Author')}
+                  </span>
                   <input
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2.5 py-1.5 text-xs outline-none focus:border-sky-400/60"
+                    className="w-full border rounded px-2.5 py-1.5 text-xs outline-none focus:border-sky-400/60"
+                    style={{
+                      backgroundColor: 'var(--bg-well)',
+                      borderColor: 'var(--border-medium)',
+                      color: 'var(--text-primary)',
+                    }}
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[10px] text-zinc-400">{bi('强调色', 'Accent')}</span>
+                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    {bi('强调色', 'Accent')}
+                  </span>
                   <input
                     type="color"
                     value={accent}
                     onChange={(e) => setAccent(e.target.value)}
-                    className="block w-12 h-[30px] rounded border border-[#2e2e34] bg-transparent cursor-pointer"
+                    className="block w-12 h-[30px] rounded border bg-transparent cursor-pointer"
+                    style={{ borderColor: 'var(--border-medium)' }}
                   />
                 </label>
               </div>
               <label className="block space-y-1">
-                <span className="text-[10px] text-zinc-400">
+                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
                   {templateId === 'code'
                     ? bi('代码内容', 'Code snippet')
                     : templateId === 'steps'
@@ -416,14 +597,22 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
                   rows={4}
-                  className="w-full bg-[#111113] border border-[#2e2e34] rounded px-2.5 py-1.5 text-xs font-mono outline-none focus:border-sky-400/60"
+                  className="w-full border rounded px-2.5 py-1.5 text-xs font-mono outline-none focus:border-sky-400/60"
+                  style={{
+                    backgroundColor: 'var(--bg-well)',
+                    borderColor: 'var(--border-medium)',
+                    color: 'var(--text-primary)',
+                  }}
                 />
               </label>
             </div>
           )}
         </div>
 
-        <div className="px-5 py-3.5 border-t border-[#252529] bg-[#131315] flex items-center justify-end gap-2">
+        <div
+          className="px-5 py-3.5 border-t flex items-center justify-end gap-2 flex-wrap"
+          style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-bar)' }}
+        >
           {editingAsset && (
             <button
               onClick={() => handleExport('replace')}
@@ -434,10 +623,25 @@ export function HtmlMotionModal({ open, onClose, editingAsset }: HtmlMotionModal
               <span>{bi('原位更新当前素材', 'Update in Place')}</span>
             </button>
           )}
+          {isBuiltin && (
+            <button
+              onClick={() => void handleExportVideo()}
+              disabled={busy}
+              className="px-3 py-1.5 rounded-md bg-violet-600 hover:bg-violet-500 text-[11px] font-medium text-white flex items-center gap-1 disabled:opacity-50"
+            >
+              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />}
+              <span>{bi('导出动态视频 (MP4)', 'Export MP4')}</span>
+            </button>
+          )}
           <button
             onClick={() => handleExport('bin')}
             disabled={busy}
-            className="px-3 py-1.5 rounded-md bg-[#232329] hover:bg-[#2d2d35] text-[11px] text-zinc-200 disabled:opacity-50"
+            className="px-3 py-1.5 rounded-md border text-[11px] disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-medium)',
+              color: 'var(--text-secondary)',
+            }}
           >
             {bi('仅存素材库', 'Save to Bin')}
           </button>

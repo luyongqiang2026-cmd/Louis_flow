@@ -59,9 +59,24 @@ interface MediaBinProps {
   onOpenHtmlMotion: () => void;
   onEditHtmlAsset?: (asset: Asset) => void;
   onOpenWidgets: () => void;
+  onOpenCoverStudio?: () => void;
+  onOpenAutoVideoWizard?: () => void;
+  onOpenAutoBroll?: () => void;
+  onOpenAutoHighlights?: () => void;
 }
 
-export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, onOpenHtmlMotion, onEditHtmlAsset, onOpenWidgets }: MediaBinProps) {
+export function MediaBin({
+  onOpenCueStudio,
+  onOpenTtsStudio,
+  onOpenTitleCard,
+  onOpenHtmlMotion,
+  onEditHtmlAsset,
+  onOpenWidgets,
+  onOpenCoverStudio,
+  onOpenAutoVideoWizard,
+  onOpenAutoBroll,
+  onOpenAutoHighlights,
+}: MediaBinProps) {
   const { bi } = useI18n();
   const [activeTab, setActiveTab] = useState<MediaTab>('slides');
   const [busyText, setBusyText] = useState<string | null>(null);
@@ -526,6 +541,58 @@ export function MediaBin({ onOpenCueStudio, onOpenTtsStudio, onOpenTitleCard, on
                 <span className="truncate">{bi('包装组件', 'Widgets')}</span>
               </button>
             </div>
+            {(onOpenCoverStudio || onOpenAutoVideoWizard) && (
+              <div className="grid grid-cols-2 gap-1.5">
+                {onOpenAutoVideoWizard && (
+                  <button
+                    onClick={onOpenAutoVideoWizard}
+                    disabled={!!busyText}
+                    title={bi('粘贴 Markdown 大纲自动拆解分镜、生成卡片与卡拉 OK 字幕', 'Generate multi-scene timeline & karaoke subs from Markdown')}
+                    className="py-1.5 px-1.5 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-100 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3 text-indigo-300 shrink-0" />
+                    <span className="truncate">{bi('脚本成片', 'Script Video')}</span>
+                  </button>
+                )}
+                {onOpenCoverStudio && (
+                  <button
+                    onClick={onOpenCoverStudio}
+                    disabled={!!busyText}
+                    title={bi('独立封面工坊：导出 B站/抖音/YouTube 三比例 PNG 封面（不占时间轴）', 'Standalone Cover Studio: export 16:9 / 4:3 / 9:16 PNG')}
+                    className="py-1.5 px-1.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-100 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                  >
+                    <ImageIcon className="w-3 h-3 text-amber-300 shrink-0" />
+                    <span className="truncate">{bi('独立封面', 'Cover PNG')}</span>
+                  </button>
+                )}
+              </div>
+            )}
+            {(onOpenAutoBroll || onOpenAutoHighlights) && (
+              <div className="grid grid-cols-2 gap-1.5">
+                {onOpenAutoBroll && (
+                  <button
+                    onClick={onOpenAutoBroll}
+                    disabled={!!busyText}
+                    title={bi('扫描字幕关键词自动推荐并插入 B-Roll 动效卡片', 'Scan subtitles and insert B-Roll motion cards')}
+                    className="py-1.5 px-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-100 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3 text-emerald-300 shrink-0" />
+                    <span className="truncate">{bi('智能 B-Roll', 'Auto B-Roll')}</span>
+                  </button>
+                )}
+                {onOpenAutoHighlights && (
+                  <button
+                    onClick={onOpenAutoHighlights}
+                    disabled={!!busyText}
+                    title={bi('30–60s 滑动窗口识别长视频高光片段，一键锁定 I/O 导出区间', 'Detect 30-60s highlight reels and lock I/O export range')}
+                    className="py-1.5 px-1.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-100 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3 text-rose-300 shrink-0" />
+                    <span className="truncate">{bi('高光切片', 'Highlights')}</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

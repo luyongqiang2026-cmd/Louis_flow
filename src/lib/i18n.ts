@@ -78,6 +78,9 @@ export const TRANSITION_LABELS_I18N: Record<Locale, Record<TransitionType, strin
     circleOpen: '圆形展开',
     pixelize: '像素溶解',
     zoomIn: '缩放切入',
+    whipPan: '甩镜横移',
+    flashWhite: '闪白过渡',
+    glitch: '故障风',
   },
   en: {
     none: 'None',
@@ -93,6 +96,9 @@ export const TRANSITION_LABELS_I18N: Record<Locale, Record<TransitionType, strin
     circleOpen: 'Circle Open',
     pixelize: 'Pixelize',
     zoomIn: 'Zoom In',
+    whipPan: 'Whip Pan',
+    flashWhite: 'Flash White',
+    glitch: 'Glitch',
   },
 };
 

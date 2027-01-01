@@ -50,10 +50,25 @@ const HtmlMotionModal = lazy(() =>
 const RecentProjectsModal = lazy(() =>
   import('./components/RecentProjectsModal').then((m) => ({ default: m.RecentProjectsModal }))
 );
+const CoverStudioModal = lazy(() =>
+  import('./components/CoverStudioModal').then((m) => ({ default: m.CoverStudioModal }))
+);
+const AutoVideoWizardModal = lazy(() =>
+  import('./components/AutoVideoWizardModal').then((m) => ({ default: m.AutoVideoWizardModal }))
+);
+const AutoBrollModal = lazy(() =>
+  import('./components/AutoBrollModal').then((m) => ({ default: m.AutoBrollModal }))
+);
+const AutoHighlightsModal = lazy(() =>
+  import('./components/AutoHighlightsModal').then((m) => ({ default: m.AutoHighlightsModal }))
+);
+const WelcomeHub = lazy(() =>
+  import('./components/WelcomeHub').then((m) => ({ default: m.WelcomeHub }))
+);
 const TtsStudioModal = lazy(() =>
   import('./components/TtsStudioModal').then((m) => ({ default: m.TtsStudioModal }))
 );
-import { recordRecentProject } from './components/RecentProjectsModal';
+import { recordRecentProject } from './lib/recentProjects';
 import { useI18n } from './lib/i18n';
 import { loadCustomShortcuts, matchesShortcut } from './lib/shortcuts';
 import {
@@ -95,6 +110,11 @@ export default function App() {
   const [htmlMotionOpen, setHtmlMotionOpen] = useState(false);
   const [editingHtmlAsset, setEditingHtmlAsset] = useState<Asset | null>(null);
   const [recentOpen, setRecentOpen] = useState(false);
+  const [coverStudioOpen, setCoverStudioOpen] = useState(false);
+  const [autoVideoOpen, setAutoVideoOpen] = useState(false);
+  const [autoBrollOpen, setAutoBrollOpen] = useState(false);
+  const [autoHighlightsOpen, setAutoHighlightsOpen] = useState(false);
+  const [welcomeDismissed, setWelcomeDismissed] = useState(false);
   const [widgetsOpen, setWidgetsOpen] = useState(false);
   const [pasteAttributesOpen, setPasteAttributesOpen] = useState(false);
   const [aiCommandOpen, setAiCommandOpen] = useState(false);
@@ -725,8 +745,26 @@ export default function App() {
             setHtmlMotionOpen(true);
           }}
           onOpenWidgets={() => setWidgetsOpen(true)}
+          onOpenCoverStudio={() => setCoverStudioOpen(true)}
+          onOpenAutoVideoWizard={() => setAutoVideoOpen(true)}
+          onOpenAutoBroll={() => setAutoBrollOpen(true)}
+          onOpenAutoHighlights={() => setAutoHighlightsOpen(true)}
         />
-        <PreviewCanvas />
+        <div className="relative flex-1 min-w-0 flex">
+          <PreviewCanvas />
+          {project.timeline.mainTrack.length === 0 && !welcomeDismissed && (
+            <Suspense fallback={null}>
+              <WelcomeHub
+                onRecord={() => setRecordOpen(true)}
+                onImportPpt={() => setCueStudioOpen(true)}
+                onOpenAutoWizard={() => setAutoVideoOpen(true)}
+                onOpenCoverStudio={() => setCoverStudioOpen(true)}
+                onOpenRecent={() => setRecentOpen(true)}
+                onDismiss={() => setWelcomeDismissed(true)}
+              />
+            </Suspense>
+          )}
+        </div>
         <InspectorPanel
           onOpenFaceSwapSettings={() => {
             setSettingsTab('faceswap');
@@ -827,6 +865,31 @@ export default function App() {
           <RecentProjectsModal
             open={recentOpen}
             onClose={() => setRecentOpen(false)}
+          />
+        )}
+        {coverStudioOpen && (
+          <CoverStudioModal
+            open={coverStudioOpen}
+            onClose={() => setCoverStudioOpen(false)}
+          />
+        )}
+        {autoVideoOpen && (
+          <AutoVideoWizardModal
+            open={autoVideoOpen}
+            onClose={() => setAutoVideoOpen(false)}
+            onOpenTtsAfter={() => setTtsOpen(true)}
+          />
+        )}
+        {autoBrollOpen && (
+          <AutoBrollModal
+            open={autoBrollOpen}
+            onClose={() => setAutoBrollOpen(false)}
+          />
+        )}
+        {autoHighlightsOpen && (
+          <AutoHighlightsModal
+            open={autoHighlightsOpen}
+            onClose={() => setAutoHighlightsOpen(false)}
           />
         )}
         {widgetsOpen && (

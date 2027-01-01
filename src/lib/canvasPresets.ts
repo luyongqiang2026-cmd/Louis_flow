@@ -36,6 +36,7 @@ export const DEFAULT_CANVAS_STYLE: CanvasStyleConfig = {
   tiltZ: 0,
   perspectiveDepth: 1200,
   screen3dPreset: 'none',
+  cursorTrail: false,
 };
 
 export interface CanvasScenePreset {

@@ -26,6 +26,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 
+import { getAudioMeterLevels } from '../lib/audioMeter';
 import { TRANSITION_LABELS_I18N, useI18n } from '../lib/i18n';
 import { capturePreviewFrameDataUrl } from '../lib/previewCapture';
 import { playSfxPreview } from '../lib/sfxPreview';
@@ -37,6 +38,7 @@ import {
 } from '../lib/time';
 import { canMergeMainClips } from '../lib/timelineUtils';
 import { useProjectStore } from '../store/useProjectStore';
+import { AudioVolumeEnvelopeSvg } from './timeline/AudioVolumeEnvelopeSvg';
 import { TRANSITION_LABELS, type TransitionSfxType, type TransitionType } from '../types/project';
 import { VoiceoverPunchInButton } from './VoiceoverPunchInButton';
 import { WaveformView } from './WaveformView';
@@ -116,6 +118,32 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const mergeAdjacentMainClips = useProjectStore((s) => s.mergeAdjacentMainClips);
   const insertFreezeFrameAtPlayhead = useProjectStore((s) => s.insertFreezeFrameAtPlayhead);
   const showToast = useProjectStore((s) => s.showToast);
+  const trackSolo = useProjectStore((s) => s.trackSolo);
+  const selectedMainIds = useProjectStore((s) => s.selectedMainIds);
+  const toggleMainMultiSelect = useProjectStore((s) => s.toggleMainMultiSelect);
+  const clearMainMultiSelect = useProjectStore((s) => s.clearMainMultiSelect);
+  const batchDeleteMainClips = useProjectStore((s) => s.batchDeleteMainClips);
+  const batchUpdateMainClips = useProjectStore((s) => s.batchUpdateMainClips);
+  const updateAudioVolumeKeyframes = useProjectStore((s) => s.updateAudioVolumeKeyframes);
+  const setTrackSolo = useProjectStore((s) => s.setTrackSolo);
+  const voiceMeterRef = useRef<HTMLDivElement | null>(null);
+  const bgmMeterRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let raf = 0;
+    const step = () => {
+      const lv = getAudioMeterLevels();
+      if (voiceMeterRef.current) {
+        voiceMeterRef.current.style.width = `${Math.round(lv.voice * 100)}%`;
+      }
+      if (bgmMeterRef.current) {
+        bgmMeterRef.current.style.width = `${Math.round(lv.bgm * 100)}%`;
+      }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   const handleInsertFreezeFrame = async () => {
     const dataUrl = capturePreviewFrameDataUrl();
@@ -141,6 +169,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const [dropMainIdx, setDropMainIdx] = useState<number | null>(null);
   const [transPopover, setTransPopover] = useState<TransitionPopoverTarget | null>(null);
   const [snapGuideMs, setSnapGuideMs] = useState<number | null>(null);
+  const [snapGuideKind, setSnapGuideKind] = useState<'playhead' | 'main' | 'audio' | 'subtitle' | 'overlay'>('main');
 
   const spans = useMemo(
     () => buildMainSpans(project.cover, project.timeline.mainTrack),
@@ -165,46 +194,60 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
       return Math.max(0, Math.round(rawMs));
     }
     const state = useProjectStore.getState();
-    const pts: number[] = [0, state.playheadMs];
-    if (state.exportRangeInMs !== null) pts.push(state.exportRangeInMs);
-    if (state.exportRangeOutMs !== null) pts.push(state.exportRangeOutMs);
+    const pts: Array<{ ms: number; kind: 'playhead' | 'main' | 'audio' | 'subtitle' | 'overlay' }> = [
+      { ms: 0, kind: 'playhead' },
+      { ms: state.playheadMs, kind: 'playhead' },
+    ];
+    if (state.exportRangeInMs !== null) pts.push({ ms: state.exportRangeInMs, kind: 'playhead' });
+    if (state.exportRangeOutMs !== null) pts.push({ ms: state.exportRangeOutMs, kind: 'playhead' });
     for (const sp of spans) {
       if (sp.id !== excludeId) {
-        pts.push(sp.startMs, sp.endMs);
+        pts.push({ ms: sp.startMs, kind: 'main' }, { ms: sp.endMs, kind: 'main' });
       }
     }
     for (const c of state.project.timeline.voiceTrack) {
-      if (c.id !== excludeId) pts.push(c.startMs, c.startMs + audioClipDuration(c));
+      if (c.id !== excludeId) {
+        pts.push({ ms: c.startMs, kind: 'audio' }, { ms: c.startMs + audioClipDuration(c), kind: 'audio' });
+      }
     }
     for (const c of state.project.timeline.bgmTrack) {
-      if (c.id !== excludeId) pts.push(c.startMs, c.startMs + audioClipDuration(c));
+      if (c.id !== excludeId) {
+        pts.push({ ms: c.startMs, kind: 'audio' }, { ms: c.startMs + audioClipDuration(c), kind: 'audio' });
+      }
     }
     for (const c of state.project.timeline.overlayTrack) {
-      if (c.id !== excludeId) pts.push(c.startMs, c.startMs + c.durationMs);
+      if (c.id !== excludeId) {
+        pts.push({ ms: c.startMs, kind: 'overlay' }, { ms: c.startMs + c.durationMs, kind: 'overlay' });
+      }
     }
     for (const c of state.project.timeline.annotationTrack ?? []) {
-      if (c.id !== excludeId) pts.push(c.startMs, c.startMs + c.durationMs);
+      if (c.id !== excludeId) {
+        pts.push({ ms: c.startMs, kind: 'overlay' }, { ms: c.startMs + c.durationMs, kind: 'overlay' });
+      }
     }
     for (const s of state.project.timeline.subtitleTrack) {
-      if (s.id !== excludeId) pts.push(s.startMs, s.endMs);
+      if (s.id !== excludeId) {
+        pts.push({ ms: s.startMs, kind: 'subtitle' }, { ms: s.endMs, kind: 'subtitle' });
+      }
     }
     for (const m of state.project.timeline.markers ?? []) {
-      pts.push(m.timeMs);
+      pts.push({ ms: m.timeMs, kind: 'playhead' });
     }
 
     const thresholdMs = Math.max(60, pxToMs(8));
-    let best: number | null = null;
+    let best: { ms: number; kind: 'playhead' | 'main' | 'audio' | 'subtitle' | 'overlay' } | null = null;
     let bestDist = thresholdMs;
     for (const p of pts) {
-      const d = Math.abs(rawMs - p);
+      const d = Math.abs(rawMs - p.ms);
       if (d <= bestDist) {
         bestDist = d;
         best = p;
       }
     }
     if (best !== null) {
-      setSnapGuideMs(best);
-      return Math.max(0, Math.round(best));
+      setSnapGuideMs(best.ms);
+      setSnapGuideKind(best.kind);
+      return Math.max(0, Math.round(best.ms));
     }
     setSnapGuideMs(null);
     return Math.max(0, Math.round(rawMs));
@@ -1006,13 +1049,57 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             <Film className="w-3.5 h-3.5 text-zinc-400" />
             <span>{bi('主画面', 'Main')}</span>
           </div>
-          <div className="h-[52px] border-b border-[#222226] px-2.5 flex items-center gap-1.5 text-[11px] text-zinc-300">
-            <Mic className="w-3.5 h-3.5 text-zinc-400" />
-            <span>{bi('配音轨', 'Voice')}</span>
+          <div className="h-[52px] border-b border-[#222226] px-2 flex flex-col justify-center gap-1 text-[11px] text-zinc-300">
+            <div className="flex items-center justify-between gap-1">
+              <span className="flex items-center gap-1 truncate">
+                <Mic className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <span className="truncate">{bi('配音轨', 'Voice')}</span>
+              </span>
+              <button
+                onClick={() => setTrackSolo(trackSolo === 'voice' ? 'none' : 'voice')}
+                title={bi('独奏配音轨', 'Solo Voice Track')}
+                className={`px-1 py-0.2 rounded text-[9px] font-bold border transition ${
+                  trackSolo === 'voice'
+                    ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                    : 'border-[#33333a] text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                S
+              </button>
+            </div>
+            <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
+              <div
+                ref={voiceMeterRef}
+                className="h-full bg-gradient-to-r from-emerald-400 via-amber-300 to-rose-400 transition-[width] duration-75"
+                style={{ width: '0%' }}
+              />
+            </div>
           </div>
-          <div className="h-[46px] px-2.5 flex items-center gap-1.5 text-[11px] text-amber-200">
-            <Music className="w-3.5 h-3.5 text-amber-400" />
-            <span>{bi('BGM 轨', 'BGM')}</span>
+          <div className="h-[46px] px-2 flex flex-col justify-center gap-1 text-[11px] text-amber-200">
+            <div className="flex items-center justify-between gap-1">
+              <span className="flex items-center gap-1 truncate">
+                <Music className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">{bi('BGM 轨', 'BGM')}</span>
+              </span>
+              <button
+                onClick={() => setTrackSolo(trackSolo === 'bgm' ? 'none' : 'bgm')}
+                title={bi('独奏 BGM 轨', 'Solo BGM Track')}
+                className={`px-1 py-0.2 rounded text-[9px] font-bold border transition ${
+                  trackSolo === 'bgm'
+                    ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                    : 'border-[#33333a] text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                S
+              </button>
+            </div>
+            <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
+              <div
+                ref={bgmMeterRef}
+                className="h-full bg-gradient-to-r from-amber-400 via-orange-400 to-rose-400 transition-[width] duration-75"
+                style={{ width: '0%' }}
+              />
+            </div>
           </div>
         </div>
 
@@ -1429,6 +1516,11 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                       onClick={(e) => {
                         e.stopPropagation();
                         setTransPopover(null);
+                        if (span.kind !== 'cover' && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+                          toggleMainMultiSelect(span.id, e.shiftKey);
+                          return;
+                        }
+                        clearMainMultiSelect();
                         setSelection(
                           span.kind === 'cover'
                             ? { kind: 'cover' }
@@ -1442,11 +1534,13 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                           ? isSelected
                             ? 'border-amber-400 ring-1 ring-amber-400/70'
                             : 'border-amber-500/50 hover:border-amber-400'
-                          : isSelected
-                            ? 'border-violet-400 ring-1 ring-violet-400/80'
-                            : dropMainIdx === mainIdx
-                              ? 'border-teal-400 ring-2 ring-teal-400/60'
-                              : 'border-[#323a4c] hover:border-violet-400/70'
+                          : selectedMainIds.includes(span.id)
+                            ? 'border-sky-400 ring-2 ring-sky-400/80'
+                            : isSelected
+                              ? 'border-violet-400 ring-1 ring-violet-400/80'
+                              : dropMainIdx === mainIdx
+                                ? 'border-teal-400 ring-2 ring-teal-400/60'
+                                : 'border-[#323a4c] hover:border-violet-400/70'
                       } bg-[#1f1f23]`}
                     >
                       {asset &&
@@ -1612,6 +1706,16 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                     <div className="relative z-10 px-2 py-0.5 flex items-center justify-between text-[10px] text-teal-100 truncate pointer-events-none">
                       <span className="truncate drop-shadow">{clip.label}</span>
                     </div>
+                    {(isSelected || (clip.volumeKeyframes && clip.volumeKeyframes.length > 0)) && (
+                      <AudioVolumeEnvelopeSvg
+                        durationMs={dur}
+                        widthPx={width}
+                        heightPx={44}
+                        keyframes={clip.volumeKeyframes}
+                        strokeColor="#2dd4bf"
+                        onChange={(kfs) => updateAudioVolumeKeyframes('voice', clip.id, kfs)}
+                      />
+                    )}
                     <div
                       onPointerDown={(e) =>
                         startTrimAudioRight(
@@ -1689,6 +1793,16 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                     <div className="relative z-10 px-2 py-0.5 text-[10px] text-amber-100 truncate drop-shadow pointer-events-none">
                       {clip.label}
                     </div>
+                    {(isSelected || (clip.volumeKeyframes && clip.volumeKeyframes.length > 0)) && (
+                      <AudioVolumeEnvelopeSvg
+                        durationMs={dur}
+                        widthPx={width}
+                        heightPx={38}
+                        keyframes={clip.volumeKeyframes}
+                        strokeColor="#fbbf24"
+                        onChange={(kfs) => updateAudioVolumeKeyframes('bgm', clip.id, kfs)}
+                      />
+                    )}
                     <div
                       onPointerDown={(e) =>
                         startTrimAudioRight(
@@ -1821,11 +1935,19 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
               </div>
             )}
 
-            {/* 磁吸对齐参考竖线 */}
+            {/* 彩色智能磁吸对齐参考竖线 */}
             {snapGuideMs !== null && (
               <div
                 style={{ left: msToPx(snapGuideMs) }}
-                className="absolute top-0 bottom-0 w-px bg-cyan-400/90 pointer-events-none z-25 shadow-[0_0_6px_rgba(34,211,238,0.8)]"
+                className={`absolute top-0 bottom-0 w-px pointer-events-none z-25 ${
+                  snapGuideKind === 'subtitle'
+                    ? 'bg-emerald-400/95 shadow-[0_0_6px_rgba(52,211,153,0.85)]'
+                    : snapGuideKind === 'audio'
+                    ? 'bg-amber-400/95 shadow-[0_0_6px_rgba(251,191,36,0.85)]'
+                    : snapGuideKind === 'playhead'
+                    ? 'bg-indigo-400/95 shadow-[0_0_6px_rgba(129,140,248,0.85)]'
+                    : 'bg-cyan-400/90 shadow-[0_0_6px_rgba(34,211,238,0.8)]'
+                }`}
               />
             )}
 
@@ -1839,6 +1961,68 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
           </div>
         </div>
       </div>
+
+      {/* 主轨道多选批量操作浮动条 */}
+      {selectedMainIds.length > 1 && (
+        <div
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3.5 py-2 rounded-xl border shadow-2xl backdrop-blur-md text-[11px]"
+          style={{
+            backgroundColor: 'color-mix(in srgb, var(--bg-panel) 95%, transparent)',
+            borderColor: 'rgba(56, 189, 248, 0.45)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          <span className="font-semibold text-sky-400">
+            {bi(`已多选 ${selectedMainIds.length} 个片段`, `${selectedMainIds.length} selected`)}
+          </span>
+          <span className="opacity-30">|</span>
+          {[1, 1.25, 1.5, 2].map((spd) => (
+            <button
+              key={spd}
+              type="button"
+              onClick={() => {
+                batchUpdateMainClips(selectedMainIds, { speed: spd });
+                showToast('success', bi(`已批量设为 ${spd}× 倍速`, `Set ${spd}x speed`));
+              }}
+              className="px-2 py-0.5 rounded border hover:bg-white/10"
+              style={{ borderColor: 'var(--border-subtle)' }}
+            >
+              {spd}×
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              batchUpdateMainClips(selectedMainIds, {
+                transitionOut: { type: 'whipPan', durationMs: 400 },
+              });
+              showToast('success', bi('已批量应用甩镜转场', 'Applied Whip Pan transition'));
+            }}
+            className="px-2 py-0.5 rounded border hover:bg-white/10"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            {bi('批量甩镜', 'Whip Pan')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              batchDeleteMainClips(selectedMainIds);
+              showToast('success', bi('已批量删除所选片段', 'Deleted selected clips'));
+            }}
+            className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 border border-rose-500/40 hover:bg-rose-500/30"
+          >
+            {bi('批量删除', 'Delete')}
+          </button>
+          <button
+            type="button"
+            onClick={clearMainMultiSelect}
+            className="px-1.5 py-0.5 rounded hover:bg-white/10"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            {bi('取消', 'Clear')}
+          </button>
+        </div>
+      )}
     </section>
   );
 }

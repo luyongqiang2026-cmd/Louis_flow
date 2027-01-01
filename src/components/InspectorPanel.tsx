@@ -42,6 +42,7 @@ import {
 } from '../lib/tauri';
 import { audioClipDuration, buildMainSpans, formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
+import { BezierCurveEditor } from './inspector/BezierCurveEditor';
 import {
   MOTION_LABELS,
   TRANSITION_LABELS,
@@ -85,6 +86,8 @@ export function InspectorPanel({
   const [defaultPresetId, setDefaultPresetId] = useState<string | null>(() =>
     getDefaultRecordPresetId()
   );
+  const [savingPresetOpen, setSavingPresetOpen] = useState(false);
+  const [presetNameDraft, setPresetNameDraft] = useState('');
   const project = useProjectStore((s) => s.project);
   const selection = useProjectStore((s) => s.selection);
   const playheadMs = useProjectStore((s) => s.playheadMs);
@@ -490,6 +493,42 @@ export function InspectorPanel({
                   );
                 })}
               </div>
+              <div className="pt-1 space-y-1">
+                <div className="text-[10px] text-zinc-400">
+                  {bi('曲线变速（不改总时长）', 'Speed Ramp Curve')}
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {(
+                    [
+                      { id: 'none', label: bi('匀速', 'Flat') },
+                      { id: 'montage', label: bi('快慢快', 'Montage') },
+                      { id: 'hero', label: bi('慢→快', 'Hero') },
+                      { id: 'flash', label: bi('快→慢', 'Flash') },
+                      { id: 'bullet', label: bi('子弹', 'Bullet') },
+                    ] as const
+                  ).map((preset) => {
+                    const active = (selectedMain.speedRampPreset ?? 'none') === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          updateMainClip(selectedMain.id, {
+                            speedRampPreset: preset.id === 'none' ? undefined : preset.id,
+                          })
+                        }
+                        className={`py-1 rounded border text-[9px] transition ${
+                          active
+                            ? 'bg-indigo-500/25 border-indigo-400/70 text-indigo-100 font-semibold'
+                            : 'bg-[#1a1a1e] border-[#2c2c32] text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* HTML 卡片二次编辑入口 */}
@@ -593,6 +632,18 @@ export function InspectorPanel({
                       <option value="linear">{bi('匀速线性', 'Linear')}</option>
                     </select>
                   </div>
+                  <BezierCurveEditor
+                    label={bi('3D 自定义贝塞尔曲线', '3D Bezier Curve')}
+                    value={selectedMain.screen3d.bezier ?? [0.22, 1, 0.36, 1]}
+                    onChange={(next) =>
+                      updateMainClip(selectedMain.id, {
+                        screen3d: {
+                          ...selectedMain.screen3d!,
+                          bezier: next,
+                        },
+                      })
+                    }
+                  />
                   <div className="grid grid-cols-2 gap-2 text-[10px] text-zinc-400">
                     <label className="space-y-0.5">
                       <div className="flex justify-between">
@@ -859,6 +910,11 @@ export function InspectorPanel({
                             );
                           })}
                         </div>
+                        <BezierCurveEditor
+                          label={bi('聚焦缓动曲线', 'Zoom Easing Curve')}
+                          value={kf.bezier ?? [0.22, 1, 0.36, 1]}
+                          onChange={(next) => patchKf({ bezier: next })}
+                        />
                       </div>
                     );
                   })}
@@ -1400,6 +1456,69 @@ export function InspectorPanel({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                  <span>{bi('花字 / 卡拉 OK 模式', 'Style Mode / Karaoke')}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applySubtitleStyleToAll({
+                        fontSize: selectedSubtitle.fontSize,
+                        color: selectedSubtitle.color,
+                        backgroundOpacity: selectedSubtitle.backgroundOpacity,
+                        stylePreset: selectedSubtitle.stylePreset ?? 'classic',
+                        highlightColor: selectedSubtitle.highlightColor ?? '#facc15',
+                      });
+                      showToast('success', bi('已将当前字幕花字样式应用至全局', 'Applied style to all subtitles'));
+                    }}
+                    className="text-[10px] text-indigo-300 hover:text-indigo-200"
+                  >
+                    {bi('应用全局', 'Apply All')}
+                  </button>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {([
+                    { v: 'classic', zh: '经典', en: 'Classic' },
+                    { v: 'karaoke', zh: '逐词', en: 'Karaoke' },
+                    { v: 'pill', zh: '胶囊', en: 'Pill' },
+                    { v: 'neon', zh: '霓虹', en: 'Neon' },
+                    { v: 'outline', zh: '描边', en: 'Outline' },
+                  ] as const).map((opt) => {
+                    const active = (selectedSubtitle.stylePreset ?? 'classic') === opt.v;
+                    return (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        onClick={() =>
+                          updateSubtitle(selectedSubtitle.id, { stylePreset: opt.v })
+                        }
+                        className={`py-1 rounded border text-[10px] transition ${
+                          active
+                            ? 'bg-indigo-500/25 border-indigo-400 text-indigo-100 font-semibold'
+                            : 'bg-[#18181c] border-[#2c2c34] text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        {bi(opt.zh, opt.en)}
+                      </button>
+                    );
+                  })}
+                </div>
+                {((selectedSubtitle.stylePreset ?? 'classic') === 'karaoke' ||
+                  (selectedSubtitle.stylePreset ?? 'classic') === 'neon') && (
+                  <label className="flex items-center justify-between text-[10px] text-zinc-400 pt-0.5">
+                    <span>{bi('高亮色 / 发光色', 'Highlight / Glow Color')}</span>
+                    <input
+                      type="color"
+                      value={selectedSubtitle.highlightColor ?? '#facc15'}
+                      onChange={(e) =>
+                        updateSubtitle(selectedSubtitle.id, { highlightColor: e.target.value })
+                      }
+                      className="w-7 h-5 rounded border border-[#2e2e34] bg-transparent cursor-pointer"
+                    />
+                  </label>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -2324,19 +2443,48 @@ export function InspectorPanel({
                         <button
                           type="button"
                           onClick={() => {
-                            const name = window.prompt(
-                              bi('输入自定义场景预设名称', 'Enter custom scene preset name'),
-                              bi('我的录屏风格', 'My Studio Preset')
-                            );
-                            if (!name) return;
-                            setCustomPresets(saveCustomScenePreset(name, cs));
-                            showToast('success', bi(`已保存预设「${name}」`, `Saved preset "${name}"`));
+                            setPresetNameDraft(bi('我的录屏风格', 'My Studio Preset'));
+                            setSavingPresetOpen((v) => !v);
                           }}
                           className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-200 transition"
                         >
-                          {bi('保存当前', 'Save Current')}
+                          {savingPresetOpen ? bi('取消', 'Cancel') : bi('保存当前', 'Save Current')}
                         </button>
                       </div>
+                      {savingPresetOpen && (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={presetNameDraft}
+                            onChange={(e) => setPresetNameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && presetNameDraft.trim()) {
+                                const name = presetNameDraft.trim();
+                                setCustomPresets(saveCustomScenePreset(name, cs));
+                                showToast('success', bi(`已保存预设「${name}」`, `Saved preset "${name}"`));
+                                setSavingPresetOpen(false);
+                              }
+                              if (e.key === 'Escape') setSavingPresetOpen(false);
+                            }}
+                            placeholder={bi('预设名称…', 'Preset name…')}
+                            className="flex-1 bg-[#111113] border border-[#2e2e34] rounded px-2 py-1 text-[10px] text-zinc-100 outline-none focus:border-indigo-400/70"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const name = presetNameDraft.trim();
+                              if (!name) return;
+                              setCustomPresets(saveCustomScenePreset(name, cs));
+                              showToast('success', bi(`已保存预设「${name}」`, `Saved preset "${name}"`));
+                              setSavingPresetOpen(false);
+                            }}
+                            className="px-2 py-1 rounded bg-indigo-500 hover:bg-indigo-400 text-[10px] text-white font-medium"
+                          >
+                            {bi('保存', 'Save')}
+                          </button>
+                        </div>
+                      )}
                       {customPresets.length > 0 && (
                         <div className="space-y-1">
                           {customPresets.map((cp) => {
@@ -2579,6 +2727,16 @@ export function InspectorPanel({
                         </label>
                       </div>
                     )}
+
+                    <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer select-none">
+                      <span>{bi('光标动态拖尾（运动残影）', 'Cursor Motion Trail')}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(cs.cursorTrail)}
+                        onChange={(e) => patchStyle({ cursorTrail: e.target.checked })}
+                        className="accent-indigo-400 w-3.5 h-3.5"
+                      />
+                    </label>
 
                     <label className="flex items-center justify-between text-[11px] text-zinc-300 cursor-pointer select-none">
                       <span>{bi('点击波纹扩散动画', 'Click Ripple Feedback')}</span>

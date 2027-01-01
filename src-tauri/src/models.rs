@@ -128,6 +128,9 @@ pub struct CanvasStyleConfig {
     /// 3D 屏幕预设："none" | "leftFloat" | "rightFloat" | "topShowcase" | "cinema" | "breath"
     #[serde(default)]
     pub screen_3d_preset: Option<String>,
+    /// 是否启用光标动态拖尾
+    #[serde(default)]
+    pub cursor_trail: bool,
 }
 
 fn default_bg_type() -> String {
@@ -215,6 +218,7 @@ impl Default for CanvasStyleConfig {
             tilt_z: 0.0,
             perspective_depth: default_perspective_depth(),
             screen_3d_preset: None,
+            cursor_trail: false,
         }
     }
 }
@@ -265,6 +269,9 @@ pub enum TransitionType {
     CircleOpen,
     Pixelize,
     ZoomIn,
+    WhipPan,
+    FlashWhite,
+    Glitch,
 }
 
 /// 转场配置参数
@@ -382,6 +389,9 @@ pub struct FocusZoomKeyframe {
     /// 放大/缩回平滑过渡时长（毫秒）
     #[serde(default = "default_zoom_transition_ms")]
     pub transition_ms: u64,
+    /// 可选自定义贝塞尔缓动控制点 [p1x, p1y, p2x, p2y]
+    #[serde(default)]
+    pub bezier: Option<[f32; 4]>,
 }
 
 /// 单片段级 3D 屏幕倾斜覆盖参数
@@ -402,6 +412,9 @@ pub struct ClipScreen3d {
     /// "linear" | "easeOut" | "spring"
     #[serde(default)]
     pub easing: Option<String>,
+    /// 可选自定义贝塞尔缓动控制点 [p1x, p1y, p2x, p2y]
+    #[serde(default)]
+    pub bezier: Option<[f32; 4]>,
 }
 
 /// 录屏指针轨迹与点击事件记录（归一化坐标 0.0~1.0，仅记录坐标与时刻，不采集键盘字符）
@@ -469,6 +482,17 @@ pub struct MainClip {
     /// 可选单片段级 3D 屏幕倾斜覆盖
     #[serde(default)]
     pub screen_3d: Option<ClipScreen3d>,
+    /// 可选变速曲线预设："none" | "easeIn" | "easeOut" | "flashCut" | "montage"
+    #[serde(default)]
+    pub speed_ramp_preset: Option<String>,
+}
+
+/// 音频音量包络线关键帧（时间相对于片段起点）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeKeyframe {
+    pub time_ms: u64,
+    pub volume: f32,
 }
 
 /// 音频轨道片段（配音轨 / BGM 轨）
@@ -503,6 +527,9 @@ pub struct AudioClip {
     /// 音画同步偏移微调（-500 ~ 500 毫秒）
     #[serde(default)]
     pub sync_offset_ms: i64,
+    /// 音量包络线关键帧（Rubber-banding，空表示全程使用基础 volume）
+    #[serde(default)]
+    pub volume_keyframes: Vec<VolumeKeyframe>,
 }
 
 /// 覆盖轨画面形状（矩形 / 圆角矩形 / 圆形讲师头像）
@@ -600,7 +627,7 @@ pub struct FinalizeRecordingResult {
     pub key_hints: Vec<KeyHintRecord>,
 }
 
-/// 字幕条目（支持双语副字幕）
+/// 字幕条目（支持双语副字幕与花字/卡拉 OK 样式预设）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleItem {
@@ -614,6 +641,12 @@ pub struct SubtitleItem {
     pub font_size: u32,
     pub color: String,
     pub background_opacity: f32,
+    /// 样式预设："classic" | "karaoke" | "pill" | "neon" | "outline"
+    #[serde(default)]
+    pub style_preset: Option<String>,
+    /// 卡拉 OK / 强调高亮色（默认 #facc15）
+    #[serde(default)]
+    pub highlight_color: Option<String>,
 }
 
 /// 画面标注 / 隐私遮罩类型

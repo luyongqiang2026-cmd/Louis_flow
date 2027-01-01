@@ -151,6 +151,8 @@ fn parse_whisper_json(
             font_size,
             color: color.to_string(),
             background_opacity: bg_opacity.clamp(0.0, 1.0),
+            style_preset: None,
+            highlight_color: None,
         });
     }
 
@@ -1070,6 +1072,8 @@ fn parse_srt_block(lines: &[&str]) -> Option<SubtitleItem> {
         font_size: 42,
         color: "#ffffff".to_string(),
         background_opacity: 0.65,
+        style_preset: None,
+        highlight_color: None,
     })
 }
 
@@ -1165,6 +1169,8 @@ mod tests {
             font_size: 44,
             color: "#ffffff".to_string(),
             background_opacity: 0.55,
+            style_preset: None,
+            highlight_color: None,
         }
     }
 

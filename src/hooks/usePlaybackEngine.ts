@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 
+import { evalVolumeEnvelope } from '../lib/audioEnvelope';
+import { setAudioMeterLevels } from '../lib/audioMeter';
 import { toMediaUrl } from '../lib/tauri';
 import { audioClipDuration } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
@@ -8,7 +10,7 @@ import type { AudioClip } from '../types/project';
 /**
  * 实时多轨播放调度引擎
  * 通过 requestAnimationFrame 驱动时间轴指针前进，并管理 HTMLAudioElement 实例池
- * 精确同步配音轨道与 BGM 轨道的入出点、音量和静音状态。
+ * 精确同步配音轨道与 BGM 轨道的入出点、syncOffsetMs、Solo 独奏、音量和静音状态。
  *
  * @author luyongqiang
  * @date 2026-12-19
@@ -26,17 +28,19 @@ export function usePlaybackEngine(): void {
         el.pause();
       }
     });
+    setAudioMeterLevels(0, 0);
   };
 
   // 将所有处于当前播放时间窗口内的音频片段与 playhead 精确同步
   const syncAudioAt = (playheadMs: number, playing: boolean) => {
     const state = useProjectStore.getState();
     const assetMap = new Map(state.project.assets.map((a) => [a.id, a]));
-    const activeClips: AudioClip[] = [
-      ...state.project.timeline.voiceTrack,
-      ...state.project.timeline.bgmTrack,
+    const solo = state.trackSolo;
+    const taggedClips: Array<{ clip: AudioClip; track: 'voice' | 'bgm' }> = [
+      ...state.project.timeline.voiceTrack.map((clip) => ({ clip, track: 'voice' as const })),
+      ...state.project.timeline.bgmTrack.map((clip) => ({ clip, track: 'bgm' as const })),
     ];
-    const activeIds = new Set(activeClips.map((c) => c.id));
+    const activeIds = new Set(taggedClips.map((t) => t.clip.id));
 
     // 清理已经被删除的音频元素
     for (const [id, el] of audioPoolRef.current.entries()) {
@@ -47,14 +51,29 @@ export function usePlaybackEngine(): void {
       }
     }
 
-    for (const clip of activeClips) {
+    let voicePeak = 0;
+    let bgmPeak = 0;
+
+    for (const { clip, track } of taggedClips) {
       const asset = assetMap.get(clip.assetId);
       if (!asset) continue;
       const dur = audioClipDuration(clip);
-      const inRange = playheadMs >= clip.startMs && playheadMs < clip.startMs + dur;
+      const effStartMs = Math.max(
+        0,
+        clip.startMs + Math.max(-500, Math.min(500, clip.syncOffsetMs ?? 0))
+      );
+      const inRange = playheadMs >= effStartMs && playheadMs < effStartMs + dur;
+      const mutedBySolo = solo !== 'none' && solo !== track;
 
       let el = audioPoolRef.current.get(clip.id);
-      if (!inRange || clip.muted || state.mutePreviewAudio || clip.volume <= 0.001 || !playing) {
+      if (
+        !inRange ||
+        clip.muted ||
+        mutedBySolo ||
+        state.mutePreviewAudio ||
+        clip.volume <= 0.001 ||
+        !playing
+      ) {
         if (el && !el.paused) {
           el.pause();
         }
@@ -74,11 +93,11 @@ export function usePlaybackEngine(): void {
         el.playbackRate = speed;
       }
 
-      const relMs = playheadMs - clip.startMs;
+      const relMs = playheadMs - effStartMs;
       const targetSec = (clip.trimInMs + relMs * speed) / 1000;
 
-      // 简单计算淡入淡出包络音量
-      let gain = Math.min(1, Math.max(0, clip.volume));
+      // 计算音量关键帧包络与淡入淡出增益
+      let gain = Math.min(1, Math.max(0, evalVolumeEnvelope(clip.volumeKeyframes, relMs, clip.volume)));
       if (clip.fadeInMs > 0 && relMs < clip.fadeInMs) {
         gain *= relMs / clip.fadeInMs;
       }
@@ -86,6 +105,18 @@ export function usePlaybackEngine(): void {
         gain *= Math.max(0, (dur - relMs) / clip.fadeOutMs);
       }
       el.volume = Math.max(0, Math.min(1, gain));
+
+      // 从波形峰值估算实时 VU 电平（零 WebAudio CORS 问题）
+      if (asset.waveform && asset.waveform.length > 0 && asset.durationMs) {
+        const frac = Math.max(0, Math.min(0.999, (targetSec * 1000) / Math.max(1, asset.durationMs)));
+        const idx = Math.floor(frac * asset.waveform.length);
+        const level = Math.min(1, (asset.waveform[idx] ?? 0) * gain * 1.15);
+        if (track === 'voice') voicePeak = Math.max(voicePeak, level);
+        else bgmPeak = Math.max(bgmPeak, level);
+      } else {
+        if (track === 'voice') voicePeak = Math.max(voicePeak, gain * 0.45);
+        else bgmPeak = Math.max(bgmPeak, gain * 0.35);
+      }
 
       // 漂移超过 180ms 时执行硬校准，防止频繁 seek 产生爆音
       if (Math.abs(el.currentTime - targetSec) > 0.18 * speed) {
@@ -102,6 +133,8 @@ export function usePlaybackEngine(): void {
         });
       }
     }
+
+    setAudioMeterLevels(voicePeak, bgmPeak);
   };
 
   useEffect(() => {
