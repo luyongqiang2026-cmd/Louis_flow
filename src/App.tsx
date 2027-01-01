@@ -69,6 +69,7 @@ const TtsStudioModal = lazy(() =>
   import('./components/TtsStudioModal').then((m) => ({ default: m.TtsStudioModal }))
 );
 import { recordRecentProject } from './lib/recentProjects';
+import { countMultiSelection } from './lib/multiSelection';
 import { useI18n } from './lib/i18n';
 import { loadCustomShortcuts, matchesShortcut } from './lib/shortcuts';
 import {
@@ -425,8 +426,18 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key === '-') {
         e.preventDefault();
         s.setPxPerSecond(s.pxPerSecond / 1.25);
+      } else if (e.key === 'Escape') {
+        if (countMultiSelection(s.multiSelection) > 0) {
+          s.clearMultiSelection();
+        }
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (s.selection.kind === 'main') {
+        if (countMultiSelection(s.multiSelection) > 1) {
+          const count = s.deleteMultiSelection();
+          s.showToast(
+            'success',
+            bi(`已批量删除选中的 ${count} 个片段（可按 Ctrl+Z 撤销）`, `Deleted ${count} selected items`)
+          );
+        } else if (s.selection.kind === 'main') {
           s.deleteMainClip(s.selection.id);
         } else if (s.selection.kind === 'overlay') {
           s.deleteOverlayClip(s.selection.id);

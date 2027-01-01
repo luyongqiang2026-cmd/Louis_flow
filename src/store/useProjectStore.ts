@@ -11,6 +11,12 @@ import {
   getDefaultRecordPresetId,
   resolveScenePresetStyleById,
 } from '../lib/canvasPresets';
+import {
+  countMultiSelection,
+  createEmptyMultiSelection,
+  type MultiSelection,
+  type MultiTrackKind,
+} from '../lib/multiSelection';
 import { audioClipDuration, buildMainSpans, computeTotalDurationMs, uid } from '../lib/time';
 import { canMergeMainClips, mergeTwoMainClips } from '../lib/timelineUtils';
 import type {
@@ -170,8 +176,14 @@ interface EditorState {
   /** 时间轴缩放（每秒像素数） */
   pxPerSecond: number;
   selection: Selection;
-  /** 主轨道多选片段 ID 集合（Ctrl/Shift+Click） */
+  /** 主轨道多选片段 ID 集合（与 multiSelection.main 同步） */
   selectedMainIds: string[];
+  /** 跨轨道多选集合（支持框选与 Ctrl/Shift 多选） */
+  multiSelection: MultiSelection;
+  setMultiSelection: (sel: MultiSelection) => void;
+  toggleMultiSelectItem: (kind: MultiTrackKind, id: string) => void;
+  clearMultiSelection: () => void;
+  deleteMultiSelection: () => number;
   toggleMainMultiSelect: (id: string, range?: boolean) => void;
   clearMainMultiSelect: () => void;
   batchDeleteMainClips: (ids: string[]) => void;
@@ -411,12 +423,154 @@ export const useProjectStore = create<EditorState>((set, get) => ({
   pxPerSecond: 48,
   selection: { kind: 'none' },
   selectedMainIds: [],
+  multiSelection: createEmptyMultiSelection(),
   snapEnabled: true,
   rippleEnabled: false,
   exportRangeInMs: null,
   exportRangeOutMs: null,
   depsStatus: null,
   toast: null,
+
+  setMultiSelection: (sel) =>
+    set((s) => {
+      const normalized: MultiSelection = {
+        main: Array.from(new Set(sel.main)),
+        overlay: Array.from(new Set(sel.overlay)),
+        annotation: Array.from(new Set(sel.annotation)),
+        voice: Array.from(new Set(sel.voice)),
+        bgm: Array.from(new Set(sel.bgm)),
+        subtitle: Array.from(new Set(sel.subtitle)),
+      };
+      const total = countMultiSelection(normalized);
+      let nextSelection: Selection = s.selection;
+      if (total === 0) {
+        nextSelection = { kind: 'none' };
+      } else if (total === 1) {
+        if (normalized.main.length === 1) nextSelection = { kind: 'main', id: normalized.main[0] };
+        else if (normalized.overlay.length === 1) nextSelection = { kind: 'overlay', id: normalized.overlay[0] };
+        else if (normalized.annotation.length === 1) nextSelection = { kind: 'annotation', id: normalized.annotation[0] };
+        else if (normalized.voice.length === 1) nextSelection = { kind: 'voice', id: normalized.voice[0] };
+        else if (normalized.bgm.length === 1) nextSelection = { kind: 'bgm', id: normalized.bgm[0] };
+        else if (normalized.subtitle.length === 1) nextSelection = { kind: 'subtitle', id: normalized.subtitle[0] };
+      } else if (normalized.main.length > 0) {
+        nextSelection = { kind: 'main', id: normalized.main[normalized.main.length - 1] };
+      } else if (normalized.voice.length > 0) {
+        nextSelection = { kind: 'voice', id: normalized.voice[normalized.voice.length - 1] };
+      } else if (normalized.bgm.length > 0) {
+        nextSelection = { kind: 'bgm', id: normalized.bgm[normalized.bgm.length - 1] };
+      } else if (normalized.overlay.length > 0) {
+        nextSelection = { kind: 'overlay', id: normalized.overlay[normalized.overlay.length - 1] };
+      } else if (normalized.annotation.length > 0) {
+        nextSelection = { kind: 'annotation', id: normalized.annotation[normalized.annotation.length - 1] };
+      } else if (normalized.subtitle.length > 0) {
+        nextSelection = { kind: 'subtitle', id: normalized.subtitle[normalized.subtitle.length - 1] };
+      }
+      return {
+        multiSelection: normalized,
+        selectedMainIds: normalized.main,
+        selection: nextSelection,
+      };
+    }),
+
+  toggleMultiSelectItem: (kind, id) =>
+    set((s) => {
+      // 若此前只是单选，先把原单选项并入跨轨多选集合
+      const base: MultiSelection =
+        countMultiSelection(s.multiSelection) > 0
+          ? {
+              main: [...s.multiSelection.main],
+              overlay: [...s.multiSelection.overlay],
+              annotation: [...s.multiSelection.annotation],
+              voice: [...s.multiSelection.voice],
+              bgm: [...s.multiSelection.bgm],
+              subtitle: [...s.multiSelection.subtitle],
+            }
+          : createEmptyMultiSelection();
+      if (countMultiSelection(base) === 0 && s.selection.kind !== 'none' && s.selection.kind !== 'cover') {
+        base[s.selection.kind].push(s.selection.id);
+      }
+      const list = base[kind];
+      const exists = list.includes(id);
+      base[kind] = exists ? list.filter((x) => x !== id) : [...list, id];
+      const total = countMultiSelection(base);
+      const nextSelection: Selection = !exists
+        ? { kind, id }
+        : total === 0
+        ? { kind: 'none' }
+        : base.main.length > 0
+        ? { kind: 'main', id: base.main[base.main.length - 1] }
+        : base.voice.length > 0
+        ? { kind: 'voice', id: base.voice[base.voice.length - 1] }
+        : base.bgm.length > 0
+        ? { kind: 'bgm', id: base.bgm[base.bgm.length - 1] }
+        : base.overlay.length > 0
+        ? { kind: 'overlay', id: base.overlay[base.overlay.length - 1] }
+        : base.annotation.length > 0
+        ? { kind: 'annotation', id: base.annotation[base.annotation.length - 1] }
+        : { kind: 'subtitle', id: base.subtitle[base.subtitle.length - 1] };
+      return {
+        multiSelection: base,
+        selectedMainIds: base.main,
+        selection: nextSelection,
+      };
+    }),
+
+  clearMultiSelection: () =>
+    set({
+      multiSelection: createEmptyMultiSelection(),
+      selectedMainIds: [],
+    }),
+
+  deleteMultiSelection: () => {
+    const s = get();
+    const ms = s.multiSelection;
+    const total = countMultiSelection(ms);
+    if (total === 0) return 0;
+
+    const mainSet = new Set(ms.main);
+    const overlaySet = new Set(ms.overlay);
+    const annotationSet = new Set(ms.annotation);
+    const voiceSet = new Set(ms.voice);
+    const bgmSet = new Set(ms.bgm);
+    const subtitleSet = new Set(ms.subtitle);
+
+    set((state) => ({
+      ...commitProject(state, (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          mainTrack:
+            mainSet.size > 0
+              ? p.timeline.mainTrack.filter((c) => !mainSet.has(c.id))
+              : p.timeline.mainTrack,
+          overlayTrack:
+            overlaySet.size > 0
+              ? p.timeline.overlayTrack.filter((c) => !overlaySet.has(c.id))
+              : p.timeline.overlayTrack,
+          annotationTrack:
+            annotationSet.size > 0
+              ? (p.timeline.annotationTrack ?? []).filter((c) => !annotationSet.has(c.id))
+              : p.timeline.annotationTrack,
+          voiceTrack:
+            voiceSet.size > 0
+              ? p.timeline.voiceTrack.filter((c) => !voiceSet.has(c.id))
+              : p.timeline.voiceTrack,
+          bgmTrack:
+            bgmSet.size > 0
+              ? p.timeline.bgmTrack.filter((c) => !bgmSet.has(c.id))
+              : p.timeline.bgmTrack,
+          subtitleTrack:
+            subtitleSet.size > 0
+              ? p.timeline.subtitleTrack.filter((c) => !subtitleSet.has(c.id))
+              : p.timeline.subtitleTrack,
+        },
+      })),
+      multiSelection: createEmptyMultiSelection(),
+      selectedMainIds: [],
+      selection: { kind: 'none' },
+    }));
+    return total;
+  },
 
   toggleMainMultiSelect: (id, range = false) =>
     set((s) => {
@@ -427,8 +581,10 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         const targetIdx = ids.indexOf(id);
         if (anchorIdx >= 0 && targetIdx >= 0) {
           const [lo, hi] = anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+          const nextMain = ids.slice(lo, hi + 1);
           return {
-            selectedMainIds: ids.slice(lo, hi + 1),
+            selectedMainIds: nextMain,
+            multiSelection: { ...s.multiSelection, main: nextMain },
             selection: { kind: 'main', id },
           };
         }
@@ -442,11 +598,16 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       const next = exists ? current.filter((x) => x !== id) : [...current, id];
       return {
         selectedMainIds: next,
+        multiSelection: { ...s.multiSelection, main: next },
         selection: next.length > 0 ? { kind: 'main', id: next[next.length - 1] } : { kind: 'none' },
       };
     }),
 
-  clearMainMultiSelect: () => set({ selectedMainIds: [] }),
+  clearMainMultiSelect: () =>
+    set({
+      selectedMainIds: [],
+      multiSelection: createEmptyMultiSelection(),
+    }),
 
   batchDeleteMainClips: (ids) => {
     if (ids.length === 0) return;
@@ -460,6 +621,7 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         },
       })),
       selectedMainIds: [],
+      multiSelection: { ...s.multiSelection, main: [] },
       selection:
         s.selection.kind === 'main' && idSet.has(s.selection.id)
           ? { kind: 'none' }
@@ -499,6 +661,8 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       playheadMs: 0,
       isPlaying: false,
       selection: { kind: 'none' },
+      selectedMainIds: [],
+      multiSelection: createEmptyMultiSelection(),
     }),
 
   loadProject: (project, path) =>
@@ -513,6 +677,8 @@ export const useProjectStore = create<EditorState>((set, get) => ({
       playheadMs: 0,
       isPlaying: false,
       selection: { kind: 'none' },
+      selectedMainIds: [],
+      multiSelection: createEmptyMultiSelection(),
     }),
 
   setProjectFilePath: (path) => set({ projectFilePath: path }),

@@ -37,6 +37,14 @@ import {
   formatRulerTick,
 } from '../lib/time';
 import { canMergeMainClips } from '../lib/timelineUtils';
+import {
+  computeMarqueeSelection,
+  countMultiSelection,
+  isInMultiSelection,
+  normalizeRect,
+  type ClipHitTarget,
+  type MultiTrackKind,
+} from '../lib/multiSelection';
 import { useProjectStore } from '../store/useProjectStore';
 import { AudioVolumeEnvelopeSvg } from './timeline/AudioVolumeEnvelopeSvg';
 import { TRANSITION_LABELS, type TransitionSfxType, type TransitionType } from '../types/project';
@@ -120,9 +128,13 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const showToast = useProjectStore((s) => s.showToast);
   const trackSolo = useProjectStore((s) => s.trackSolo);
   const selectedMainIds = useProjectStore((s) => s.selectedMainIds);
+  const multiSelection = useProjectStore((s) => s.multiSelection);
+  const setMultiSelection = useProjectStore((s) => s.setMultiSelection);
+  const toggleMultiSelectItem = useProjectStore((s) => s.toggleMultiSelectItem);
+  const clearMultiSelection = useProjectStore((s) => s.clearMultiSelection);
+  const deleteMultiSelection = useProjectStore((s) => s.deleteMultiSelection);
   const toggleMainMultiSelect = useProjectStore((s) => s.toggleMainMultiSelect);
   const clearMainMultiSelect = useProjectStore((s) => s.clearMainMultiSelect);
-  const batchDeleteMainClips = useProjectStore((s) => s.batchDeleteMainClips);
   const batchUpdateMainClips = useProjectStore((s) => s.batchUpdateMainClips);
   const updateAudioVolumeKeyframes = useProjectStore((s) => s.updateAudioVolumeKeyframes);
   const setTrackSolo = useProjectStore((s) => s.setTrackSolo);
@@ -170,6 +182,105 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
   const [transPopover, setTransPopover] = useState<TransitionPopoverTarget | null>(null);
   const [snapGuideMs, setSnapGuideMs] = useState<number | null>(null);
   const [snapGuideKind, setSnapGuideKind] = useState<'playhead' | 'main' | 'audio' | 'subtitle' | 'overlay'>('main');
+  const tracksAreaRef = useRef<HTMLDivElement | null>(null);
+  const didMarqueeRef = useRef(false);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  const totalMultiCount = countMultiSelection(multiSelection);
+
+  const handleLaneEmptyClick = () => {
+    // 刚结束矩形框选后的 click 事件不要清空选区
+    if (didMarqueeRef.current) {
+      didMarqueeRef.current = false;
+      return;
+    }
+    clearMultiSelection();
+    setSelection({ kind: 'none' });
+  };
+
+  // 跨轨道矩形框选（在轨道空白区域按住左键拖拽即可同时框选视频/音频/字幕/覆盖/标注）
+  const handleTracksPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    // 在片段、手柄、标尺、按钮、输入框或音量曲线圆点上按压时不触发框选
+    if (
+      target.closest(
+        '[data-clip-id], [data-timeline-ruler], button, input, select, textarea, svg, a'
+      )
+    ) {
+      return;
+    }
+    const container = tracksAreaRef.current;
+    if (!container) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    const baseSel = additive ? useProjectStore.getState().multiSelection : null;
+    let dragged = false;
+
+    const collectTargets = (): ClipHitTarget[] => {
+      const nodes = container.querySelectorAll<HTMLElement>('[data-clip-id][data-track-kind]');
+      const list: ClipHitTarget[] = [];
+      nodes.forEach((el) => {
+        const id = el.dataset.clipId;
+        const kind = el.dataset.trackKind as MultiTrackKind | undefined;
+        if (!id || !kind) return;
+        const r = el.getBoundingClientRect();
+        list.push({
+          id,
+          kind,
+          rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+        });
+      });
+      return list;
+    };
+
+    const handleMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!dragged && Math.hypot(dx, dy) < 4) return;
+      dragged = true;
+      didMarqueeRef.current = true;
+
+      const cRect = container.getBoundingClientRect();
+      const box = normalizeRect(startX, startY, ev.clientX, ev.clientY);
+      const clampedLeft = Math.max(cRect.left, box.left);
+      const clampedTop = Math.max(cRect.top, box.top);
+      const clampedRight = Math.min(cRect.right, box.right);
+      const clampedBottom = Math.min(cRect.bottom, box.bottom);
+      setMarqueeBox({
+        left: clampedLeft - cRect.left,
+        top: clampedTop - cRect.top,
+        width: Math.max(0, clampedRight - clampedLeft),
+        height: Math.max(0, clampedBottom - clampedTop),
+      });
+
+      const nextSel = computeMarqueeSelection(box, collectTargets(), baseSel);
+      setMultiSelection(nextSel);
+    };
+
+    const handleUp = () => {
+      setMarqueeBox(null);
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      if (dragged) {
+        // 确保紧随其后的 click 不会误清选区，并在下一宏任务自动复位
+        window.setTimeout(() => {
+          didMarqueeRef.current = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
 
   const spans = useMemo(
     () => buildMainSpans(project.cover, project.timeline.mainTrack),
@@ -405,6 +516,11 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     initialStartMs: number
   ) => {
     e.stopPropagation();
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      toggleMultiSelectItem(track, clipId);
+      return;
+    }
+    clearMultiSelection();
     setSelection({ kind: track, id: clipId });
     const startX = e.clientX;
     const handleMove = (ev: PointerEvent) => {
@@ -492,6 +608,11 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     durationMs: number
   ) => {
     e.stopPropagation();
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      toggleMultiSelectItem('subtitle', subId);
+      return;
+    }
+    clearMultiSelection();
     setSelection({ kind: 'subtitle', id: subId });
     const startX = e.clientX;
     const handleMove = (ev: PointerEvent) => {
@@ -543,6 +664,11 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     initialStartMs: number
   ) => {
     e.stopPropagation();
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      toggleMultiSelectItem('overlay', clipId);
+      return;
+    }
+    clearMultiSelection();
     setSelection({ kind: 'overlay', id: clipId });
     const startX = e.clientX;
     const handleMove = (ev: PointerEvent) => {
@@ -586,6 +712,11 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     initialStartMs: number
   ) => {
     e.stopPropagation();
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      toggleMultiSelectItem('annotation', clipId);
+      return;
+    }
+    clearMultiSelection();
     setSelection({ kind: 'annotation', id: clipId });
     const startX = e.clientX;
     const handleMove = (ev: PointerEvent) => {
@@ -622,8 +753,16 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
     window.addEventListener('pointerup', handleUp);
   };
 
-  // 删除当前选中片段
+  // 删除当前选中片段（支持跨轨道多选批量删除）
   const handleDeleteSelected = () => {
+    if (totalMultiCount > 1) {
+      const count = deleteMultiSelection();
+      showToast(
+        'success',
+        bi(`已批量删除选中的 ${count} 个片段（可按 Ctrl+Z 撤销）`, `Deleted ${count} selected items`)
+      );
+      return;
+    }
     if (selection.kind === 'main') {
       deleteMainClip(selection.id);
     } else if (selection.kind === 'overlay') {
@@ -692,12 +831,16 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
           </button>
           <button
             onClick={handleDeleteSelected}
-            disabled={selection.kind === 'none' || selection.kind === 'cover'}
+            disabled={totalMultiCount === 0 && (selection.kind === 'none' || selection.kind === 'cover')}
             className="px-2 py-1 rounded text-[11px] text-zinc-200 hover:text-rose-300 hover:bg-rose-500/10 disabled:opacity-30 disabled:pointer-events-none flex items-center gap-1 transition"
-            title={bi('删除选中片段 (Delete)', 'Delete selected clip (Delete)')}
+            title={bi('删除选中片段 / 跨轨多选批量删除 (Delete)', 'Delete selected clips (Delete)')}
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>{bi('删除', 'Delete')}</span>
+            <span>
+              {totalMultiCount > 1
+                ? bi(`删除 (${totalMultiCount})`, `Delete (${totalMultiCount})`)
+                : bi('删除', 'Delete')}
+            </span>
           </button>
           <div className="h-3.5 w-px bg-[#2e2e34] mx-1" />
           <button
@@ -1105,9 +1248,15 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
 
         {/* 右侧滚动时间轴 */}
         <div ref={scrollRef} className="flex-1 overflow-x-auto overflow-y-hidden relative">
-          <div style={{ width: timelineWidth }} className="relative min-h-full flex flex-col">
+          <div
+            ref={tracksAreaRef}
+            onPointerDown={handleTracksPointerDown}
+            style={{ width: timelineWidth }}
+            className="relative min-h-full flex flex-col select-none"
+          >
             {/* 时间标尺 */}
             <div
+              data-timeline-ruler
               onPointerDown={handleRulerPointerDown}
               onPointerMove={handleRulerPointerMove}
               onPointerLeave={handleRulerPointerLeave}
@@ -1292,7 +1441,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
 
             {/* 字幕轨道（可交互拖拽/左右边缘调时长/选中编辑） */}
             <div
-              onClick={() => setSelection({ kind: 'none' })}
+              onClick={handleLaneEmptyClick}
               className="h-[34px] border-b border-[#1d212b] relative bg-[#131315]"
             >
               {project.timeline.subtitleTrack.length === 0 ? (
@@ -1311,23 +1460,29 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                   const dur = Math.max(250, sub.endMs - sub.startMs);
                   const left = msToPx(sub.startMs);
                   const width = Math.max(24, msToPx(dur));
+                  const isMulti = isInMultiSelection(multiSelection, 'subtitle', sub.id);
                   const isSelected =
                     selection.kind === 'subtitle' && selection.id === sub.id;
                   return (
                     <div
                       key={sub.id}
+                      data-track-kind="subtitle"
+                      data-clip-id={sub.id}
                       onPointerDown={(e) =>
                         startDragSubtitle(e, sub.id, sub.startMs, dur)
                       }
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (e.ctrlKey || e.metaKey || e.shiftKey) return;
                         setSelection({ kind: 'subtitle', id: sub.id });
                         setPlayheadMs(sub.startMs);
                       }}
                       style={{ left, width }}
                       title={sub.text}
                       className={`absolute top-1 bottom-1 rounded px-2 flex items-center text-[10px] truncate cursor-grab active:cursor-grabbing border transition ${
-                        isSelected
+                        isMulti
+                          ? 'bg-sky-500/45 border-sky-300 text-white ring-2 ring-sky-400/90'
+                          : isSelected
                           ? 'bg-sky-500/35 border-sky-300 text-white ring-1 ring-sky-300/70'
                           : 'bg-sky-900/45 border-sky-500/45 text-sky-100 hover:border-sky-300/70'
                       }`}
@@ -1355,7 +1510,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
 
             {/* 覆盖轨道（Logo 水印 / 图片叠加 / 外部视频画中画） */}
             <div
-              onClick={() => setSelection({ kind: 'none' })}
+              onClick={handleLaneEmptyClick}
               className="h-[34px] border-b border-[#1d212b] relative bg-[#12101a]"
             >
               {project.timeline.overlayTrack.length === 0 ? (
@@ -1366,18 +1521,23 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                 project.timeline.overlayTrack.map((oc) => {
                   const left = msToPx(oc.startMs);
                   const width = Math.max(24, msToPx(oc.durationMs));
+                  const isMulti = isInMultiSelection(multiSelection, 'overlay', oc.id);
                   const isSelected =
                     selection.kind === 'overlay' && selection.id === oc.id;
                   return (
                     <div
                       key={oc.id}
+                      data-track-kind="overlay"
+                      data-clip-id={oc.id}
                       onPointerDown={(e) =>
                         startDragOverlayClip(e, oc.id, oc.startMs)
                       }
                       onClick={(e) => e.stopPropagation()}
                       style={{ left, width }}
                       className={`absolute top-1 bottom-1 rounded px-1.5 flex items-center text-[10px] truncate cursor-grab active:cursor-grabbing border transition ${
-                        isSelected
+                        isMulti
+                          ? 'bg-sky-500/40 border-sky-300 text-white ring-2 ring-sky-400/90'
+                          : isSelected
                           ? 'bg-fuchsia-500/35 border-fuchsia-300 text-white ring-1 ring-fuchsia-300/70'
                           : 'bg-fuchsia-950/60 border-fuchsia-500/45 text-fuchsia-100 hover:border-fuchsia-300/70'
                       }`}
@@ -1398,7 +1558,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
 
             {/* 隐私打码与画面标注轨道 */}
             <div
-              onClick={() => setSelection({ kind: 'none' })}
+              onClick={handleLaneEmptyClick}
               className="h-[28px] border-b border-[#1d212b] relative bg-[#151114]"
             >
               {(project.timeline.annotationTrack ?? []).length === 0 ? (
@@ -1412,6 +1572,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                 (project.timeline.annotationTrack ?? []).map((ann) => {
                   const left = msToPx(ann.startMs);
                   const width = Math.max(24, msToPx(ann.durationMs));
+                  const isMulti = isInMultiSelection(multiSelection, 'annotation', ann.id);
                   const isSelected =
                     selection.kind === 'annotation' && selection.id === ann.id;
                   const kindTag =
@@ -1429,17 +1590,22 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                   return (
                     <div
                       key={ann.id}
+                      data-track-kind="annotation"
+                      data-clip-id={ann.id}
                       onPointerDown={(e) =>
                         startDragAnnotationClip(e, ann.id, ann.startMs)
                       }
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (e.ctrlKey || e.metaKey || e.shiftKey) return;
                         setSelection({ kind: 'annotation', id: ann.id });
                         setPlayheadMs(ann.startMs);
                       }}
                       style={{ left, width }}
                       className={`absolute top-1 bottom-1 rounded px-1.5 flex items-center text-[10px] truncate cursor-grab active:cursor-grabbing border transition ${
-                        isSelected
+                        isMulti
+                          ? 'bg-sky-500/40 border-sky-300 text-white ring-2 ring-sky-400/90'
+                          : isSelected
                           ? 'bg-rose-500/35 border-rose-300 text-white ring-1 ring-rose-300/70'
                           : 'bg-rose-950/60 border-rose-500/45 text-rose-100 hover:border-rose-300/70'
                       }`}
@@ -1462,7 +1628,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
 
             {/* 主画面轨道（首页封面片头 + PPT 页面 + 页间转场快捷按钮） */}
             <div
-              onClick={() => setSelection({ kind: 'none' })}
+              onClick={handleLaneEmptyClick}
               className="h-[72px] border-b border-[#1d212b] relative bg-[#0f1217]"
             >
               {spans.map((span, spanIdx) => {
@@ -1488,6 +1654,8 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                 return (
                   <div key={span.id}>
                     <div
+                      data-track-kind={span.kind === 'main' ? 'main' : undefined}
+                      data-clip-id={span.kind === 'main' ? span.id : undefined}
                       draggable={span.kind === 'main'}
                       onDragStart={() => {
                         if (mainIdx >= 0) setDragMainIdx(mainIdx);
@@ -1650,7 +1818,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
 
             {/* 配音波形轨道（支持整体拖动 + 左右边缘裁剪入出点） */}
             <div
-              onClick={() => setSelection({ kind: 'none' })}
+              onClick={handleLaneEmptyClick}
               className="h-[52px] border-b border-[#1d212b] relative bg-[#0e1215]"
             >
               {project.timeline.voiceTrack.map((clip) => {
@@ -1659,12 +1827,15 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                 const maxDur = Math.max(clip.trimOutMs, asset?.durationMs ?? clip.trimOutMs);
                 const left = msToPx(clip.startMs);
                 const width = Math.max(18, msToPx(dur));
+                const isMulti = isInMultiSelection(multiSelection, 'voice', clip.id);
                 const isSelected =
                   selection.kind === 'voice' && selection.id === clip.id;
 
                 return (
                   <div
                     key={clip.id}
+                    data-track-kind="voice"
+                    data-clip-id={clip.id}
                     onPointerDown={(e) =>
                       startDragAudioClip(e, 'voice', clip.id, clip.startMs)
                     }
@@ -1673,7 +1844,9 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                     className={`absolute top-1 bottom-1 rounded-md overflow-hidden border cursor-grab active:cursor-grabbing ${
                       clip.muted ? 'opacity-40' : ''
                     } ${
-                      isSelected
+                      isMulti
+                        ? 'border-sky-400 ring-2 ring-sky-400/90 bg-teal-950/80'
+                        : isSelected
                         ? 'border-teal-300 ring-1 ring-teal-300/70 bg-teal-950/70'
                         : 'border-teal-600/50 bg-teal-950/45 hover:border-teal-400/80'
                     }`}
@@ -1737,7 +1910,7 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
 
             {/* 背景音乐 BGM 轨道（支持整体拖动 + 左右边缘裁剪入出点） */}
             <div
-              onClick={() => setSelection({ kind: 'none' })}
+              onClick={handleLaneEmptyClick}
               className="h-[46px] relative bg-[#11100d]"
             >
               {project.timeline.bgmTrack.map((clip) => {
@@ -1746,12 +1919,15 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                 const maxDur = Math.max(clip.trimOutMs, asset?.durationMs ?? clip.trimOutMs);
                 const left = msToPx(clip.startMs);
                 const width = Math.max(18, msToPx(dur));
+                const isMulti = isInMultiSelection(multiSelection, 'bgm', clip.id);
                 const isSelected =
                   selection.kind === 'bgm' && selection.id === clip.id;
 
                 return (
                   <div
                     key={clip.id}
+                    data-track-kind="bgm"
+                    data-clip-id={clip.id}
                     onPointerDown={(e) =>
                       startDragAudioClip(e, 'bgm', clip.id, clip.startMs)
                     }
@@ -1760,7 +1936,9 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
                     className={`absolute top-1 bottom-1 rounded-md overflow-hidden border cursor-grab active:cursor-grabbing ${
                       clip.muted ? 'opacity-40' : ''
                     } ${
-                      isSelected
+                      isMulti
+                        ? 'border-sky-400 ring-2 ring-sky-400/90 bg-amber-950/80'
+                        : isSelected
                         ? 'border-amber-300 ring-1 ring-amber-300/70 bg-amber-950/70'
                         : 'border-amber-600/50 bg-amber-950/45 hover:border-amber-400/80'
                     }`}
@@ -1958,14 +2136,27 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
             >
               <div className="w-2.5 h-2.5 -ml-[4.5px] bg-rose-400 rounded-b-sm shadow" />
             </div>
+
+            {/* 跨轨道矩形框选指示框 */}
+            {marqueeBox && (
+              <div
+                style={{
+                  left: marqueeBox.left,
+                  top: marqueeBox.top,
+                  width: marqueeBox.width,
+                  height: marqueeBox.height,
+                }}
+                className="absolute pointer-events-none z-40 rounded-sm border border-sky-400/90 bg-sky-400/18 shadow-[0_0_0_1px_rgba(56,189,248,0.2)]"
+              />
+            )}
           </div>
         </div>
       </div>
 
-      {/* 主轨道多选批量操作浮动条 */}
-      {selectedMainIds.length > 1 && (
+      {/* 跨轨道多选批量操作浮动条 */}
+      {totalMultiCount > 1 && (
         <div
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3.5 py-2 rounded-xl border shadow-2xl backdrop-blur-md text-[11px]"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3.5 py-2 rounded-xl border shadow-2xl backdrop-blur-md text-[11px] flex-wrap"
           style={{
             backgroundColor: 'color-mix(in srgb, var(--bg-panel) 95%, transparent)',
             borderColor: 'rgba(56, 189, 248, 0.45)',
@@ -1973,49 +2164,66 @@ export function Timeline({ onOpenAiAlign }: TimelineProps) {
           }}
         >
           <span className="font-semibold text-sky-400">
-            {bi(`已多选 ${selectedMainIds.length} 个片段`, `${selectedMainIds.length} selected`)}
+            {bi(`已框选/多选 ${totalMultiCount} 项`, `${totalMultiCount} selected`)}
           </span>
+          <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+            {[
+              multiSelection.main.length > 0 && bi(`主轨 ${multiSelection.main.length}`, `Main ${multiSelection.main.length}`),
+              multiSelection.voice.length > 0 && bi(`配音 ${multiSelection.voice.length}`, `Voice ${multiSelection.voice.length}`),
+              multiSelection.bgm.length > 0 && bi(`BGM ${multiSelection.bgm.length}`, `BGM ${multiSelection.bgm.length}`),
+              multiSelection.subtitle.length > 0 && bi(`字幕 ${multiSelection.subtitle.length}`, `Sub ${multiSelection.subtitle.length}`),
+              multiSelection.overlay.length > 0 && bi(`覆盖 ${multiSelection.overlay.length}`, `Ov ${multiSelection.overlay.length}`),
+              multiSelection.annotation.length > 0 && bi(`标注 ${multiSelection.annotation.length}`, `Ann ${multiSelection.annotation.length}`),
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+          {multiSelection.main.length > 1 && (
+            <>
+              <span className="opacity-30">|</span>
+              {[1, 1.25, 1.5, 2].map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  onClick={() => {
+                    batchUpdateMainClips(multiSelection.main, { speed: spd });
+                    showToast('success', bi(`已批量将 ${multiSelection.main.length} 个主轨片段设为 ${spd}×`, `Set ${spd}x speed`));
+                  }}
+                  className="px-2 py-0.5 rounded border hover:bg-white/10"
+                  style={{ borderColor: 'var(--border-subtle)' }}
+                >
+                  {spd}×
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  batchUpdateMainClips(multiSelection.main, {
+                    transitionOut: { type: 'whipPan', durationMs: 400 },
+                  });
+                  showToast('success', bi('已批量应用甩镜转场', 'Applied Whip Pan transition'));
+                }}
+                className="px-2 py-0.5 rounded border hover:bg-white/10"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                {bi('批量甩镜', 'Whip Pan')}
+              </button>
+            </>
+          )}
           <span className="opacity-30">|</span>
-          {[1, 1.25, 1.5, 2].map((spd) => (
-            <button
-              key={spd}
-              type="button"
-              onClick={() => {
-                batchUpdateMainClips(selectedMainIds, { speed: spd });
-                showToast('success', bi(`已批量设为 ${spd}× 倍速`, `Set ${spd}x speed`));
-              }}
-              className="px-2 py-0.5 rounded border hover:bg-white/10"
-              style={{ borderColor: 'var(--border-subtle)' }}
-            >
-              {spd}×
-            </button>
-          ))}
           <button
             type="button"
             onClick={() => {
-              batchUpdateMainClips(selectedMainIds, {
-                transitionOut: { type: 'whipPan', durationMs: 400 },
-              });
-              showToast('success', bi('已批量应用甩镜转场', 'Applied Whip Pan transition'));
+              const count = deleteMultiSelection();
+              showToast('success', bi(`已批量删除选中的 ${count} 个片段（可按 Ctrl+Z 撤销）`, `Deleted ${count} selected items`));
             }}
-            className="px-2 py-0.5 rounded border hover:bg-white/10"
-            style={{ borderColor: 'var(--border-subtle)' }}
+            className="px-2.5 py-0.5 rounded bg-rose-500/20 text-rose-400 border border-rose-500/40 hover:bg-rose-500/30 font-medium"
           >
-            {bi('批量甩镜', 'Whip Pan')}
+            {bi('批量删除 (Delete)', 'Delete All')}
           </button>
           <button
             type="button"
-            onClick={() => {
-              batchDeleteMainClips(selectedMainIds);
-              showToast('success', bi('已批量删除所选片段', 'Deleted selected clips'));
-            }}
-            className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 border border-rose-500/40 hover:bg-rose-500/30"
-          >
-            {bi('批量删除', 'Delete')}
-          </button>
-          <button
-            type="button"
-            onClick={clearMainMultiSelect}
+            onClick={() => clearMultiSelection()}
             className="px-1.5 py-0.5 rounded hover:bg-white/10"
             style={{ color: 'var(--text-muted)' }}
           >
