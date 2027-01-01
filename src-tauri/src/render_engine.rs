@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 
 use tauri::{AppHandle, Emitter};
 
-use crate::deps_manager::{hidden_command, resolve_ffmpeg, resolve_ffprobe};
+use crate::deps_manager::{hidden_command, probe_video_encoder, resolve_ffmpeg, resolve_ffprobe};
 use crate::error::{AppError, AppResult};
 use crate::job_manager;
 use crate::models::{
@@ -277,7 +277,7 @@ fn build_focus_zoom_filter(kfs: &[FocusZoomKeyframe], width: u32, height: u32) -
     let mut parts = Vec::new();
     for kf in kfs
         .iter()
-        .filter(|k| k.end_ms > k.start_ms && k.zoom > 1.02)
+        .filter(|k| k.end_ms > k.start_ms && k.zoom > 1.01)
     {
         let s = kf.start_ms as f64 / 1000.0;
         let e = kf.end_ms as f64 / 1000.0;
@@ -302,6 +302,64 @@ fn build_focus_zoom_filter(kfs: &[FocusZoomKeyframe], width: u32, height: u32) -
     } else {
         Some(parts.join(","))
     }
+}
+
+/// 构造视频片段等比适配画幅的「环境模糊延展填充」滤镜链（替代纯色黑边 pad）
+/// 原理：底层取视频自身低分辨率放大+模糊铺满全画幅，上层按原比例等比居中叠加；
+/// 既能完整保留原始画面内容，又消除比例不一致时的生硬黑竖条，局部放大推近时边缘过渡也更自然。
+/// in_spec 为空串表示 -vf 默认未命名输入，out_spec 为空串表示 -vf 默认未命名输出。
+fn build_ambient_fit_chain(
+    in_spec: &str,
+    out_spec: &str,
+    width: u32,
+    height: u32,
+    tag: &str,
+) -> String {
+    format!(
+        "{in_spec}split=2[ambr{tag}][ambs{tag}];\
+         [ambs{tag}]scale=320:180:force_original_aspect_ratio=increase,crop=320:180,boxblur=16:2,\
+         scale={width}:{height}:flags=bicubic,setsar=1,format=yuv420p[ambb{tag}];\
+         [ambr{tag}]scale={width}:{height}:force_original_aspect_ratio=decrease,setsar=1,format=yuv420p[ambf{tag}];\
+         [ambb{tag}][ambf{tag}]overlay=(W-w)/2:(H-h)/2{out_spec}"
+    )
+}
+
+/// 计算指定成片时间轴时刻的局部聚焦放大变换（与 PreviewCanvas 的 focusScale / tx / ty 完全同口径）
+/// 返回 (缩放倍率 scale, 平移像素 tx, 平移像素 ty)，供导出端光标与点击波纹在放大推近时跟随目标位置同步移动
+fn focus_transform_at(project: &Project, timeline_ms: u64, cw: f64, ch: f64) -> (f64, f64, f64) {
+    let mut cursor = if project.cover.asset_id.is_some() {
+        project.cover.intro_duration_ms
+    } else {
+        0
+    };
+    for clip in &project.timeline.main_track {
+        let clip_end = cursor.saturating_add(clip.duration_ms);
+        if timeline_ms >= cursor && timeline_ms <= clip_end {
+            let local_ms = (timeline_ms - cursor) as f64;
+            for kf in &clip.zoom_keyframes {
+                let s_ms = kf.start_ms as f64;
+                let e_ms = kf.end_ms as f64;
+                if local_ms >= s_ms && local_ms <= e_ms && kf.zoom > 1.01 && e_ms > s_ms {
+                    let tr_ms = (kf.transition_ms.max(80) as f64)
+                        .min((e_ms - s_ms) / 2.2)
+                        .max(50.0);
+                    let rise = ((local_ms - s_ms) / tr_ms).clamp(0.0, 1.0);
+                    let fall = ((e_ms - local_ms) / tr_ms).clamp(0.0, 1.0);
+                    let smooth = (rise * rise * (3.0 - 2.0 * rise)) * (fall * fall * (3.0 - 2.0 * fall));
+                    let z_max = (kf.zoom as f64).clamp(1.1, 3.0);
+                    let scale = 1.0 + (z_max - 1.0) * smooth;
+                    let fx = (kf.center_x as f64).clamp(0.1, 0.9);
+                    let fy = (kf.center_y as f64).clamp(0.1, 0.9);
+                    let tx = (cw - cw * scale).max((cw * 0.5 - fx * cw * scale).min(0.0));
+                    let ty = (ch - ch * scale).max((ch * 0.5 - fy * ch * scale).min(0.0));
+                    return (scale, tx, ty);
+                }
+            }
+            return (1.0, 0.0, 0.0);
+        }
+        cursor = clip_end;
+    }
+    (1.0, 0.0, 0.0)
 }
 
 /// 将工程字幕轨与文字/箭头标注生成标准 ASS 内容（支持双语副字幕与绝对坐标标签）
@@ -493,7 +551,10 @@ fn collect_audio_clips<'a>(
 /// 现在真实编码一帧黑屏画面验证通过后才选用。
 fn choose_encoder(ffmpeg_path: &Path, requested: &str) -> String {
     if requested != "auto" && !requested.trim().is_empty() {
-        return requested.to_string();
+        // 用户手动指定的编码器同样先实测初始化：不可用（如误选 NVENC/AMF）时自动改走本机可用编码器
+        if probe_video_encoder(ffmpeg_path, requested) {
+            return requested.to_string();
+        }
     }
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -510,27 +571,7 @@ fn choose_encoder(ffmpeg_path: &Path, requested: &str) -> String {
     };
     let mut chosen = "libx264".to_string();
     for hw in candidates {
-        let probe_ok = hidden_command(ffmpeg_path)
-            .args([
-                "-hide_banner",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=256x256:d=0.1:r=30",
-                "-frames:v",
-                "1",
-                "-c:v",
-                hw,
-                "-f",
-                "null",
-                "-",
-            ])
-            .output()
-            .map(|out| out.status.success())
-            .unwrap_or(false);
-        if probe_ok {
+        if probe_video_encoder(ffmpeg_path, hw) {
             chosen = (*hw).to_string();
             break;
         }
@@ -588,7 +629,7 @@ fn collect_heavy_segments(project: &Project) -> (u32, u32, u32, Vec<(String, Ren
     let Ok(video_segs) = build_video_segments(project, &asset_map) else {
         return (width, height, fps, Vec::new());
     };
-    const PRERENDER_ENCODER_KEY: &str = "prerender-x264-crf18";
+    const PRERENDER_ENCODER_KEY: &str = "prerender-x264-crf18-ambient1";
     let mut heavy: Vec<(String, RenderVideoSegment)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for seg in video_segs {
@@ -749,14 +790,15 @@ pub async fn export_project_video(app: AppHandle, req: ExportRequest) -> AppResu
     let result = tokio::task::spawn_blocking(move || -> AppResult<String> {
         let (primary_out, final_enc) = match run_ffmpeg_export(&app_clone, &ffmpeg_clone, &req_clone, &selected_encoder, &job_id_in) {
             Ok(out) => (out, selected_encoder.clone()),
-            Err(err) if selected_encoder != "libx264" && req_clone.encoder == "auto" => {
+            // 任何非软件编码器失败（含手动指定硬编失败）都自动回退 libx264；用户主动取消时不重试
+            Err(err) if selected_encoder != "libx264" && !job_manager::is_cancelled(&job_id_in) => {
                 let _ = app_clone.emit(
                     "export-progress",
                     ProgressEvent {
                         task: "export".to_string(),
                         percent: 2.0,
                         message: format!(
-                            "硬件编码 {selected_encoder} 不可用（{err}），自动切换至 libx264 重试..."
+                            "编码器 {selected_encoder} 不可用（{err}），自动切换至 libx264 重试..."
                         ),
                         done: false,
                     },
@@ -1077,9 +1119,14 @@ fn build_prerender_args(
         pre_args.push("-i".into());
         pre_args.push(seg.path.clone());
     }
-    let mut vf_parts: Vec<String> = vec![format!(
-        "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
-    )];
+    // 与主渲染链保持一致的「环境模糊延展填充」适配（避免缓存片段与非缓存片段黑边表现不一致）
+    let mut vf_parts: Vec<String> = if seg.is_video {
+        vec![build_ambient_fit_chain("", "", width, height, "pre")]
+    } else {
+        vec![format!(
+            "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+        )]
+    };
     if seg.is_video && (seg.speed - 1.0).abs() >= 0.01 {
         vf_parts.push(format!("setpts=PTS/{:.4}", seg.speed.clamp(0.25, 4.0)));
     }
@@ -1187,7 +1234,7 @@ fn run_ffmpeg_export(
     );
 
     // 0. 查询/并行预渲染片段级 SHA-256 缓存（命中时跳过 局部放大/变速 等重计算滤镜）
-    const PRERENDER_ENCODER_KEY: &str = "prerender-x264-crf18";
+    const PRERENDER_ENCODER_KEY: &str = "prerender-x264-crf18-ambient1";
     let seg_fps: Vec<String> = video_segs
         .iter()
         .map(|seg| {
@@ -1608,8 +1655,17 @@ fn run_ffmpeg_export(
                 project,
                 req.range_start_ms,
                 req.range_end_ms,
-                24,
+                640,
             );
+            // 光标是在主画面局部放大之后叠加的，坐标必须同步施加放大变换，否则推近时高亮光标会偏离目标按钮
+            let r_start_ms = req.range_start_ms.unwrap_or(0);
+            for pt in &mut cursor_keyframes {
+                let tl_ms = (pt.0 * 1000.0).round() as u64 + r_start_ms;
+                let (sc, tx, ty) =
+                    focus_transform_at(project, tl_ms, width as f64, height as f64);
+                pt.1 = (pt.1 * sc + tx / width as f64).clamp(0.0, 1.0);
+                pt.2 = (pt.2 * sc + ty / height as f64).clamp(0.0, 1.0);
+            }
             if !cursor_keyframes.is_empty() {
                 if cs.cursor_style == "auto" {
                     let shape_groups = collect_pointer_shape_intervals(
@@ -1818,10 +1874,16 @@ fn run_ffmpeg_export(
             } else {
                 String::new()
             };
+            // 先用环境模糊延展填充统一成目标画幅，再做变速与局部聚焦放大（消除比例差带来的死黑边）
+            filters.push(build_ambient_fit_chain(
+                &format!("[{i}:v]"),
+                &format!("[vfit{i}]"),
+                width,
+                height,
+                &format!("m{i}"),
+            ));
             filters.push(format!(
-                "[{i}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,\
-                 pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0e1014,\
-                 setsar=1,fps={fps},format=yuv420p,\
+                "[vfit{i}]setsar=1,fps={fps},format=yuv420p,\
                  tpad=stop_mode=clone:stop_duration={:.3},\
                  {lead_trim}{speed_filter}trim=duration={target_dur_s:.3},setpts=PTS-STARTPTS{zoom_tail},fps={fps},settb=AVTB[v{i}]",
                 target_dur_s * (seg.speed as f64).max(1.0) + trim_in_s
@@ -1951,60 +2013,84 @@ fn run_ffmpeg_export(
                 li_cursor += 1;
                 l
             };
-            let px = (nx.clamp(0.0, 1.0) * width as f32).round() as i32 - half_r;
-            let py = (ny.clamp(0.0, 1.0) * height as f32).round() as i32 - half_r;
             let s = *t_ms as f64 / 1000.0;
             let e = s + 0.42;
+            // 波纹存续期间（0.42s）持续采样局部放大变换，确保放大动画中的波纹中心也锁定在原点击目标上
+            let r_start_ms = req.range_start_ms.unwrap_or(0);
+            let mut rp_kfs: Vec<(f64, f64, f64)> = Vec::with_capacity(6);
+            for k in 0..6 {
+                let frac = k as f64 / 5.0;
+                let rel_t = s + (e - s) * frac;
+                let tl_ms = r_start_ms
+                    + (*t_ms).saturating_add(((e - s) * 1000.0 * frac).round() as u64);
+                let (sc, tx, ty) =
+                    focus_transform_at(project, tl_ms, width as f64, height as f64);
+                let nxz = (*nx as f64 * sc + tx / width as f64).clamp(0.0, 1.0);
+                let nyz = (*ny as f64 * sc + ty / height as f64).clamp(0.0, 1.0);
+                rp_kfs.push((rel_t, nxz, nyz));
+            }
+            let x_expr = build_piecewise_axis_expr(&rp_kfs, false, width as f64, half_r as f64);
+            let y_expr = build_piecewise_axis_expr(&rp_kfs, true, height as f64, half_r as f64);
             let out_lbl = format!("[vrip{idx}]");
             filters.push(format!(
-                "{main_stage_label}{sprite_lbl}overlay=x={px}:y={py}:eof_action=pass:enable='between(t,{s:.3},{e:.3})'{out_lbl}"
+                "{main_stage_label}{sprite_lbl}overlay=x='{x_expr}':y='{y_expr}':eof_action=pass:enable='between(t,{s:.3},{e:.3})'{out_lbl}"
             ));
             main_stage_label = out_lbl;
         }
     }
 
-    if !cursor_auto_sprites.is_empty() && !cursor_keyframes.is_empty() {
-        for (si, (shape, c_idx, intervals)) in cursor_auto_sprites.iter().enumerate() {
-            let (hx_frac, hy_frac) = match shape.as_str() {
-                "crosshair" | "ibeam" | "touch" => (0.5, 0.5),
-                _ => (0.25, 0.22),
-            };
-            let x_expr = build_piecewise_axis_expr(
-                &cursor_keyframes,
-                false,
-                width as f64,
-                cursor_sprite_size as f64 * hx_frac,
-            );
-            let y_expr = build_piecewise_axis_expr(
-                &cursor_keyframes,
-                true,
-                height as f64,
-                cursor_sprite_size as f64 * hy_frac,
-            );
-            let enable_expr = intervals
-                .iter()
-                .map(|(s, e)| format!("between(t,{s:.3},{e:.3})"))
-                .collect::<Vec<_>>()
-                .join("+");
-            let in_lbl = format!("[vc_cur_{si}]");
-            let out_lbl = format!("[vcur_out_{si}]");
-            filters.push(format!(
-                "[{c_idx}:v]format=rgba{in_lbl};{main_stage_label}{in_lbl}overlay=x='{x_expr}':y='{y_expr}':shortest=1:enable='{enable_expr}'{out_lbl}"
-            ));
-            main_stage_label = out_lbl;
-        }
-    } else if let Some(c_idx) = cursor_sprite_idx {
-        if !cursor_keyframes.is_empty() {
+    if !cursor_keyframes.is_empty() {
+        // 统一先把主舞台转为 rgba 并仅转换一次，避免多段窗口 overlay 各自重复做全画幅像素格式转换
+        let base_lbl = "[vcursor_base]".to_string();
+        filters.push(format!("{main_stage_label}format=rgba{base_lbl}"));
+        let mut cur_label = base_lbl.clone();
+        if !cursor_auto_sprites.is_empty() {
+            for (si, (shape, c_idx, intervals)) in cursor_auto_sprites.iter().enumerate() {
+                let (hx_frac, hy_frac) = match shape.as_str() {
+                    "crosshair" | "ibeam" | "touch" => (0.5, 0.5),
+                    _ => (0.25, 0.22),
+                };
+                let enable_expr = intervals
+                    .iter()
+                    .map(|(s, e)| format!("between(t,{s:.3},{e:.3})"))
+                    .collect::<Vec<_>>()
+                    .join("+");
+                cur_label = append_cursor_overlay_chain(
+                    &mut filters,
+                    &cur_label,
+                    *c_idx,
+                    Some(&enable_expr),
+                    &cursor_keyframes,
+                    width,
+                    height,
+                    cursor_sprite_size as f64 * hx_frac,
+                    cursor_sprite_size as f64 * hy_frac,
+                    &format!("vcauto{si}"),
+                );
+            }
+        } else if let Some(c_idx) = cursor_sprite_idx {
             let (hx_frac, hy_frac) = match canvas_style_opt.map(|cs| cs.cursor_style.as_str()) {
                 Some("crosshair") | Some("ibeam") | Some("touch") => (0.5, 0.5),
                 _ => (0.25, 0.22),
             };
-            let x_expr = build_piecewise_axis_expr(&cursor_keyframes, false, width as f64, cursor_sprite_size as f64 * hx_frac);
-            let y_expr = build_piecewise_axis_expr(&cursor_keyframes, true, height as f64, cursor_sprite_size as f64 * hy_frac);
-            filters.push(format!(
-                "[{c_idx}:v]format=rgba[vc_cur];{main_stage_label}[vc_cur]overlay=x='{x_expr}':y='{y_expr}':shortest=1[vcur_out]"
-            ));
-            main_stage_label = "[vcur_out]".to_string();
+            cur_label = append_cursor_overlay_chain(
+                &mut filters,
+                &cur_label,
+                c_idx,
+                None,
+                &cursor_keyframes,
+                width,
+                height,
+                cursor_sprite_size as f64 * hx_frac,
+                cursor_sprite_size as f64 * hy_frac,
+                "vcsingle",
+            );
+        }
+        if cur_label != base_lbl {
+            filters.push(format!("{cur_label}format=yuv420p[vcursor_out]"));
+            main_stage_label = "[vcursor_out]".to_string();
+        } else {
+            main_stage_label = base_lbl;
         }
     }
 
@@ -3465,10 +3551,11 @@ fn collect_smoothed_pointer_xy(
     raw.sort_by_key(|p| p.0);
 
     let total_ms = raw.last().map(|p| p.0).unwrap_or(0);
-    let bucket_ms = if max_points > 1 && total_ms / 400 >= max_points as u64 {
-        (total_ms / (max_points as u64 - 1)).max(400)
+    // 按目标点数折算固定采样间隔（80ms ~ 500ms），替代原先长录屏每数秒才采一个点的粗放抽稀，避免光标走折线跳变
+    let bucket_ms = if max_points > 1 {
+        (total_ms / (max_points as u64).saturating_sub(1).max(1)).clamp(80, 500)
     } else {
-        400
+        200
     };
     let mut out = Vec::new();
     let mut ex = raw[0].1;
@@ -3484,7 +3571,10 @@ fn collect_smoothed_pointer_xy(
             ex = ex * 0.45 + x * 0.55;
             ey = ey * 0.45 + y * 0.55;
         }
-        if (is_click || t_ms.saturating_sub(last_t) >= bucket_ms) && out.len() < max_points {
+        // 点击时刻强制落点，常规轨迹按间隔落点；预留少量余量避免点击较多时尾段被提前截断
+        if (is_click || t_ms.saturating_sub(last_t) >= bucket_ms)
+            && out.len() < max_points + 128
+        {
             out.push((t_ms as f64 / 1000.0, ex, ey));
             last_t = t_ms;
         }
@@ -3569,7 +3659,85 @@ fn collect_pointer_shape_intervals(
     }
 }
 
-/// 将平滑 (t, x, y) 关键帧编译为 FFmpeg `overlay` 滤镜的分段线性 `x` / `y` 表达式
+/// 将光标关键帧按时间窗口分块串联为多段小窗口 `overlay`（每窗口 ≤ 28 个关键点，相邻窗口共享 1 个边界点）
+/// 背景：FFmpeg `av_expr` 对单个表达式的函数/运算节点数有硬上限（实测超过约 80~90 个 max 项即报内部 ENOMEM）；
+/// 因此不能把整条长轨迹塞进一个表达式。分窗口后每个窗口的 x/y 表达式只含窗口内关键点（≤ 28 项），
+/// 共享边界点保证接缝处位置连续，非激活窗口通过 `enable` 关闭；同一光标输入流先 `split` 再供各窗口引用。
+#[allow(clippy::too_many_arguments)]
+fn append_cursor_overlay_chain(
+    filters: &mut Vec<String>,
+    main_in: &str,
+    sprite_in_idx: usize,
+    shape_enable: Option<&str>,
+    kfs: &[(f64, f64, f64)],
+    width: u32,
+    height: u32,
+    hotspot_x: f64,
+    hotspot_y: f64,
+    tag: &str,
+) -> String {
+    if kfs.len() < 2 {
+        return main_in.to_string();
+    }
+
+    // 先计算窗口列表（索引区间 [lo, hi)，步长 27 保证相邻窗口首尾共享同一时间点与位置）
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut lo = 0usize;
+    while lo < kfs.len() {
+        let hi = (lo + 28).min(kfs.len());
+        if hi - lo >= 2 {
+            ranges.push((lo, hi));
+        }
+        if hi == kfs.len() {
+            break;
+        }
+        lo += 27;
+    }
+
+    // 多窗口时先将光标精灵输入流 split 成多路（FFmpeg 同一输入标签只能被一个滤镜消费）
+    let sprite_tags: Vec<String> = (0..ranges.len()).map(|w| format!("{tag}_sp{w}")).collect();
+    if ranges.len() > 1 {
+        let outs = sprite_tags.iter().map(|t| format!("[{t}]")).collect::<String>();
+        filters.push(format!("[{sprite_in_idx}:v]format=rgba,split={}{outs}", ranges.len()));
+    }
+
+    let mut current = main_in.to_string();
+    for (w, (lo, hi)) in ranges.iter().enumerate() {
+        let sub = &kfs[*lo..*hi];
+        let ta = sub[0].0;
+        let tb = sub[sub.len() - 1].0;
+        let win_en = if *lo == 0 && *hi == kfs.len() {
+            "1".to_string()
+        } else if *lo == 0 {
+            format!("lte(t,{tb:.3})")
+        } else if *hi == kfs.len() {
+            format!("gt(t,{ta:.3})")
+        } else {
+            format!("gt(t,{ta:.3})*lte(t,{tb:.3})")
+        };
+        let en_expr = match shape_enable {
+            Some(se) if !se.is_empty() => format!("({se})*({win_en})"),
+            _ => win_en,
+        };
+        let x_expr = build_piecewise_axis_expr(sub, false, width as f64, hotspot_x);
+        let y_expr = build_piecewise_axis_expr(sub, true, height as f64, hotspot_y);
+        let sp_ref = if ranges.len() > 1 {
+            format!("[{}]", sprite_tags[w])
+        } else {
+            format!("[{sprite_in_idx}:v]")
+        };
+        let out_lbl = format!("[{tag}_w{w}]");
+        filters.push(format!(
+            "{current}{sp_ref}overlay=x='{x_expr}':y='{y_expr}':eof_action=pass:enable='{en_expr}'{out_lbl}"
+        ));
+        current = out_lbl;
+    }
+    current
+}
+
+/// 将窗口内平滑 (t, x, y) 关键帧编译为 FFmpeg `overlay` 滤镜的分段线性 `x` / `y` 表达式
+/// 使用斜坡基函数（max(0, t-t_k)）线性叠加：调用方需保证单次传入的关键点不超过约 32 个，
+/// 以免超出 FFmpeg `av_expr` 单表达式的节点容量上限。采样点首尾保持恒定不外推。
 fn build_piecewise_axis_expr(
     kfs: &[(f64, f64, f64)],
     use_y: bool,
@@ -3578,19 +3746,45 @@ fn build_piecewise_axis_expr(
 ) -> String {
     let pick = |k: &(f64, f64, f64)| -> f64 {
         let v = if use_y { k.2 } else { k.1 };
-        (v.clamp(0.0, 1.0) * span_px - hotspot_offset).round()
+        v.clamp(0.0, 1.0) * span_px - hotspot_offset
     };
-    if kfs.len() == 1 {
-        return format!("{:.1}", pick(&kfs[0]));
+    let mut sorted: Vec<(f64, f64)> = kfs.iter().map(|k| (k.0, pick(k))).collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut clean: Vec<(f64, f64)> = Vec::with_capacity(sorted.len());
+    for (t, v) in sorted {
+        if let Some(last) = clean.last_mut() {
+            // 合并间隔小于 5ms 的采样点，保留较新位置防止斜率分母过小
+            if (t - last.0).abs() < 0.005 {
+                last.1 = v;
+                continue;
+            }
+        }
+        clean.push((t, v));
     }
-    let mut expr = format!("{:.1}", pick(kfs.last().unwrap()));
-    for w in kfs.windows(2).rev() {
-        let (t0, v0) = (w[0].0, pick(&w[0]));
-        let (t1, v1) = (w[1].0, pick(&w[1]));
-        let dt = (t1 - t0).max(0.05);
-        let dv = v1 - v0;
-        let seg = format!("{v0:.1}+({dv:.1})*(t-{t0:.2})/{dt:.2}");
-        expr = format!("if(lt(t\\,{t1:.2})\\,{seg}\\,{expr})");
+    if clean.is_empty() {
+        return format!("{:.1}", -hotspot_offset);
+    }
+    if clean.len() == 1 {
+        return format!("{:.1}", clean[0].1);
+    }
+
+    let m = clean.len();
+    let slopes: Vec<f64> = (0..m - 1)
+        .map(|k| (clean[k + 1].1 - clean[k].1) / (clean[k + 1].0 - clean[k].0).max(0.005))
+        .collect();
+    let mut expr = format!("{:.1}", clean[0].1);
+    for k in 0..m {
+        // 边界外斜率为 0：首节点斜率变化为 s_0，末节点为 -s_{last}，中间节点为相邻斜率差
+        let ds = if k == 0 {
+            slopes[0]
+        } else if k == m - 1 {
+            -slopes[m - 2]
+        } else {
+            slopes[k] - slopes[k - 1]
+        };
+        if ds.abs() > 1e-4 {
+            expr.push_str(&format!("+({ds:.4})*max(0\\,t-{:.3})", clean[k].0));
+        }
     }
     expr
 }
@@ -4120,7 +4314,103 @@ mod tests {
         }
 
         let expr = build_piecewise_axis_expr(&[(0.0, 0.2, 0.3), (2.0, 0.8, 0.7)], false, 1920.0, 12.0);
-        assert!(expr.contains("if(lt(t\\,2.00)"));
+        assert!(expr.contains("max(0\\,t-"));
+        assert!(!expr.contains("if(lt("));
+
+    }
+
+    #[test]
+    fn test_cursor_overlay_chain_windows_respect_expr_node_limit() {
+        // 构造 600 个关键点的长轨迹：必须拆成多个窗口，且每个窗口表达式内 max( 项数不超过 28（远低于 av_expr 容量上限）
+        let kfs: Vec<(f64, f64, f64)> = (0..600)
+            .map(|i| (i as f64 * 0.18, (i % 37) as f64 / 37.0, (i % 23) as f64 / 23.0))
+            .collect();
+        let mut filters = Vec::new();
+        let final_lbl = append_cursor_overlay_chain(
+            &mut filters,
+            "[vbase]",
+            1,
+            None,
+            &kfs,
+            1920,
+            1080,
+            12.0,
+            12.0,
+            "vc_test",
+        );
+        assert_ne!(final_lbl, "[vbase]");
+        // 首条为 split 语句，其余每条对应一个 overlay 窗口
+        assert!(filters[0].contains("split="));
+        assert!(filters.len() > 10);
+        for stage in &filters[1..] {
+            assert!(stage.contains("overlay="));
+            // 每条 stage 包含 x 与 y 两个表达式，总 max( 项数不应超过 2 * 28
+            let max_terms = stage.matches("max(0").count();
+            assert!(max_terms <= 56, "单窗口表达式项数超限: {max_terms}");
+        }
+    }
+
+    #[test]
+    fn test_focus_transform_at_tracks_preview_zoom_and_bounds() {
+        // 构造带一段局部放大关键帧的工程 JSON，校验放大中点与边界钳制变换数值
+        let raw = serde_json::json!({
+            "version": "1.0",
+            "meta": {
+                "name": "test",
+                "aspectRatio": "16:9",
+                "width": 1920,
+                "height": 1080,
+                "fps": 30,
+                "createdAt": "",
+                "updatedAt": ""
+            },
+            "cover": {
+                "assetId": null,
+                "introDurationMs": 0,
+                "transition": { "type": "none", "durationMs": 0 },
+                "embedAsThumbnail": false
+            },
+            "assets": [],
+            "timeline": {
+                "voiceTrack": [],
+                "bgmTrack": [],
+                "overlayTrack": [],
+                "subtitleTrack": [],
+                "mainTrack": [{
+                    "id": "m1",
+                    "assetId": "a1",
+                    "label": "rec.mp4",
+                    "clipType": "video",
+                    "durationMs": 10000,
+                    "trimInMs": 0,
+                    "trimOutMs": 10000,
+                    "transitionOut": { "type": "none", "durationMs": 0 },
+                    "motion": "none",
+                    "zoomKeyframes": [{
+                        "id": "kf1",
+                        "startMs": 2000,
+                        "endMs": 5000,
+                        "centerX": 0.85,
+                        "centerY": 0.8,
+                        "zoom": 2.0,
+                        "transitionMs": 500
+                    }]
+                }]
+            }
+        });
+        let project: Project = serde_json::from_value(raw).unwrap();
+
+        // 放大窗口外：恒等变换
+        assert_eq!(focus_transform_at(&project, 1000, 1920.0, 1080.0), (1.0, 0.0, 0.0));
+        // 放大平台期（t=3.5s）：scale=2.0，中心 (0.85, 0.8) 对应平移受画布边缘约束
+        let (sc, tx, ty) = focus_transform_at(&project, 3500, 1920.0, 1080.0);
+        assert!((sc - 2.0).abs() < 1e-6);
+        assert!((tx - (-1920.0)).abs() < 1e-6, "tx={tx} 应钳制到画布左边界偏移 -1920");
+        assert!((ty - (1080.0 - 1080.0 * 2.0)).abs() < 1e-6, "ty={ty} 应钳制到底部边界");
+        // 放大后光标映射与主画面缩放严格一致：原点在 tx/ty，画布右边界点映射后不超过画布宽
+        let nx = 0.95;
+        let px_mapped = nx * sc + tx / 1920.0;
+        assert!(px_mapped <= 1.0 && px_mapped >= 0.0);
     }
 
     #[test]

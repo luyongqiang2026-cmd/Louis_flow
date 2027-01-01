@@ -23,6 +23,7 @@ import {
   SCREEN_3D_PRESETS,
   deleteCustomScenePreset,
   getDefaultRecordPresetId,
+  getSpeakerCircleOverlaySpec,
   loadCustomScenePresets,
   resolveCanvasStyle,
   saveCustomScenePreset,
@@ -1856,12 +1857,12 @@ export function InspectorPanel({
                   onClick={() =>
                     updateOverlayClip(selectedOverlay.id, {
                       shape: 'circle',
-                      x: 0.86,
-                      y: 0.8,
-                      scale: 0.22,
+                      ...getSpeakerCircleOverlaySpec(
+                        project.meta.width,
+                        project.meta.height,
+                        project.meta.canvasStyle
+                      ),
                       opacity: 1,
-                      borderWidth: 5,
-                      borderColor: '#ffffff',
                     })
                   }
                   className="text-[10px] text-zinc-300 hover:text-zinc-300 underline underline-offset-2"

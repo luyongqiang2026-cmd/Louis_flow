@@ -109,6 +109,15 @@ export function ExportModal({ open, onClose, onOpenSettings }: ExportModalProps)
     };
   }, [open]);
 
+  // 若本地偏好记忆的编码器在当前机器不可用（如历史版本误列的 NVENC/AMF），自动回落为 auto 优选
+  useEffect(() => {
+    if (!open || !depsStatus) return;
+    const list = depsStatus.availableEncoders ?? [];
+    if (encoder !== 'auto' && !list.includes(encoder)) {
+      setEncoder('auto');
+    }
+  }, [open, depsStatus, encoder]);
+
   if (!open) return null;
 
   const totalDurMs = getTotalDurationMs();

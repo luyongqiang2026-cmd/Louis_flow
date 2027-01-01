@@ -225,6 +225,17 @@ export function resolveCanvasStyle(style?: CanvasStyleConfig | null): CanvasStyl
   };
 }
 
+/**
+ * 录屏导入默认画布包装预设
+ * 采用「极简暗夜」渐变壁纸 + 6% 留白圆角阴影 + 高亮光标（1.15x）+ 点击波纹：
+ * 相比纯净原画，深色背景更衬文字与终端内容，高亮光标与点击波纹让演示重点一目了然；
+ * 用户仍可在右侧「画布包装与光标效果」面板一键切换其他预设或点击「重置」还原纯净原画。
+ */
+export const DEFAULT_RECORD_CANVAS_STYLE: CanvasStyleConfig = resolveCanvasStyle({
+  ...CANVAS_SCENE_PRESETS.find((p) => p.id === 'midnight')!.style,
+  cursorSize: 1.15,
+});
+
 export interface CustomScenePreset {
   id: string;
   name: string;
@@ -384,5 +395,36 @@ export function computeCanvasFrameRect(
     innerH,
     chromeH,
     radius,
+  };
+}
+
+/**
+ * 计算圆形讲师头像画中画的默认落位与尺寸参数（与画布内框对齐）
+ * 头像直径取画布宽 13%，置于主画面内框右下角内侧并留出约 1.8% 边距，
+ * 确保开启画布留白/样机框后头像既不压住圆角边框，也不漂浮在外侧壁纸背景上。
+ */
+export function getSpeakerCircleOverlaySpec(
+  cw: number,
+  ch: number,
+  canvasStyle?: CanvasStyleConfig | null
+): {
+  x: number;
+  y: number;
+  scale: number;
+  borderWidth: number;
+  borderColor: string;
+} {
+  const rect = computeCanvasFrameRect(cw, ch, resolveCanvasStyle(canvasStyle));
+  const scale = 0.13;
+  const radiusPx = (cw * scale) / 2;
+  const marginPx = Math.round(cw * 0.018);
+  const cx = rect.innerX + rect.innerW - radiusPx - marginPx;
+  const cy = rect.innerY + rect.innerH - radiusPx - marginPx;
+  return {
+    x: Number((cx / Math.max(1, cw)).toFixed(4)),
+    y: Number((cy / Math.max(1, ch)).toFixed(4)),
+    scale,
+    borderWidth: 3,
+    borderColor: '#ffffff',
   };
 }

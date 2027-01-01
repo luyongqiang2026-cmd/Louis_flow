@@ -1,11 +1,9 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(target_os = "windows")]
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
-#[cfg(target_os = "windows")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 #[cfg(target_os = "windows")]
@@ -341,28 +339,63 @@ fn query_ffmpeg_version(path: &Path) -> Option<String> {
 }
 
 /// 检测 FFmpeg 支持的 H.264 编码器列表
-fn detect_h264_encoders(ffmpeg_path: &Path) -> Vec<String> {
-    let mut result = Vec::new();
-    let Ok(output) = hidden_command(ffmpeg_path)
-        .args(["-hide_banner", "-encoders"])
+/// 实测指定视频编码器在当前机器上是否真的能初始化编码
+/// 仅查 `-encoders` 文本会误报（FFmpeg 编译时全量开启 NVENC/AMF，但无对应显卡/驱动时编码器初始化必败）
+pub(crate) fn probe_video_encoder(ffmpeg_path: &Path, encoder: &str) -> bool {
+    hidden_command(ffmpeg_path)
+        .args([
+            "-hide_banner",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x256:d=0.1:r=30",
+            "-frames:v",
+            "1",
+            "-c:v",
+            encoder,
+            "-f",
+            "null",
+            "-",
+        ])
         .output()
-    else {
-        return vec!["libx264".to_string()];
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    for candidate in [
-        "h264_videotoolbox",
-        "h264_nvenc",
-        "h264_qsv",
-        "h264_amf",
-        "libx264",
-    ] {
-        if text.contains(candidate) {
-            result.push(candidate.to_string());
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+/// 探测本机实际可用的 H.264 编码器列表（供导出弹窗下拉框展示）
+/// 修复：此前仅匹配 `-encoders` 文本，导致无 N 卡/A 卡机器也列出 h264_nvenc/h264_amf，用户手选后直接报错；
+/// 现在逐个真机编码一帧验证，并始终保留软件编码器 libx264 兜底，结果按 FFmpeg 路径缓存 60 秒避免频繁起子进程
+fn detect_h264_encoders(ffmpeg_path: &Path) -> Vec<String> {
+    static ENCODER_CACHE: OnceLock<Mutex<HashMap<PathBuf, (Vec<String>, Instant)>>> = OnceLock::new();
+    if let Some(cache) = ENCODER_CACHE.get() {
+        if let Ok(guard) = cache.lock() {
+            if let Some((list, at)) = guard.get(ffmpeg_path) {
+                if at.elapsed() < Duration::from_secs(60) {
+                    return list.clone();
+                }
+            }
         }
     }
-    if result.is_empty() {
+
+    let candidates: &[&str] = if cfg!(target_os = "macos") {
+        &["h264_videotoolbox"]
+    } else {
+        &["h264_nvenc", "h264_qsv", "h264_amf"]
+    };
+    let mut result: Vec<String> = candidates
+        .iter()
+        .filter(|enc| probe_video_encoder(ffmpeg_path, enc))
+        .map(|enc| (*enc).to_string())
+        .collect();
+    // 软件编码 libx264 始终作为通用兜底项放入列表末尾
+    if !result.iter().any(|e| e == "libx264") {
         result.push("libx264".to_string());
+    }
+
+    if let Ok(mut guard) = ENCODER_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+        guard.insert(ffmpeg_path.to_path_buf(), (result.clone(), Instant::now()));
     }
     result
 }

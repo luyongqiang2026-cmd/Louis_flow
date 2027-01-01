@@ -8,7 +8,10 @@ import {
 } from '../lib/alignment';
 import { planAutoZoomKeyframes } from '../lib/autoZoom';
 import {
+  DEFAULT_RECORD_CANVAS_STYLE,
   getDefaultRecordPresetId,
+  getSpeakerCircleOverlaySpec,
+  resolveCanvasStyle,
   resolveScenePresetStyleById,
 } from '../lib/canvasPresets';
 import {
@@ -1883,6 +1886,15 @@ export const useProjectStore = create<EditorState>((set, get) => ({
         const voiceTrack = [...p.timeline.voiceTrack];
         const overlayTrack = [...p.timeline.overlayTrack];
 
+        // 首次导入录屏且尚未设置画布包装时：优先用用户指定的默认预设，未指定则套用内置美观演示预设（不再落为裸原画）
+        const defaultPresetStyle =
+          !p.meta.canvasStyle && p.timeline.mainTrack.length === 0
+            ? (resolveScenePresetStyleById(getDefaultRecordPresetId()) ?? {
+                ...DEFAULT_RECORD_CANVAS_STYLE,
+              })
+            : null;
+        const effectiveCanvasStyle = defaultPresetStyle ?? p.meta.canvasStyle;
+
         const primaryVideo =
           result.mode === 'cam_only' ? result.cameraAsset : result.screenAsset;
         const primaryDur = Math.max(
@@ -1928,20 +1940,36 @@ export const useProjectStore = create<EditorState>((set, get) => ({
           const camDur = Math.max(1000, result.cameraAsset.durationMs ?? primaryDur);
           const ovId = uid('ov');
           const shape = result.cameraShape ?? 'circle';
+          // 圆形人像按内框右下角自动计算安全落位与适中尺寸，避免过小或压在样机边框上
+          const camSpec =
+            shape === 'circle'
+              ? getSpeakerCircleOverlaySpec(
+                  p.meta.width,
+                  p.meta.height,
+                  resolveCanvasStyle(effectiveCanvasStyle)
+                )
+              : {
+                  x: 0.86,
+                  y: 0.8,
+                  scale: 0.22,
+                  borderWidth: 2,
+                  borderColor: '#ffffff',
+                };
           overlayTrack.push({
             id: ovId,
             assetId: result.cameraAsset.id,
             label: result.cameraAsset.name,
             startMs: insertStartMs,
             durationMs: Math.min(camDur, primaryDur),
-            x: 0.86,
-            y: 0.8,
-            scale: 0.22,
+            x: camSpec.x,
+            y: camSpec.y,
+            scale: camSpec.scale,
             opacity: 1,
             shape,
             borderRadius: 0.14,
-            borderWidth: shape === 'circle' ? 4 : 2,
-            borderColor: '#ffffff',
+            borderWidth: camSpec.borderWidth,
+            borderColor: camSpec.borderColor,
+            animation: 'fade',
           });
           nextSelection = { kind: 'overlay', id: ovId };
         }
@@ -1963,11 +1991,6 @@ export const useProjectStore = create<EditorState>((set, get) => ({
             duckingEnabled: false,
           });
         }
-
-        const defaultPresetStyle =
-          !p.meta.canvasStyle && p.timeline.mainTrack.length === 0
-            ? resolveScenePresetStyleById(getDefaultRecordPresetId())
-            : null;
 
         return {
           ...p,

@@ -68,6 +68,8 @@ export function PreviewCanvas() {
   const getTotalDurationMs = useProjectStore((s) => s.getTotalDurationMs);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // 环境模糊填充复用的小型离屏画布（低分辨率采样后模糊放大，开销极小且柔化自然）
+  const ambientBgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     registerPreviewCapture(() => {
       const el = canvasRef.current;
@@ -144,6 +146,40 @@ export function PreviewCanvas() {
     } else {
       drawW = ch * imgRatio;
     }
+
+    // 原片与目标画幅比例不一致时，用视频自身模糊延展色填充两侧留白（与导出端环境模糊填充口径一致，消除死黑竖条）
+    if (Math.abs(imgRatio - canvasRatio) > 0.02) {
+      if (!ambientBgCanvasRef.current) {
+        const c = document.createElement('canvas');
+        c.width = 96;
+        c.height = 54;
+        ambientBgCanvasRef.current = c;
+      }
+      const amb = ambientBgCanvasRef.current;
+      const actx = amb.getContext('2d');
+      if (actx) {
+        const aw = amb.width;
+        const ah = amb.height;
+        // 按 cover 裁切源中心区域绘制到 96x54 小画布，保证模糊色块分布与原片两侧颜色相符
+        let sx = 0;
+        let sy = 0;
+        let sw = vid.videoWidth;
+        let sh = vid.videoHeight;
+        if (imgRatio > canvasRatio) {
+          sh = vid.videoWidth / canvasRatio;
+          sy = (vid.videoHeight - sh) / 2;
+        } else {
+          sw = vid.videoHeight * canvasRatio;
+          sx = (vid.videoWidth - sw) / 2;
+        }
+        actx.drawImage(vid, sx, sy, sw, sh, 0, 0, aw, ah);
+        ctx.save();
+        ctx.filter = `blur(${Math.max(10, Math.round(cw / 85))}px)`;
+        ctx.drawImage(amb, -cw * 0.06, -ch * 0.06, cw * 1.12, ch * 1.12);
+        ctx.restore();
+      }
+    }
+
     ctx.drawImage(vid, (cw - drawW) / 2, (ch - drawH) / 2, drawW, drawH);
   };
 
