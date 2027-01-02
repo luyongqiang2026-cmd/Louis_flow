@@ -58,7 +58,6 @@ export function AutoVideoWizardModal({
   const [script, setScript] = useState(DEFAULT_SCRIPT);
   const [withSubtitles, setWithSubtitles] = useState(true);
   const [karaokeSub, setKaraokeSub] = useState(true);
-  const [bgmStyle, setBgmStyle] = useState<'none' | 'intro_tech' | 'intro_warm' | 'intro_cinematic' | 'intro_minimal'>('intro_tech');
   const [busy, setBusy] = useState(false);
 
   const scenes = useMemo(() => parseOutlineToScenes(script, 4200), [script]);
@@ -127,33 +126,6 @@ export function AutoVideoWizardModal({
         cursorMs += sc.durationMs;
       }
 
-      const nextBgm = [...project.timeline.bgmTrack];
-      if (bgmStyle !== 'none') {
-        try {
-          const bgmAsset = await backend.generateSfxAsset(bgmStyle);
-          assets.push(bgmAsset);
-          const bgmDur = bgmAsset.durationMs || 8000;
-          nextBgm.push({
-            id: uid('bgm'),
-            assetId: bgmAsset.id,
-            label: `BGM-${bgmStyle.replace('intro_', '')}`,
-            startMs: 0,
-            trimInMs: 0,
-            trimOutMs: Math.min(cursorMs, bgmDur),
-            volume: 0.35,
-            muted: false,
-            speed: 1,
-            fadeInMs: 400,
-            fadeOutMs: 800,
-            loopEnabled: false,
-            duckingEnabled: true,
-            denoiseEnabled: false,
-          });
-        } catch {
-          // 忽略 BGM 合成失败，确保主分镜仍可成功生成
-        }
-      }
-
       const nextProject = {
         ...project,
         assets: [...project.assets, ...assets],
@@ -161,14 +133,13 @@ export function AutoVideoWizardModal({
           ...project.timeline,
           mainTrack: [...project.timeline.mainTrack, ...mainTrack],
           subtitleTrack: [...project.timeline.subtitleTrack, ...subtitleTrack],
-          bgmTrack: nextBgm,
         },
       };
       loadProject(nextProject, useProjectStore.getState().projectFilePath);
       showToast(
         'success',
         bi(
-          `已一键生成 ${scenes.length} 幕分镜${withSubtitles ? '与字幕' : ''}${bgmStyle !== 'none' ? ' + 闪避 BGM' : ''}`,
+          `已一键生成 ${scenes.length} 幕分镜${withSubtitles ? '与字幕' : ''}`,
           `Generated ${scenes.length} scenes${withSubtitles ? ' & subtitles' : ''}`
         )
       );
@@ -248,32 +219,6 @@ export function AutoVideoWizardModal({
                   <span>{bi('逐词卡拉 OK 高亮', 'Karaoke Highlight')}</span>
                 </label>
               )}
-            </div>
-            <div className="flex items-center gap-1.5 pt-1 text-[10px] flex-wrap">
-              <span style={{ color: 'var(--text-muted)' }}>{bi('自动配乐：', 'Auto BGM:')}</span>
-              {(
-                [
-                  { id: 'none', label: bi('无', 'None') },
-                  { id: 'intro_tech', label: bi('科技', 'Tech') },
-                  { id: 'intro_warm', label: bi('温暖', 'Warm') },
-                  { id: 'intro_cinematic', label: bi('史诗', 'Cinema') },
-                  { id: 'intro_minimal', label: bi('极简', 'Minimal') },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setBgmStyle(opt.id)}
-                  className="px-2 py-0.5 rounded border transition"
-                  style={{
-                    backgroundColor: bgmStyle === opt.id ? 'rgba(99, 102, 241, 0.2)' : 'var(--bg-well)',
-                    borderColor: bgmStyle === opt.id ? 'rgba(99, 102, 241, 0.55)' : 'var(--border-subtle)',
-                    color: bgmStyle === opt.id ? '#818cf8' : 'var(--text-secondary)',
-                  }}
-                >
-                  {opt.label}
-                </button>
-              ))}
             </div>
           </div>
 

@@ -289,22 +289,6 @@ export const backend = {
     invoke<string>('cmd_save_data_url_file', { dataUrl, targetPath }),
   encodePngFramesToMp4: (frames: string[], fps: number, label?: string | null) =>
     invoke<Asset>('cmd_encode_png_frames_to_mp4', { frames, fps, label: label ?? null }),
-  listBuiltinVideos: () => invoke<Asset[]>('cmd_list_builtin_videos'),
-  addBuiltinVideos: (paths: string[]) => invoke<Asset[]>('cmd_add_builtin_videos', { paths }),
-  generateSfxAsset: (
-    sfxKind:
-      | 'whoosh'
-      | 'flip'
-      | 'ding'
-      | 'pop'
-      | 'intro_tech'
-      | 'intro_warm'
-      | 'intro_cinematic'
-      | 'intro_minimal'
-      | 'outro_resolve'
-      | 'outro_upbeat'
-  ) =>
-    invoke<Asset>('cmd_generate_sfx_asset', { sfxKind }),
   saveProject: (project: Project, path: string) =>
     invoke<string>('cmd_save_project', { project, path }),
   loadProject: (path: string) => invoke<Project>('cmd_load_project', { path }),

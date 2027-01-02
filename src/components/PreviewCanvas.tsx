@@ -1526,7 +1526,7 @@ export function PreviewCanvas() {
 
         <div className="flex items-center gap-1.5">
           {/* 隐私打码与画面标注紧凑分组条 */}
-          <div className="hidden xl:flex items-center gap-0.5 bg-[#0e0e10] p-0.5 rounded-md border border-[#252529]">
+          <div className="flex items-center gap-0.5 bg-[#0e0e10] p-0.5 rounded-md border border-[#252529]">
             {(
               [
                 { kind: 'spotlight', zh: '聚光灯', en: 'Spot', icon: Focus },

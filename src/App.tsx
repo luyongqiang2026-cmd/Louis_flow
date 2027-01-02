@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, Upload, X } from 'lucide-react';
 
 import { InspectorPanel } from './components/InspectorPanel';
 import { MediaBin } from './components/MediaBin';
@@ -122,6 +122,7 @@ export default function App() {
   const [recoverableAutosave, setRecoverableAutosave] = useState<{ savedAt: string; project: Project } | null>(null);
   /** 当前工程中已丢失（文件不存在）的素材路径列表 */
   const [missingAssets, setMissingAssets] = useState<string[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   // 监听来自本地 MCP / AI Agent HTTP 桥接服务（127.0.0.1:47321）的结构化命令（含异步口播分析与抽帧）
   useEffect(() => {
@@ -607,7 +608,16 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     getCurrentWindow()
       .onDragDropEvent(async (event) => {
+        if (event.payload.type === 'enter' || event.payload.type === 'over') {
+          setIsDragOver(true);
+          return;
+        }
+        if (event.payload.type === 'leave') {
+          setIsDragOver(false);
+          return;
+        }
         if (event.payload.type !== 'drop') return;
+        setIsDragOver(false);
         const paths = event.payload.paths ?? [];
         if (paths.length === 0) return;
         const st = useProjectStore.getState();
@@ -948,6 +958,25 @@ export default function App() {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+      {/* Camtasia 风格全局文件拖放导入提示遮罩 */}
+      {isDragOver && (
+        <div className="pointer-events-none fixed inset-3 z-50 rounded-2xl border-2 border-dashed border-sky-400 bg-sky-500/12 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3 shadow-2xl">
+          <div className="w-14 h-14 rounded-2xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300">
+            <Upload className="w-7 h-7" />
+          </div>
+          <div className="text-center space-y-1">
+            <p className="text-base font-semibold text-sky-100">
+              {bi('松开以导入到素材库', 'Drop files to import into Media Bin')}
+            </p>
+            <p className="text-xs text-sky-200/80">
+              {bi(
+                '支持 PPT / PDF / 图片 / 视频 / 音频',
+                'Supports PPT / PDF / Images / Video / Audio'
+              )}
+            </p>
+          </div>
         </div>
       )}
     </div>

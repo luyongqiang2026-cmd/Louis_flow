@@ -35,7 +35,6 @@ import {
   pickVideoFiles,
   toMediaUrl,
 } from '../lib/tauri';
-import { BUILTIN_VISUAL_ASSETS, fetchUrlAsDataUrl, type BuiltinVisualAsset } from '../lib/builtinMedia';
 import { useI18n } from '../lib/i18n';
 import { formatTimecode } from '../lib/time';
 import { useProjectStore } from '../store/useProjectStore';
@@ -43,14 +42,14 @@ import type { Asset } from '../types/project';
 
 /**
  * 左侧素材库组件
- * 按“画面”、“素材库（内置贴纸/底图）”、“音频”三类管理素材，
+ * 按“画面”、“音频”两类管理用户素材，
  * 支持一键调用 PowerPoint COM 导出高清页面、HTML 素材卡片、导入波形音频、PPT 备注 AI 配音与 SRT 字幕对齐。
  *
  * @author luyongqiang
  * @date 2026-12-20
  */
 
-type MediaTab = 'slides' | 'builtin' | 'audio';
+type MediaTab = 'slides' | 'audio';
 
 interface MediaBinProps {
   onOpenCueStudio: () => void;
@@ -82,7 +81,6 @@ export function MediaBin({
   const [busyText, setBusyText] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [unusedOnly, setUnusedOnly] = useState(false);
-  const [builtinVideos, setBuiltinVideos] = useState<Asset[]>([]);
   const [trimTarget, setTrimTarget] = useState<{
     asset: Asset;
     inMs: number;
@@ -154,15 +152,7 @@ export function MediaBin({
   const appendAssetToMainTrack = useProjectStore((s) => s.appendAssetToMainTrack);
   const appendTrimmedAsset = useProjectStore((s) => s.appendTrimmedAsset);
   const addOverlayClip = useProjectStore((s) => s.addOverlayClip);
-  const addOverlayAssetWithOptions = useProjectStore((s) => s.addOverlayAssetWithOptions);
-  const insertMainAssetAt = useProjectStore((s) => s.insertMainAssetAt);
   const appendAudioToTrack = useProjectStore((s) => s.appendAudioToTrack);
-
-  useEffect(() => {
-    if (activeTab === 'builtin') {
-      backend.listBuiltinVideos().then(setBuiltinVideos).catch(() => {});
-    }
-  }, [activeTab]);
   const autoMatchAllVoiceToSlides = useProjectStore((s) => s.autoMatchAllVoiceToSlides);
   const replaceSubtitles = useProjectStore((s) => s.replaceSubtitles);
   const showToast = useProjectStore((s) => s.showToast);
@@ -213,40 +203,6 @@ export function MediaBin({
       }
     } catch (err) {
       showToast('error', bi(`替换素材失败：${String(err)}`, `Replace failed: ${String(err)}`));
-    } finally {
-      setBusyText(null);
-    }
-  };
-
-  // 生成内置离线轻音效 / 片头片尾配乐并添加到素材库
-  const handleGenerateSfx = async (
-    sfxKind:
-      | 'whoosh'
-      | 'flip'
-      | 'ding'
-      | 'pop'
-      | 'intro_tech'
-      | 'intro_warm'
-      | 'intro_cinematic'
-      | 'intro_minimal'
-      | 'outro_resolve'
-      | 'outro_upbeat',
-    label: string,
-    asBgm = false
-  ) => {
-    try {
-      setBusyText(bi(`正在合成音频「${label}」...`, `Generating ${sfxKind}...`));
-      const asset = await backend.generateSfxAsset(sfxKind);
-      addAudioAssets([asset], asBgm);
-      showToast(
-        'success',
-        bi(
-          `已添加「${label}」到${asBgm ? 'BGM 轨' : '配音轨'}`,
-          `Added ${label} to ${asBgm ? 'BGM' : 'Voice'} track`
-        )
-      );
-    } catch (err) {
-      showToast('error', bi(`生成音频失败：${String(err)}`, `Audio generation failed: ${String(err)}`));
     } finally {
       setBusyText(null);
     }
@@ -367,76 +323,12 @@ export function MediaBin({
     }
   };
 
-  // 导入内置视觉素材（16:9 通用底图或 3D 透明贴纸）并按目标轨道插入
-  const handleUseBuiltinVisual = async (
-    item: BuiltinVisualAsset,
-    mode: 'main' | 'overlay'
-  ) => {
-    try {
-      const label = bi(item.nameZh, item.nameEn);
-      setBusyText(bi(`正在载入「${label}」...`, `Loading ${label}...`));
-      const dataUrl = await fetchUrlAsDataUrl(item.url);
-      const asset = await backend.importImageDataUrl(dataUrl, label);
-      if (mode === 'overlay') {
-        addOverlayAssetWithOptions(asset, {
-          label,
-          durationMs: 3000,
-          x: 0.85,
-          y: 0.22,
-          scale: 0.16,
-          opacity: 1,
-          shape: 'rect',
-          animation: 'pop',
-        });
-        showToast(
-          'success',
-          bi(
-            `已将「${label}」贴纸添加到当前时间点覆盖轨（可直接在画面拖拽缩放）`,
-            `Added ${label} sticker to Overlay track at playhead`
-          )
-        );
-      } else {
-        addAssetsAndSlides([asset], true);
-        showToast('success', bi(`已将「${label}」追加到主轨道`, `Appended ${label} to Main track`));
-      }
-    } catch (err) {
-      showToast('error', bi(`载入内置素材失败：${String(err)}`, `Failed to load built-in asset: ${String(err)}`));
-    } finally {
-      setBusyText(null);
-    }
-  };
-
-  const handleAddBuiltinVideos = async () => {
-    try {
-      const paths = await pickVideoFiles(true);
-      if (paths.length === 0) return;
-      setBusyText(bi('正在收录动态片头/片尾视频...', 'Saving videos to built-in pack...'));
-      const updated = await backend.addBuiltinVideos(paths);
-      setBuiltinVideos(updated);
-      showToast(
-        'success',
-        bi(
-          `已将 ${paths.length} 个视频收录到常驻素材库（所有工程通用）`,
-          `Saved ${paths.length} video(s) to persistent Built-in Pack`
-        )
-      );
-    } catch (err) {
-      showToast('error', bi(`收录视频失败：${String(err)}`, `Save failed: ${String(err)}`));
-    } finally {
-      setBusyText(null);
-    }
-  };
-
-  const builtinStickers = BUILTIN_VISUAL_ASSETS.filter((a) => a.category === 'sticker');
-  const builtinBgs = BUILTIN_VISUAL_ASSETS.filter((a) => a.category === 'background');
-
   return (
     <aside className="w-[280px] shrink-0 bg-[#161618] border-r border-[#252529] flex flex-col min-h-0">
       {/* 顶部 Tab 切换（留足文字宽度，避免截断） */}
-      <div className="grid grid-cols-3 border-b border-[#252529] p-1 gap-1 bg-[#131315]">
+      <div className="grid grid-cols-2 border-b border-[#252529] p-1 gap-1 bg-[#131315]">
         {[
           { key: 'slides' as const, label: bi('画面', 'Media'), count: allSlideAssets.length },
-          { key: 'builtin' as const, label: bi('素材库', 'Pack'), count: 0 },
           { key: 'audio' as const, label: bi('音频', 'Audio'), count: allAudioAssets.length },
         ].map((tab) => {
           const active = activeTab === tab.key;
@@ -534,7 +426,7 @@ export function MediaBin({
               <button
                 onClick={onOpenWidgets}
                 disabled={!!busyText}
-                title={bi('一键生成片头开场、个人信息弹出条、关注/订阅/三连弹窗、片尾引导卡', 'Open Creator Widgets: Intro, Lower-Third, Follow/Subscribe Pop-up, Outro')}
+                title={bi('一键生成透明个人信息弹出条与关注/订阅弹窗', 'Open Overlay Widgets: Lower-Third & Follow/Subscribe Pop-up')}
                 className="py-1.5 px-1.5 rounded-md bg-[#1f1f23] hover:bg-[#27272c] border border-[#2c2c32] text-zinc-200 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
               >
                 <Sparkles className="w-3 h-3 text-amber-400 shrink-0" />
@@ -680,68 +572,6 @@ export function MediaBin({
                 <span>{bi('导出 SRT', 'Export SRT')}</span>
               </button>
             </div>
-            {/* 内置离线轻音效包 */}
-            <div className="pt-1 space-y-1.5">
-              <div className="text-[10px] text-zinc-500 flex items-center gap-1">
-                <Sparkles className="w-2.5 h-2.5 text-amber-400" />
-                <span>{bi('内置离线轻音效 (一键生成)', 'Built-in Offline SFX')}</span>
-              </div>
-              <div className="grid grid-cols-4 gap-1">
-                {([
-                  { k: 'whoosh', zh: '轻风', en: 'Whoosh' },
-                  { k: 'flip', zh: '翻页', en: 'Flip' },
-                  { k: 'ding', zh: '提示', en: 'Ding' },
-                  { k: 'pop', zh: '气泡', en: 'Pop' },
-                ] as const).map((sfx) => (
-                  <button
-                    key={sfx.k}
-                    disabled={!!busyText}
-                    onClick={() => handleGenerateSfx(sfx.k, bi(sfx.zh, sfx.en), false)}
-                    className="py-1 rounded bg-[#1c1c21] hover:bg-[#282830] border border-[#2c2c34] text-[10px] text-zinc-300 hover:text-white transition disabled:opacity-50"
-                  >
-                    {bi(sfx.zh, sfx.en)}
-                  </button>
-                ))}
-              </div>
-              <div className="text-[10px] text-zinc-500 flex items-center gap-1 pt-0.5">
-                <Music className="w-2.5 h-2.5 text-amber-400" />
-                <span>{bi('内置片头 / 片尾配乐 (无版权)', 'Built-in Intro / Outro Stingers')}</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1">
-                {([
-                  { k: 'intro_tech', zh: '科技开场', en: 'Tech In' },
-                  { k: 'intro_warm', zh: '温暖开场', en: 'Warm In' },
-                  { k: 'intro_cinematic', zh: '震撼片头', en: 'Cine In' },
-                  { k: 'intro_minimal', zh: '极简铃音', en: 'Mini In' },
-                  { k: 'outro_resolve', zh: '舒缓片尾', en: 'Soft Out' },
-                  { k: 'outro_upbeat', zh: '轻快片尾', en: 'Upbeat Out' },
-                ] as const).map((stinger) => (
-                  <button
-                    key={stinger.k}
-                    disabled={!!busyText}
-                    onClick={() => handleGenerateSfx(stinger.k, bi(stinger.zh, stinger.en), true)}
-                    className="py-1 rounded bg-[#1c1c21] hover:bg-[#282830] border border-[#2c2c34] text-[10px] text-amber-200/90 hover:text-amber-100 transition disabled:opacity-50"
-                  >
-                    {bi(stinger.zh, stinger.en)}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'builtin' && (
-          <div className="space-y-1">
-            <div className="text-[11px] font-medium text-zinc-200 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>{bi('内置离线视觉素材包', 'Built-in Visual Assets')}</span>
-            </div>
-            <p className="text-[10px] text-zinc-400 leading-relaxed">
-              {bi(
-                '点击 3D 透明贴纸直接弹出到当前播放头覆盖轨；底图可一键追加主轨。',
-                'Click a 3D sticker to pop it onto the Overlay track at the playhead; backdrops can be added to Main.'
-              )}
-            </p>
           </div>
         )}
 
@@ -791,7 +621,7 @@ export function MediaBin({
                 <span className="text-zinc-300">.pptx / .ppt</span>
                 {bi(' 自动转高清画面，', ' to auto-render HD slides,')}
                 <br />
-                {bi('或直接导入多张 PNG/JPG 图片。', 'or import PNG/JPG images directly.')}
+                {bi('或直接把视频 / 图片 / PPT 拖入窗口导入。', 'or drag & drop video / image / PPT files here.')}
               </p>
             </div>
           ) : (
@@ -892,186 +722,14 @@ export function MediaBin({
             </div>
           ))}
 
-        {activeTab === 'builtin' && (
-          <div className="space-y-3">
-            {/* 动态片头 / 片尾 MP4 视频素材 */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-medium text-zinc-400 flex items-center justify-between">
-                <span>{bi('动态片头 / 片尾视频 (MP4)', 'Motion Intro / Outro Videos')}</span>
-                <button
-                  disabled={!!busyText}
-                  onClick={handleAddBuiltinVideos}
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 transition disabled:opacity-50"
-                >
-                  {bi('+ 收录 MP4', '+ Add MP4')}
-                </button>
-              </div>
-              {builtinVideos.length === 0 ? (
-                <button
-                  disabled={!!busyText}
-                  onClick={handleAddBuiltinVideos}
-                  className="w-full py-2.5 px-2 rounded border border-dashed border-[#34343c] hover:border-amber-400/50 bg-[#1a1a1f] text-[10px] text-zinc-400 hover:text-zinc-200 transition text-center leading-relaxed"
-                >
-                  {bi(
-                    '点击收录下载好的片头/片尾 MP4，或直接放进 public/builtin_media/videos/ 目录，即可永久一键插开头/插结尾',
-                    'Click to add downloaded Intro/Outro MP4s (or drop into public/builtin_media/videos/) for 1-click reuse'
-                  )}
-                </button>
-              ) : (
-                <div className="space-y-2">
-                  {builtinVideos.map((vid) => (
-                    <div
-                      key={vid.path}
-                      className="group bg-[#1c1c1f] border border-[#28282d] hover:border-amber-400/60 rounded overflow-hidden transition"
-                    >
-                      <div data-keep-dark className="relative aspect-video bg-[#09090b] overflow-hidden">
-                        <video
-                          src={`${toMediaUrl(vid.path)}#t=0.5`}
-                          muted
-                          preload="metadata"
-                          className="w-full h-full object-cover"
-                        />
-                        {vid.durationMs && (
-                          <span className="absolute right-1 top-1 text-[9px] px-1 py-0.5 rounded bg-black/75 text-zinc-200 tabular-nums">
-                            {(vid.durationMs / 1000).toFixed(1)}s
-                          </span>
-                        )}
-                        <div className="absolute inset-0 bg-black/65 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1.5 transition">
-                          <button
-                            onClick={() => {
-                              insertMainAssetAt(vid, 'start', vid.durationMs ?? 5000, {
-                                type: 'fade',
-                                durationMs: 500,
-                              });
-                              showToast('success', bi(`已将「${vid.name}」插到视频开头`, `Inserted ${vid.name} at start`));
-                            }}
-                            className="px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 text-[#09090b] text-[10px] font-semibold"
-                          >
-                            {bi('插开头', 'Intro')}
-                          </button>
-                          <button
-                            onClick={() => {
-                              insertMainAssetAt(vid, 'end', vid.durationMs ?? 5000);
-                              showToast('success', bi(`已将「${vid.name}」插到视频结尾`, `Inserted ${vid.name} at end`));
-                            }}
-                            className="px-2 py-1 rounded bg-zinc-100 hover:bg-white text-[#09090b] text-[10px] font-semibold"
-                          >
-                            {bi('插结尾', 'Outro')}
-                          </button>
-                          <button
-                            onClick={() => {
-                              const dur = Math.max(500, vid.durationMs ?? 5000);
-                              setTrimTarget({ asset: vid, inMs: 0, outMs: dur });
-                            }}
-                            title={bi('先选段再插入主轨道', 'Trim range before inserting')}
-                            className="p-1 rounded bg-[#27272c] hover:bg-indigo-600 text-zinc-100 border border-white/10"
-                          >
-                            <Scissors className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-                      <div className="px-2 py-1 text-[10px] text-zinc-300 truncate">{vid.name}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* 3D 玻璃拟态透明贴纸 */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-medium text-zinc-400 flex items-center justify-between">
-                <span>{bi('3D 玻璃拟态透明贴纸 (点击加覆盖轨)', '3D Glass Stickers (Click to Overlay)')}</span>
-                <span className="text-zinc-500 tabular-nums">{builtinStickers.length}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {builtinStickers.map((item) => (
-                  <button
-                    key={item.id}
-                    disabled={!!busyText}
-                    onClick={() => handleUseBuiltinVisual(item, 'overlay')}
-                    className="group text-left bg-[#1c1c1f] border border-[#28282d] hover:border-amber-400/60 rounded overflow-hidden transition disabled:opacity-50"
-                    title={bi(`${item.nameZh}：点击弹出到当前播放头覆盖轨`, `${item.nameEn}: click to add to Overlay track`)}
-                  >
-                    <div
-                      data-keep-dark
-                      className="relative aspect-square bg-[#121216] p-2 flex items-center justify-center overflow-hidden"
-                      style={{
-                        backgroundImage:
-                          'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.08) 1px, transparent 0)',
-                        backgroundSize: '10px 10px',
-                      }}
-                    >
-                      <img
-                        src={item.url}
-                        alt={bi(item.nameZh, item.nameEn)}
-                        className="w-full h-full object-contain group-hover:scale-105 transition-transform"
-                        draggable={false}
-                      />
-                      <span className="absolute right-1 bottom-1 text-[9px] px-1.5 py-0.5 rounded bg-amber-500/90 text-[#09090b] font-semibold opacity-0 group-hover:opacity-100 transition">
-                        {bi('+ 贴纸', '+ Add')}
-                      </span>
-                    </div>
-                    <div className="px-1.5 py-1 text-[10px] text-zinc-300 truncate">
-                      {bi(item.nameZh, item.nameEn)}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 16:9 片头 / 片尾通用背景 */}
-            <div className="space-y-1.5">
-              <div className="text-[10px] font-medium text-zinc-400 flex items-center justify-between">
-                <span>{bi('16:9 片头 / 片尾通用底图', '16:9 Intro / Outro Backdrops')}</span>
-                <span className="text-zinc-500 tabular-nums">{builtinBgs.length}</span>
-              </div>
-              <div className="space-y-2">
-                {builtinBgs.map((item) => (
-                  <div
-                    key={item.id}
-                    className="group bg-[#1c1c1f] border border-[#28282d] hover:border-zinc-500 rounded overflow-hidden transition"
-                  >
-                    <div data-keep-dark className="relative aspect-video bg-[#09090b] overflow-hidden">
-                      <img
-                        src={item.url}
-                        alt={bi(item.nameZh, item.nameEn)}
-                        className="w-full h-full object-cover"
-                        draggable={false}
-                      />
-                      <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 flex items-center justify-center gap-1.5 transition">
-                        <button
-                          disabled={!!busyText}
-                          onClick={() => handleUseBuiltinVisual(item, 'main')}
-                          className="px-2 py-1 rounded bg-zinc-100 hover:bg-white text-[#09090b] text-[10px] font-semibold flex items-center gap-1"
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>{bi('主轨', 'Main')}</span>
-                        </button>
-                      </div>
-                    </div>
-                    <div className="px-2 py-1 flex items-center justify-between gap-1">
-                      <span className="text-[10px] text-zinc-200 font-medium truncate">
-                        {bi(item.nameZh, item.nameEn)}
-                      </span>
-                      <span className="text-[9px] text-zinc-500 truncate">
-                        {bi(item.descZh, item.descEn)}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
         {activeTab === 'audio' &&
           (audioAssets.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-4 text-zinc-500 gap-2">
               <FileAudio className="w-8 h-8 stroke-[1.3] text-zinc-600" />
               <p className="text-xs leading-relaxed">
                 {bi(
-                  '支持导入多段 MP3/WAV/M4A 自动 1 对 1 贴合各页 PPT，也可叠加背景音乐 BGM。',
-                  'Import MP3/WAV/M4A voice clips to auto-sync with slides, or layer background music.'
+                  '支持导入多段 MP3/WAV/M4A 自动 1 对 1 贴合各页 PPT，也可直接把音频文件拖入窗口导入。',
+                  'Import MP3/WAV/M4A voice clips to auto-sync with slides, or drag and drop audio files into the window.'
                 )}
               </p>
             </div>
