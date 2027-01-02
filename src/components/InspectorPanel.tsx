@@ -2854,7 +2854,7 @@ export function InspectorPanel({
                               onClick={() =>
                                 playSfxPreview('click', cs.clickSfxVariant ?? 'crisp', cs.clickSfxVolume ?? 0.7)
                               }
-                              className="px-1.5 py-0.5 rounded bg-[#1d1d24] hover:bg-[#272731] text-[9px] text-zinc-300"
+                              className="px-1.5 py-0.5 rounded bg-[#1d1d24] hover:bg-[#272731] border border-[#2c2c34] text-[9px] text-zinc-300 transition"
                             >
                               {bi('试听', 'Test')}
                             </button>
@@ -2904,7 +2904,7 @@ export function InspectorPanel({
                               onClick={() =>
                                 playSfxPreview('key', cs.keySfxVariant ?? 'laptop', cs.keySfxVolume ?? 0.55)
                               }
-                              className="px-1.5 py-0.5 rounded bg-[#1d1d24] hover:bg-[#272731] text-[9px] text-zinc-300"
+                              className="px-1.5 py-0.5 rounded bg-[#1d1d24] hover:bg-[#272731] border border-[#2c2c34] text-[9px] text-zinc-300 transition"
                             >
                               {bi('试听', 'Test')}
                             </button>
@@ -2950,7 +2950,7 @@ export function InspectorPanel({
                               onClick={() =>
                                 playSfxPreview('zoom', cs.zoomSfxVariant ?? 'whoosh', cs.zoomSfxVolume ?? 0.45)
                               }
-                              className="px-1.5 py-0.5 rounded bg-[#1d1d24] hover:bg-[#272731] text-[9px] text-zinc-300"
+                              className="px-1.5 py-0.5 rounded bg-[#1d1d24] hover:bg-[#272731] border border-[#2c2c34] text-[9px] text-zinc-300 transition"
                             >
                               {bi('试听', 'Test')}
                             </button>
