@@ -50,8 +50,8 @@ features:
 ---
 
 <div class="lf-showcase-header">
-  <h2>专业非编界面一览</h2>
-  <p>深浅双主题、中英双语、预览即导出，100% 本地离线优先。点击上方任意卡片查看对应界面的逐项操作手册。</p>
+  <h2>全新双主题界面一览</h2>
+  <p>Camtasia / 剪映风格左侧竖向图标导航栏 + 日间极简（亮色）/ 深曜石（暗色）/ 石板灰三套主题 + 中英双语，100% 本地离线优先。</p>
 </div>
 
 <div class="lf-window-frame">
@@ -59,9 +59,19 @@ features:
     <span class="lf-dot lf-dot-red"></span>
     <span class="lf-dot lf-dot-yellow"></span>
     <span class="lf-dot lf-dot-green"></span>
-    <span class="lf-window-title">LouisFlow — 主剪辑工作台</span>
+    <span class="lf-window-title">LouisFlow — 深曜石（暗色）主剪辑工作台</span>
   </div>
-  <img src="/screenshots/workspace-zh.png" alt="LouisFlow 主剪辑工作台" />
+  <img src="/screenshots/workspace-dark-zh.png" alt="LouisFlow 深曜石暗色主剪辑工作台" />
+</div>
+
+<div class="lf-window-frame">
+  <div class="lf-window-bar">
+    <span class="lf-dot lf-dot-red"></span>
+    <span class="lf-dot lf-dot-yellow"></span>
+    <span class="lf-dot lf-dot-green"></span>
+    <span class="lf-window-title">LouisFlow — 日间极简（亮色）主剪辑工作台</span>
+  </div>
+  <img src="/screenshots/workspace-zh.png" alt="LouisFlow 日间极简亮色主剪辑工作台" />
 </div>
 
 <div class="lf-gallery-grid">

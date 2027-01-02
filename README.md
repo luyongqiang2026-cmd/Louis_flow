@@ -9,23 +9,25 @@
 </p>
 
 <p align="center">
-  <strong>v0.5.5</strong> · A local, offline-first cross-platform (<strong>Windows / macOS / Linux</strong>) desktop video editor and multi-track recording studio built with <strong>Tauri v2 (Rust) + React 19 + TypeScript + Tailwind CSS v4</strong>.
+  <strong>v0.6.2+</strong> · A local, offline-first cross-platform (<strong>Windows / macOS Apple Silicon / Linux</strong>) desktop video editor and multi-track recording studio built with <strong>Tauri v2 (Rust) + React 19 + TypeScript + Tailwind CSS v4</strong>.
 </p>
 
 <p align="center">
-  Designed for educational talking-head videos, software demos, and <strong>PPT + Voiceover + Cover</strong> workflows, featuring a Neutral Graphite Pro NLE interface with one-click <strong>English / 中文</strong> UI switching.
+  Designed for tutorials, software demos, and <strong>PPT + Voiceover + Standalone Cover</strong> workflows, featuring a <strong>Camtasia / CapCut-style left vertical icon rail</strong>, <strong>Daylight Minimal (Light) / Soft Slate / Obsidian Dark</strong> themes, and one-click <strong>English / 中文</strong> UI switching.
 </p>
 
-![LouisFlow Main Workspace (English UI)](docs/screenshots/workspace-en.png)
+![LouisFlow Obsidian Dark Main Workspace (English UI)](docs/screenshots/workspace-dark-en.png)
 
 ---
 
 ## Interface Screenshots
 
-### Main Multi-Track Editing Workspace
-Four-pane Pro NLE layout: left Media Bin (Slides / Voiceover & BGM / Cover), center real-time composite Preview Canvas, right context-aware Inspector (PiP frame, stroke, offline face-swap), and bottom five-track Timeline.
+### Main Multi-Track Editing Workspace — Dual Themes (Obsidian Dark & Daylight Minimal)
+New two-column left navigation: slim **vertical icon rail** (`Media / Audio / Marks / Style / AI / Library`) + uncluttered dedicated content panel, single-line top toolbar, center real-time composite Preview Canvas with center-anchor draggable text labels, context-aware Inspector (with SFX Library & 3D perspective), and bottom **six-track** Timeline with cross-track marquee selection.
 
-![Main Workspace](docs/screenshots/workspace-en.png)
+![Obsidian Dark Main Workspace](docs/screenshots/workspace-dark-en.png)
+
+![Daylight Minimal Main Workspace](docs/screenshots/workspace-en.png)
 
 ### Multi-Track Record Studio
 Supports Screen + Webcam + Mic, Webcam-only talking head (`9:16` / `3:4` / `1:1` / `16:9`), and Screen + Mic modes, with live Canvas beauty presets, offline face-centering, hardware-recommended real-time face/persona modes (`Real Cam` / `Live Avatar` / `Live VCam`), and a 3-second auto-minimize countdown.
@@ -69,12 +71,13 @@ Automatically probes GPU model, VRAM, NVIDIA CUDA support, local Python/FaceFusi
 
 ### 5. Offline Whisper ASR & Multi-Track Nonlinear Editing
 - **Offline Subtitles & Auto-Alignment**: One-click download for `whisper.cpp` and quantized multilingual models, paired with local TF-IDF + monotonic Dynamic Programming (DP) slide alignment; optional Vertex AI / Gemini / OpenAI-compatible semantic enhancement.
-- **Five-Track Timeline**:
-  - **Main Track**: Drag reordering, edge trimming, 6 `xfade` transitions (zero A/V drift), and 4 Ken Burns camera motions.
-  - **Overlay Track**: Logos / webcam PiP with 9-point placement presets, scale, opacity, frame/stroke styling, and span-all-clips toggle.
-  - **Subtitle Track**: Live preview overlay, drag positioning, global styling, and UTF-8 BOM `.ass` burn-in on export.
-  - **Voiceover & BGM Tracks**: Pure Rust (`symphonia`) waveform peaks, playhead splitting, in/out trimming, fade in/out, and automatic **BGM sidechain ducking** (`sidechaincompress`).
-- **Flexible Aspect Ratios & Export**: Supports `16:9` / `4:3` / `3:4` / `9:16` / custom resolutions, cover intro + MP4 `attached_pic` thumbnail metadata, and auto hardware encoding (`NVENC` / `QSV` / `AMF`) with automatic `libx264` fallback.
+- **Six-Track Timeline**:
+  - **Main Track**: Drag reordering, edge trimming, cross-track marquee selection, transitions (incl. whip-pan/flash-white/glitch), Ken Burns motions, and monotonic speed ramps.
+  - **Overlay Track**: Logos / webcam PiP / transparent lower-thirds & follow pop-ups with 9-point placement presets, scale, opacity, frame/stroke styling, and span-all-clips toggle.
+  - **Annotate / Blur Track**: Spotlight, highlight, privacy blur, callout box, animated arrow, and center-anchor draggable text labels (double-click to edit).
+  - **Subtitle Track**: Live preview overlay, karaoke / pill / neon presets, bilingual `secondaryText`, drag positioning, and UTF-8 BOM `.ass` burn-in on export.
+  - **Voiceover & BGM Tracks**: Pure Rust (`symphonia`) waveform peaks, interactive volume rubber-banding, playhead splitting, in/out trimming, fade in/out, and automatic **BGM sidechain ducking**.
+- **Flexible Aspect Ratios & Export**: Supports `16:9` / `4:3` / `3:4` / `9:16` / custom resolutions, standalone Cover Studio PNG (`16:9` / `4:3` / `9:16`), and auto hardware encoding (`NVENC` / `QSV` / `AMF` / `VideoToolbox`) with automatic `libx264` fallback.
 - **Bilingual UI & Non-Destructive `.lflow` Projects**: Instant `中文 / EN` switching persisted in `localStorage`; `.lflow` project files save the entire timeline without mutating source media.
 
 ---
@@ -85,11 +88,11 @@ Automatically probes GPU model, VRAM, NVIDIA CUDA support, local Python/FaceFusi
 
 | Component | Requirement / Verified Version | Notes |
 | :--- | :--- | :--- |
-| Operating System | Windows 10 / 11 (x64) · macOS · Linux | WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux |
+| Operating System | Windows 10 / 11 (x64) · macOS Apple Silicon (M1–M4) · Linux (x64) | WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux |
 | Node.js / pnpm | Node.js `20+` / pnpm `9+` | Frontend build and Tauri CLI orchestration |
 | Rust Toolchain | Rust stable (Edition `2021`) | Compiles the Tauri v2 native backend |
 | **FFmpeg** | **FFmpeg 6.x / 7.x / 8.x / 9.1** | Verified with **`ffmpeg-9.1-essentials_build`** (deprecated `-vsync` & `-filter_complex_script` removed) |
-| PowerPoint (Optional) | Microsoft PowerPoint (Windows) | Only required for native `.pptx/.ppt` export |
+| PowerPoint (Optional) | Microsoft PowerPoint (Windows) | Only required for native `.pptx/.ppt` export (LibreOffice on macOS/Linux) |
 | whisper.cpp (Optional) | One-click download in Settings | Offline ASR subtitles & slide timing alignment |
 | FaceFusion (Optional) | Local Python CLI (`facefusion`) | Offline photo face-swap engine (CUDA / DirectML / CPU) |
 
@@ -118,25 +121,29 @@ LouisFlow/
 ├── README.zh-CN.md                    # Simplified Chinese documentation
 ├── docs/
 │   └── screenshots/                   # Bilingual UI screenshots (*-en.png / *-zh.png)
+├── docs-site/                         # VitePress documentation site (GitHub Pages)
 ├── package.json                       # Frontend dependencies & scripts
 ├── src/
-│   ├── App.tsx                        # Four-pane layout, global shortcuts & modals
-│   ├── index.css                      # Neutral Graphite Pro NLE theme & precision sliders
+│   ├── App.tsx                        # Layout, global shortcuts, drag-drop overlay & modals
+│   ├── index.css                      # Daylight / Soft Slate / Obsidian Dark theme tokens
 │   ├── types/project.ts               # .lflow schema, recording, overlay & face-swap types
-│   ├── store/useProjectStore.ts       # Zustand state, undo/redo & clip asset replacement
+│   ├── store/useProjectStore.ts       # Zustand state, undo/redo & multi-track selection
 │   ├── hooks/usePlaybackEngine.ts     # Real-time A/V synced playback engine
 │   ├── lib/
 │   │   ├── i18n.ts                    # English / Chinese localization store
+│   │   ├── theme.ts                   # Daylight / Slate / Obsidian theme store
+│   │   ├── multiSelection.ts          # Cross-track marquee box selection engine
 │   │   ├── faceTracker.ts             # Offline face-centering & smooth crop algorithm
 │   │   ├── alignment.ts               # Local TF-IDF + DP speech-to-slide alignment
 │   │   ├── tauri.ts                   # Typed Tauri command bridge
 │   │   └── time.ts                    # Timecode formatting & track range utilities
 │   └── components/
-│       ├── TopToolbar.tsx             # Header (New/Open/Save/Undo/Locale/Settings/Record/Export)
-│       ├── MediaBin.tsx               # Left media browser (Slides/Audio/Cover)
-│       ├── PreviewCanvas.tsx          # Center real-time composite preview & transport
-│       ├── InspectorPanel.tsx         # Right context inspector (PiP frame, stroke & offline face-swap)
-│       ├── Timeline.tsx               # Bottom five-track timeline & transition popover
+│       ├── TopToolbar.tsx             # Single-line header (File/Undo/Theme/AI/Record/Export)
+│       ├── MediaBin.tsx               # Left vertical icon rail + 6 panels (incl. Library)
+│       ├── PreviewCanvas.tsx          # Center real-time preview, pill bar & transport
+│       ├── CanvasOverlayHandles.tsx   # Center-anchor direct-drag overlay & label editor
+│       ├── InspectorPanel.tsx         # Right context inspector (SFX library, 3D, PiP)
+│       ├── Timeline.tsx               # Bottom six-track timeline & marquee selection
 │       ├── WaveformView.tsx           # Audio waveform visualization
 │       ├── RecordStudioModal.tsx      # Multi-track recorder (Beauty/Avatar/VCam/Face-Centering)
 │       ├── CueStudioModal.tsx         # Audio-synced Spacebar cue studio
@@ -186,15 +193,13 @@ pnpm tauri build
 
 ---
 
-## What's New in v0.2.0
+## Recent Highlights (v0.6.x)
 
-- **AutoZoom & Windows Pointer Telemetry**: Records normalized mouse movement & clicks (`pointer_tracker.rs`) and plans smooth zoom-in keyframes (`autoZoom.ts`), automatically discarding the final stop-recording click.
-- **Privacy-Safe Shortcut Hints HUD**: Opt-in checkbox inside Record Studio (`keyboard_hints.rs` / `KeyHintHud.tsx`). Polls `Ctrl / Alt / Win` combos only (no `WH_KEYBOARD_LL` hook, no typed text).
-- **Efficient Timeline Editing**: `Q` / `W` trim start/end to playhead, `Shift+M` range markers, `Ctrl+Shift+C/V` selective **Paste Attributes** (batch apply to entire track), and in-timeline **Voiceover Punch-In** (auto-mutes preview audio to avoid bleed).
-- **Segment-Level Export Cache**: SHA-256 content-fingerprinted segment cache (`export_cache.rs`) wired into `render_engine.rs` with live cache stats & clear button in Export Modal.
-- **AI Command Palette & Local MCP Bridge**: Unified `commandBus.ts` powering `Ctrl+K` offline NL commands, synchronous `127.0.0.1:47321` HTTP bridge (`agent_bridge.rs`), and zero-dependency stdio wrapper (`scripts/louisflow-mcp.mjs`).
-- **Offline Interaction SFX**: Procedural `click` & `type` sound effects (`audio_engine.rs`).
-- **VitePress Docs Site & New Sika Deer Logo**: Online docs deployed via GitHub Pages at [luyongqiang2026-cmd.github.io/Louis_flow](https://luyongqiang2026-cmd.github.io/Louis_flow/).
+- **Redesigned Dual-Theme Studio UI**: Added **Daylight Minimal (Light)** (`#EEF0F4` pearl canvas / `#FFFFFF` cards / `#2563EB` sapphire CTA) and **Obsidian Dark** (`#0A0C10` stage / `#12151D` panels / `#6366F1` indigo CTA) alongside Soft Slate, with single-line top toolbar at `1280px` width and complete dark-to-light hex coverage (including the Inspector SFX Library).
+- **Camtasia / CapCut-Style Left Vertical Icon Rail**: Replaced the crowded single-column action grid with a slim `58px` icon rail (**Media / Audio / Marks / Style / AI / Library**) + dedicated `250px` panel, full-window drag-and-drop highlight overlay, and a reusable **Personal Library** folder (`LouisFlow/library/`).
+- **Removed Pre-baked Presets & Fixed Text Label Dragging**: Removed low-quality built-in stickers/backgrounds, synthesized SFX buttons, and intro/outro widget templates (keeping transparent lower-thirds and follow pop-ups); unified `CanvasOverlayHandles` to center-anchor coordinates with direct click-drag and double-click inline editing.
+- **Cross-Track Marquee Selection (`v0.6.1`)**: Drag a selection rectangle across all 6 tracks (Subtitles, Overlay, Annotate, Main, Voice, BGM) for atomic batch deletion with single-step `Ctrl+Z` undo.
+- **Major Editing & Auto-Creation Upgrade (`v0.6.0`)**: Interactive Bezier curve editor, audio volume rubber-banding, monotonic speed ramps, dynamic HTML motion card MP4 export, whip-pan/flash-white/glitch transitions, karaoke subtitles, Script-to-Video wizard, Auto B-Roll cards, Highlight Reels detection, and standalone Cover Studio PNG exports (`16:9` / `4:3` / `9:16`).
 
 ---
 
@@ -211,13 +216,14 @@ pnpm tauri build
 | `Ctrl + K` | Open built-in AI command palette & MCP bridge controls |
 | `Ctrl + D` | Duplicate selected Main track clip |
 | `Ctrl + S` | Save `.lflow` project |
-| `Ctrl + Z` / `Ctrl + Y` | Undo / Redo |
+| `Ctrl + Z` / `Ctrl + Y` | Undo / Redo (single-step undo for batch delete & AI edits) |
 | `Ctrl + =` / `Ctrl + -` | Zoom timeline in / out (`Ctrl + Scroll` also supported) |
-| `Delete` / `Backspace` | Delete selected clip |
+| `Delete` / `Backspace` | Delete selected clip(s) (supports cross-track marquee selection) |
+| `Esc` | Clear multi-selection or close active modal |
 | `Home` | Jump playhead to start |
 
 ---
 
 ## Acknowledgements
 
-- Features such as AutoZoom planning, privacy-safe shortcut hints, range markers, selective Paste Attributes, in-timeline voiceover punch-in, segment-level export caching, and the local MCP bridge design were inspired by the open-source macOS project **[DogSC](https://github.com/laogou717/dogsc)** (MIT License), independently re-implemented in Rust and TypeScript for Windows.
+- Features such as AutoZoom planning, privacy-safe shortcut hints, range markers, selective Paste Attributes, in-timeline voiceover punch-in, segment-level export caching, and the local MCP bridge design were inspired by the open-source macOS project **[DogSC](https://github.com/laogou717/dogsc)** (MIT License), independently re-implemented in Rust and TypeScript.
