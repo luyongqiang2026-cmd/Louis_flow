@@ -468,6 +468,103 @@ async fn cmd_add_builtin_videos(paths: Vec<String>) -> AppResult<Vec<Asset>> {
     .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?
 }
 
+fn personal_library_dir() -> AppResult<std::path::PathBuf> {
+    let dir = deps_manager::app_data_dir()?.join("library");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn collect_personal_library_paths(dir: &std::path::Path) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut imgs = Vec::new();
+    let mut vids = Vec::new();
+    let mut auds = Vec::new();
+    let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    entries.sort();
+    for p in entries {
+        let ext = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let path_str = p.to_string_lossy().to_string();
+        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp") {
+            imgs.push(path_str);
+        } else if matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi") {
+            vids.push(path_str);
+        } else if matches!(ext.as_str(), "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg") {
+            auds.push(path_str);
+        }
+    }
+    (imgs, vids, auds)
+}
+
+/// 返回并确保个人素材库目录（<app_data_dir>/library）存在
+#[tauri::command]
+async fn cmd_get_personal_library_dir() -> AppResult<String> {
+    let dir = personal_library_dir()?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+/// 扫描个人素材库目录中的图片、视频与音频素材
+#[tauri::command]
+async fn cmd_list_personal_library() -> AppResult<Vec<Asset>> {
+    let dir = personal_library_dir()?;
+    let (imgs, vids, auds) = collect_personal_library_paths(&dir);
+    let mut all = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        if !imgs.is_empty() {
+            if let Ok(list) = project_store::import_image_files(imgs) {
+                out.extend(list);
+            }
+        }
+        if !vids.is_empty() {
+            if let Ok(list) = project_store::import_video_files(vids) {
+                out.extend(list);
+            }
+        }
+        out
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?;
+    if !auds.is_empty() {
+        if let Ok(list) = audio_engine::import_audio_files(auds).await {
+            all.extend(list);
+        }
+    }
+    all.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(all)
+}
+
+/// 将用户选择的常用文件复制到个人素材库目录（跨工程复用）并返回刷新后的列表
+#[tauri::command]
+async fn cmd_add_to_personal_library(paths: Vec<String>) -> AppResult<Vec<Asset>> {
+    let dest_dir = personal_library_dir()?;
+    tokio::task::spawn_blocking(move || {
+        for src in paths {
+            let src_path = std::path::Path::new(&src);
+            if !src_path.is_file() {
+                continue;
+            }
+            if let Some(fname) = src_path.file_name() {
+                let dst = dest_dir.join(fname);
+                if src_path != dst {
+                    let _ = std::fs::copy(src_path, &dst);
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| error::AppError::Io(std::io::Error::other(e.to_string())))?;
+    cmd_list_personal_library().await
+}
+
+
 /// 保存工程到 .lflow JSON 文件
 #[tauri::command]
 async fn cmd_save_project(project: Project, path: String) -> AppResult<String> {
@@ -1073,6 +1170,9 @@ pub fn run() {
             cmd_generate_sfx_asset,
             cmd_list_builtin_videos,
             cmd_add_builtin_videos,
+            cmd_get_personal_library_dir,
+            cmd_list_personal_library,
+            cmd_add_to_personal_library,
             cmd_save_project,
             cmd_load_project,
             cmd_record_start_session,

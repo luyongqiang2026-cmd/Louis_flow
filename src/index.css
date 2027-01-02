@@ -14,54 +14,58 @@
  * @date 2026-12-26
  */
 
-/* ========== 1. 清爽浅色主题（默认） ========== */
+/* ========== 1. 日间极简主题（light · Daylight Minimal） ========== */
 :root,
 :root[data-theme="light"] {
-  --bg-stage: #e9edf4;
-  --bg-root: #f2f4f8;
+  --bg-stage: #eef0f4;
+  --bg-root: #f3f5f9;
   --bg-panel: #ffffff;
-  --bg-bar: #f8fafc;
-  --bg-well: #f1f5f9;
-  --bg-elevated: #f1f5f9;
-  --bg-hover: #e5eaf2;
-  --bg-active: #dce3ee;
+  --bg-bar: #ffffff;
+  --bg-well: #f5f7fa;
+  --bg-elevated: #f5f7fa;
+  --bg-hover: #ebeff5;
+  --bg-active: #e0e7f1;
 
-  --border-subtle: #e5e9f0;
-  --border-medium: #d4dce7;
-  --border-strong: #bac5d6;
+  --border-subtle: #e5e8ef;
+  --border-medium: #d8dee8;
+  --border-strong: #c2cbd9;
 
-  --text-strong: #0f172a;
-  --text-primary: #1e293b;
-  --text-secondary: #334155;
-  --text-muted: #475569;
-  --text-faint: #64748b;
+  --text-strong: #14161a;
+  --text-primary: #1f2430;
+  --text-secondary: #374151;
+  --text-muted: #5b6475;
+  --text-faint: #7c8596;
 
-  --cta-bg: #4f46e5;
-  --cta-bg-hover: #4338ca;
+  --cta-bg: #2563eb;
+  --cta-bg-hover: #1d4ed8;
   --cta-text: #ffffff;
+  --cta-shadow: 0 2px 10px rgba(37, 99, 235, 0.28);
 
-  --scrollbar-thumb: #cbd5e1;
-  --scrollbar-thumb-hover: #94a3b8;
+  --scrollbar-thumb: #cfd6e2;
+  --scrollbar-thumb-hover: #9aa5b8;
   --slider-track: #d5dce6;
-  --slider-thumb: #4f46e5;
+  --slider-thumb: #2563eb;
   --slider-thumb-ring: #ffffff;
 
-  --accent: #4f46e5;
-  --accent-soft: rgba(79, 70, 229, 0.12);
-  --rec-red: #ef4444;
-  --wave-voice: #0d9488;
-  --wave-bgm: #d97706;
-  --playhead: #ef4444;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --rec-red: #e11d48;
+  --wave-voice: #d97706;
+  --wave-bgm: #ea580c;
+  --playhead: #2563eb;
 
-  --lane-sub: #f8fafd;
-  --lane-overlay: #faf7fd;
-  --lane-ann: #fdf7f8;
-  --lane-main: #f1f4f9;
-  --lane-voice: #f3fbf9;
-  --lane-bgm: #fdfaf3;
+  --lane-sub: #f4fbf8;
+  --lane-overlay: #f3f8ff;
+  --lane-ann: #f9f5fe;
+  --lane-main: #f3f5fa;
+  --lane-voice: #fffaf0;
+  --lane-bgm: #fff7ed;
+
+  --surface-shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.06);
+  --stage-glow: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.72), rgba(238, 240, 244, 0) 70%);
 }
 
-/* ========== 2. 柔和石板灰主题 ========== */
+/* ========== 2. 柔和石板灰主题（slate · Soft Slate） ========== */
 :root[data-theme="slate"] {
   --bg-stage: #10141d;
   --bg-root: #171c26;
@@ -72,9 +76,9 @@
   --bg-hover: #303a50;
   --bg-active: #39455e;
 
-  --border-subtle: #2b3447;
-  --border-medium: #364158;
-  --border-strong: #44516c;
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-medium: rgba(148, 163, 184, 0.22);
+  --border-strong: rgba(148, 163, 184, 0.32);
 
   --text-strong: #f8fafc;
   --text-primary: #e2e8f0;
@@ -82,75 +86,83 @@
   --text-muted: #94a3b8;
   --text-faint: #64748b;
 
-  --cta-bg: #f1f5f9;
-  --cta-bg-hover: #ffffff;
-  --cta-text: #0f172a;
+  --cta-bg: #3b82f6;
+  --cta-bg-hover: #2563eb;
+  --cta-text: #ffffff;
+  --cta-shadow: 0 2px 10px rgba(59, 130, 246, 0.3);
 
   --scrollbar-thumb: #3b4760;
   --scrollbar-thumb-hover: #526282;
   --slider-track: #334155;
-  --slider-thumb: #f1f5f9;
-  --slider-thumb-ring: rgba(0, 0, 0, 0.45);
+  --slider-thumb: #60a5fa;
+  --slider-thumb-ring: rgba(15, 23, 42, 0.6);
 
   --accent: #60a5fa;
   --accent-soft: rgba(96, 165, 250, 0.16);
-  --rec-red: #ef4444;
-  --wave-voice: #2dd4bf;
-  --wave-bgm: #f59e0b;
-  --playhead: #fb7185;
+  --rec-red: #f43f5e;
+  --wave-voice: #fbbf24;
+  --wave-bgm: #fb923c;
+  --playhead: #60a5fa;
 
-  --lane-sub: #181e2b;
-  --lane-overlay: #1c1d2e;
-  --lane-ann: #211b27;
+  --lane-sub: #161f24;
+  --lane-overlay: #18202f;
+  --lane-ann: #211b2a;
   --lane-main: #141923;
-  --lane-voice: #141f26;
-  --lane-bgm: #1d1c20;
+  --lane-voice: #1d1c17;
+  --lane-bgm: #1e1915;
+
+  --surface-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  --stage-glow: radial-gradient(circle at 50% 42%, rgba(96, 165, 250, 0.08), rgba(16, 20, 29, 0) 68%);
 }
 
-/* ========== 3. 专业深炭灰主题 ========== */
+/* ========== 3. 深曜石暗色主题（dark · Obsidian Dark） ========== */
 :root[data-theme="dark"] {
-  --bg-stage: #09090b;
-  --bg-root: #111113;
-  --bg-panel: #161618;
-  --bg-bar: #131315;
-  --bg-well: #0e0e10;
-  --bg-elevated: #1f1f23;
-  --bg-hover: #27272c;
-  --bg-active: #303037;
+  --bg-stage: #0a0c10;
+  --bg-root: #0b0d12;
+  --bg-panel: #12151d;
+  --bg-bar: #0e1016;
+  --bg-well: #0d0f15;
+  --bg-elevated: #181c26;
+  --bg-hover: #212635;
+  --bg-active: #2a3144;
 
-  --border-subtle: #252529;
-  --border-medium: #2e2e34;
-  --border-strong: #323238;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-medium: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.17);
 
-  --text-strong: #ffffff;
-  --text-primary: #e4e4e7;
-  --text-secondary: #d4d4d8;
-  --text-muted: #a1a1aa;
-  --text-faint: #71717a;
+  --text-strong: #f8fafc;
+  --text-primary: #e5e9f0;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --text-faint: #64748b;
 
-  --cta-bg: #f4f4f5;
-  --cta-bg-hover: #ffffff;
-  --cta-text: #09090b;
+  --cta-bg: #6366f1;
+  --cta-bg-hover: #5255e8;
+  --cta-text: #ffffff;
+  --cta-shadow: 0 2px 14px rgba(99, 102, 241, 0.38);
 
-  --scrollbar-thumb: #2e2e33;
-  --scrollbar-thumb-hover: #42424a;
-  --slider-track: #2e2e34;
-  --slider-thumb: #f4f4f5;
-  --slider-thumb-ring: rgba(0, 0, 0, 0.45);
+  --scrollbar-thumb: rgba(148, 163, 184, 0.24);
+  --scrollbar-thumb-hover: rgba(148, 163, 184, 0.42);
+  --slider-track: #262c3b;
+  --slider-thumb: #818cf8;
+  --slider-thumb-ring: rgba(10, 12, 16, 0.7);
 
-  --accent: #3b82f6;
-  --accent-soft: rgba(59, 130, 246, 0.16);
-  --rec-red: #ef4444;
-  --wave-voice: #2dd4bf;
-  --wave-bgm: #f59e0b;
-  --playhead: #fb7185;
+  --accent: #6366f1;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --rec-red: #f43f5e;
+  --wave-voice: #fbbf24;
+  --wave-bgm: #fb923c;
+  --playhead: #818cf8;
 
-  --lane-sub: #131315;
-  --lane-overlay: #12101a;
-  --lane-ann: #151114;
-  --lane-main: #0f1217;
-  --lane-voice: #0e1215;
-  --lane-bgm: #11100d;
+  --lane-sub: #0f1517;
+  --lane-overlay: #10161d;
+  --lane-ann: #19121a;
+  --lane-main: #0e1118;
+  --lane-voice: #15140f;
+  --lane-bgm: #16110d;
+
+  --surface-shadow: 0 18px 48px rgba(0, 0, 0, 0.52);
+  --stage-glow: radial-gradient(circle at 50% 42%, rgba(99, 102, 241, 0.12), rgba(10, 12, 16, 0) 68%);
 }
 
 html,
@@ -847,5 +859,195 @@ input[type="checkbox"] {
 
   :where([data-theme="slate"]) :where(:not([data-keep-dark], [data-keep-dark] *)).text-zinc-400 {
     color: var(--text-muted);
+  }
+
+  /* ----------------------------------------------------------------
+     深曜石暗色主题（dark · Obsidian Dark）适配
+     ---------------------------------------------------------------- */
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#09090b\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#090b10\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0b0b0e\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0b0d11\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0e0e10\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0e1117\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#0f0f12\] {
+    background-color: var(--bg-well);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#111113\] {
+    background-color: var(--bg-root);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#121215\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#121216\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#131315\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#131316\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#141417\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#151519\] {
+    background-color: var(--bg-bar);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#161618\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#16161a\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#18181b\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#18181c\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#19191d\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1a1a1e\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1b1b1f\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c1f\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c20\] {
+    background-color: var(--bg-panel);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c1f\]\/98 {
+    background-color: rgba(18, 21, 29, 0.97);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1a1a1f\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c21\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1c1c22\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1f1f23\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#1f1f26\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#222226\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#222228\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#22222a\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#232329\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#252529\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#25252a\] {
+    background-color: var(--bg-elevated);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#26262b\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#26262c\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#27272c\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#28282d\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#2a2a30\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#2e2e34\] {
+    background-color: var(--bg-hover);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#1d1d21\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#1f1f23\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#222226\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#26262c\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#27272c\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#27272d\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2a2a30\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2c2c32\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2d2d34\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#2e2e34\]:hover {
+    background-color: var(--bg-hover);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#303037\]:hover,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-\[\#35353c\]:hover {
+    background-color: var(--bg-active);
+  }
+
+  /* 深曜石时间轴各轨分色 */
+  :where([data-theme="dark"]) .bg-\[\#12101a\] {
+    background-color: var(--lane-overlay);
+  }
+
+  :where([data-theme="dark"]) .bg-\[\#151114\] {
+    background-color: var(--lane-ann);
+  }
+
+  :where([data-theme="dark"]) .bg-\[\#0f1217\] {
+    background-color: var(--lane-main);
+  }
+
+  :where([data-theme="dark"]) .bg-\[\#0e1215\] {
+    background-color: var(--lane-voice);
+  }
+
+  :where([data-theme="dark"]) .bg-\[\#11100d\] {
+    background-color: var(--lane-bgm);
+  }
+
+  /* 深曜石极细描边 */
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#1d212b\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#222226\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#222228\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#222733\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#242429\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#252529\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#26262c\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#28282d\] {
+    border-color: var(--border-subtle);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2a2a2f\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2a2a30\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2a2a31\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2b2b30\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2b2b31\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2c2c32\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2c2c33\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2c2c34\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2e2e34\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2f2f35\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#2f2f36\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#303036\] {
+    border-color: var(--border-medium);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#323238\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#32323a\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#34343c\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#35353c\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#36363e\],
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-\[\#383840\] {
+    border-color: var(--border-strong);
+  }
+
+  /* 深曜石电光靛紫主按钮 */
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-zinc-100 {
+    background-color: var(--cta-bg);
+    box-shadow: var(--cta-shadow);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).hover\:bg-white:hover {
+    background-color: var(--cta-bg-hover);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).border-zinc-100 {
+    border-color: var(--cta-bg);
+  }
+
+  :where([data-theme="dark"])
+    :where(
+      :not(
+        [class*="bg-amber-"],
+        [class*="bg-rose-"],
+        [class*="bg-yellow-"],
+        [data-keep-dark],
+        [data-keep-dark] *
+      )
+    ).text-\[\#09090b\] {
+    color: var(--cta-text);
+  }
+
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#161618\].rounded-xl,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#18181b\].rounded-xl,
+  :where([data-theme="dark"]) :where(:not([data-keep-dark], [data-keep-dark] *)).bg-\[\#18181c\].rounded-xl {
+    box-shadow: var(--surface-shadow);
+  }
+
+  /* 舞台微弱环境光 */
+  .lf-stage-backdrop {
+    background-color: var(--bg-stage);
+    background-image: var(--stage-glow);
+  }
+
+  /* 主题主按钮统一阴影 */
+  .lf-cta-btn {
+    background-color: var(--cta-bg);
+    color: var(--cta-text);
+    box-shadow: var(--cta-shadow);
+  }
+
+  .lf-cta-btn:hover {
+    background-color: var(--cta-bg-hover);
   }
 }

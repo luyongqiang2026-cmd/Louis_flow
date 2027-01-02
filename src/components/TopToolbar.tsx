@@ -99,9 +99,9 @@ export function TopToolbar({
   }, [themeMenuOpen]);
 
   const renderThemeIcon = (id: ThemeId) => {
-    if (id === 'light') return <Sun className="w-3.5 h-3.5 text-amber-400" />;
+    if (id === 'light') return <Sun className="w-3.5 h-3.5 text-amber-500" />;
     if (id === 'slate') return <Contrast className="w-3.5 h-3.5 text-sky-400" />;
-    return <Moon className="w-3.5 h-3.5 text-zinc-400" />;
+    return <Moon className="w-3.5 h-3.5 text-indigo-400" />;
   };
 
   // 同步 Tauri 窗口的最大化状态，用于切换最大化/向下还原图标
@@ -170,7 +170,7 @@ export function TopToolbar({
       onMouseDown={handleHeaderMouseDown}
       className={`h-11 shrink-0 bg-[#161618] border-b border-[#252529] pl-3 ${
         inTauri && !isMac ? 'pr-0' : 'pr-3'
-      } flex items-center justify-between gap-3`}
+      } flex items-center justify-between gap-2 whitespace-nowrap`}
     >
       {/* 左侧：macOS 交通灯窗口按钮（仅 macOS 桌面端）+ 梅花鹿应用标志 + 工程名 */}
       <div className="flex items-center gap-2.5 min-w-0">
@@ -245,7 +245,7 @@ export function TopToolbar({
       </div>
 
       {/* 中间：文件与撤销/重做 */}
-      <div className="flex items-center gap-0.5">
+      <div className="flex items-center gap-0.5 shrink-0">
         <button
           onClick={() => {
             if (
@@ -260,61 +260,61 @@ export function TopToolbar({
               newProject();
             }
           }}
-          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          className="px-1.5 py-1 rounded-md text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 whitespace-nowrap shrink-0 transition"
           title={bi('新建工程', 'New Project')}
         >
-          <FilePlus2 className="w-3.5 h-3.5" />
+          <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden md:inline">{bi('新建', 'New')}</span>
         </button>
         <button
           onClick={onOpenProject}
-          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          className="px-1.5 py-1 rounded-md text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 whitespace-nowrap shrink-0 transition"
           title={bi('打开 .lflow 工程', 'Open .lflow Project')}
         >
-          <FolderOpen className="w-3.5 h-3.5" />
+          <FolderOpen className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden md:inline">{bi('打开', 'Open')}</span>
         </button>
         {onOpenRecent && (
           <button
             onClick={onOpenRecent}
-            className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+            className="px-1.5 py-1 rounded-md text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 whitespace-nowrap shrink-0 transition"
             title={bi('最近打开的工程', 'Recent Projects')}
           >
-            <Clock className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">{bi('最近', 'Recent')}</span>
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden xl:inline">{bi('最近', 'Recent')}</span>
           </button>
         )}
         <button
           onClick={onSaveProject}
-          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          className="px-1.5 py-1 rounded-md text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 whitespace-nowrap shrink-0 transition"
           title={bi('保存工程 (Ctrl+S)', 'Save Project (Ctrl+S)')}
         >
-          <Save className="w-3.5 h-3.5" />
+          <Save className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden md:inline">{bi('保存', 'Save')}</span>
         </button>
         <button
           onClick={onPackageProject}
-          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          className="px-1.5 py-1 rounded-md text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 whitespace-nowrap shrink-0 transition"
           title={bi('离线打包工程与全部素材（防移动断链）', 'Consolidate & Package Project + Media')}
         >
-          <FolderArchive className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">{bi('打包', 'Bundle')}</span>
+          <FolderArchive className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden xl:inline">{bi('打包', 'Bundle')}</span>
         </button>
         <button
           onClick={onOpenTemplates}
-          className="px-2 py-1 rounded text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          className="px-1.5 py-1 rounded-md text-xs text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 whitespace-nowrap shrink-0 transition"
           title={bi('保存或复用系列视频工程模板（画幅/字幕/水印/转场）', 'Save or apply series project templates')}
         >
-          <LayoutTemplate className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">{bi('模板', 'Templates')}</span>
+          <LayoutTemplate className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden xl:inline">{bi('模板', 'Templates')}</span>
         </button>
 
-        <div className="h-3.5 w-px bg-[#28282d] mx-1.5" />
+        <div className="h-3.5 w-px bg-[#28282d] mx-1" />
 
         <button
           onClick={undo}
           disabled={!canUndo}
-          className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] disabled:opacity-25 disabled:pointer-events-none transition"
+          className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] disabled:opacity-25 disabled:pointer-events-none shrink-0 transition"
           title={bi('撤销 (Ctrl+Z)', 'Undo (Ctrl+Z)')}
         >
           <Undo2 className="w-3.5 h-3.5" />
@@ -322,7 +322,7 @@ export function TopToolbar({
         <button
           onClick={redo}
           disabled={!canRedo}
-          className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] disabled:opacity-25 disabled:pointer-events-none transition"
+          className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] disabled:opacity-25 disabled:pointer-events-none shrink-0 transition"
           title={bi('重做 (Ctrl+Y)', 'Redo (Ctrl+Y)')}
         >
           <Redo2 className="w-3.5 h-3.5" />
@@ -330,13 +330,13 @@ export function TopToolbar({
       </div>
 
       {/* 右侧：主题 / 语言 / 引擎状态 / 录制 / 导出 / 窗口控制 */}
-      <div className="flex items-center gap-1.5 h-full">
+      <div className="flex items-center gap-1 h-full shrink-0">
         {/* 显示主题一键切换下拉菜单 */}
-        <div ref={themeMenuRef} data-no-drag className="relative">
+        <div ref={themeMenuRef} data-no-drag className="relative shrink-0">
           <button
             type="button"
             onClick={() => setThemeMenuOpen((prev) => !prev)}
-            className="px-2 py-1 rounded text-[11px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+            className="px-2 py-1 rounded-md text-[11px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 whitespace-nowrap shrink-0 transition"
             title={bi('切换界面显示主题', 'Switch Appearance Theme')}
             aria-haspopup="menu"
             aria-expanded={themeMenuOpen}
@@ -351,7 +351,7 @@ export function TopToolbar({
             <div
               role="menu"
               data-no-drag
-              className="absolute right-0 top-full mt-1.5 w-60 rounded-lg bg-[#161618] border border-[#2e2e34] shadow-xl p-1.5 z-50"
+              className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-[#161618] border border-[#2e2e34] shadow-xl p-1.5 z-50"
             >
               <div className="px-2 py-1 text-[10px] font-medium text-zinc-500">
                 {bi('界面显示主题', 'Appearance Theme')}
@@ -368,7 +368,7 @@ export function TopToolbar({
                       setTheme(opt.id);
                       setThemeMenuOpen(false);
                     }}
-                    className={`w-full px-2 py-1.5 rounded-md flex items-center gap-2.5 text-left transition ${
+                    className={`w-full px-2 py-1.5 rounded-lg flex items-center gap-2.5 text-left transition ${
                       active ? 'bg-[#222226]' : 'hover:bg-[#1f1f23]'
                     }`}
                   >
@@ -400,16 +400,16 @@ export function TopToolbar({
 
         <button
           onClick={onOpenAiAssistant}
-          className="px-2 py-1 rounded text-[11px] font-medium text-indigo-300 hover:text-indigo-200 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/25 flex items-center gap-1 transition"
+          className="px-2 py-1 rounded-md text-[11px] font-medium text-indigo-300 hover:text-indigo-200 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/25 flex items-center gap-1 whitespace-nowrap shrink-0 transition"
           title={bi('打开 AI 剪辑助手（支持本地智能体与大模型 API，Ctrl+K）', 'Open AI Assistant (Local Agent & LLM API, Ctrl+K)')}
         >
-          <Sparkles className="w-3.5 h-3.5" />
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden sm:inline">{bi('AI 助手', 'AI Chat')}</span>
         </button>
 
         <button
           onClick={onOpenShortcuts}
-          className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] transition"
+          className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] shrink-0 transition"
           title={bi('剪辑快捷键一览 (?)', 'Keyboard Shortcuts (?)')}
         >
           <Keyboard className="w-3.5 h-3.5" />
@@ -417,45 +417,45 @@ export function TopToolbar({
 
         <button
           onClick={toggleLocale}
-          className="px-2 py-1 rounded text-[11px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 transition"
+          className="px-1.5 py-1 rounded-md text-[11px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 whitespace-nowrap shrink-0 transition"
           title={bi('切换界面语言（中文 / English）', 'Switch Language (中文 / English)')}
         >
-          <Languages className="w-3.5 h-3.5" />
+          <Languages className="w-3.5 h-3.5 shrink-0" />
           <span>{locale === 'zh' ? 'EN' : '中文'}</span>
         </button>
 
         <button
           onClick={onOpenSettings}
-          className="px-2 py-1 rounded text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1.5 transition"
+          className="px-1.5 py-1 rounded-md text-[11px] text-zinc-400 hover:text-zinc-100 hover:bg-[#222226] flex items-center gap-1 whitespace-nowrap shrink-0 transition"
           title={bi('管理 FFmpeg / PowerPoint 引擎依赖', 'Manage FFmpeg / PowerPoint Dependencies')}
         >
           <span
-            className={`w-1.5 h-1.5 rounded-full ${
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               ffmpegReady ? 'bg-emerald-500' : 'bg-amber-400'
             }`}
           />
-          <span className="hidden sm:inline">
+          <span className="hidden xl:inline">
             {ffmpegReady ? bi('引擎就绪', 'Ready') : bi('缺少 FFmpeg', 'No FFmpeg')}
           </span>
-          <Settings className="w-3.5 h-3.5" />
+          <Settings className="w-3.5 h-3.5 shrink-0" />
         </button>
 
-        <div className="h-3.5 w-px bg-[#28282d] mx-0.5" />
+        <div className="h-3.5 w-px bg-[#28282d] mx-0.5 shrink-0" />
 
         <button
           onClick={onOpenRecord}
-          className="px-2.5 py-1 rounded text-xs font-medium text-zinc-100 bg-[#222226] hover:bg-[#2c2c32] border border-[#323238] flex items-center gap-1.5 transition"
+          className="px-2.5 py-1 rounded-lg text-xs font-medium text-rose-400 hover:text-rose-300 bg-rose-500/10 hover:bg-rose-500/18 border border-rose-500/30 flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
           title={bi('多路同步录制（录屏 / 摄像头人脸居中 / 麦克风）', 'Multi-track Studio Recording')}
         >
-          <CircleDot className="w-3.5 h-3.5 text-red-500" />
+          <CircleDot className="w-3.5 h-3.5 text-rose-500 shrink-0" />
           <span>{bi('录制', 'Record')}</span>
         </button>
 
         <button
           onClick={onOpenExport}
-          className="px-3 py-1 rounded text-xs font-medium text-[#09090b] bg-zinc-100 hover:bg-white flex items-center gap-1.5 transition"
+          className="px-3 py-1 rounded-lg text-xs font-medium lf-cta-btn flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
         >
-          <Download className="w-3.5 h-3.5" />
+          <Download className="w-3.5 h-3.5 shrink-0" />
           <span>{bi('导出', 'Export')}</span>
         </button>
 

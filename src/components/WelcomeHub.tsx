@@ -12,6 +12,7 @@ import {
   X,
   Sparkles,
 } from 'lucide-react';
+import pkg from '../../package.json';
 
 interface WelcomeHubProps {
   onRecord: () => void;
@@ -88,12 +89,12 @@ export const WelcomeHub: React.FC<WelcomeHubProps> = ({
           <div
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold"
             style={{
-              backgroundColor: 'rgba(99, 102, 241, 0.14)',
-              color: '#818cf8',
+              backgroundColor: 'var(--accent-soft)',
+              color: 'var(--accent)',
             }}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            LouisFlow v0.6.0 Studio
+            LouisFlow v{pkg.version} Studio
           </div>
           <h2 className="text-lg font-semibold" style={{ color: 'var(--text-strong)' }}>
             从这里开始你的下一个视频

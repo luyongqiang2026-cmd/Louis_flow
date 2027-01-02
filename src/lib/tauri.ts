@@ -377,6 +377,10 @@ export const backend = {
   relinkMissingAssets: (missing: string[], searchDir: string) =>
     invoke<RelinkPair[]>('cmd_relink_missing_assets', { missing, searchDir }),
   revealPath: (path: string) => invoke<string>('cmd_reveal_path', { path }),
+  getPersonalLibraryDir: () => invoke<string>('cmd_get_personal_library_dir'),
+  listPersonalLibrary: () => invoke<Asset[]>('cmd_list_personal_library'),
+  addToPersonalLibrary: (paths: string[]) =>
+    invoke<Asset[]>('cmd_add_to_personal_library', { paths }),
   saveAutosave: (project: Project, projectPath: string | null) =>
     invoke<string>('cmd_save_autosave', { project, projectPath }),
   loadAutosave: () => invoke<AutosaveSnapshot | null>('cmd_load_autosave'),
