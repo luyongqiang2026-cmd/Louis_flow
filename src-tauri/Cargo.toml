@@ -1,6 +1,6 @@
 [package]
 name = "louisflow"
-version = "0.6.1"
+version = "0.6.2"
 description = "LouisFlow - PPT 语音视频自动制作与多轨剪辑桌面软件"
 authors = ["luyongqiang"]
 edition = "2021"
